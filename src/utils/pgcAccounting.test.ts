@@ -6,6 +6,7 @@ import {
   exportJournalCsv,
   generateGeneralLedger,
   exportGeneralLedgerCsv,
+  generateNextSupplierAccountCode,
 } from './pgcAccounting';
 import type { Contact, IssuedInvoice, ReceivedInvoice } from '../types';
 import {
@@ -1018,6 +1019,128 @@ test('buildAccountSearchOptions and filterAccountSearchOptions match PGC codes, 
   const byLedger = filterAccountSearchOptions(options, 'sabadell');
   assert.ok(byLedger.some((o) => o.accountCode === '5720001'));
 });
+
+test('generateNextSupplierAccountCode handles empty list, 7-digit, 8-digit, and 600 merchandise purchases deterministically', () => {
+  const makeSupplier = (id: string, accountCode?: string): Contact => ({
+    id,
+    kind: 'proveedor',
+    name: `Proveedor ${id}`,
+    nif: `B000000${id}`,
+    accountCode,
+    email: '',
+    address: '',
+    activity: 'General',
+    defaultIva: 21,
+    defaultIrpf: 0,
+    status: 'Activo',
+    historicalVolume: 0,
+  });
+
+  // Empty list -> 8-digit default 41000001
+  assert.equal(generateNextSupplierAccountCode([]), '41000001');
+  assert.equal(generateNextSupplierAccountCode([], '629'), '41000001');
+
+  // Merchandise purchase (600) -> 40000001
+  assert.equal(generateNextSupplierAccountCode([], '600'), '40000001');
+
+  // Existing 7-digit codes (4100014 -> 4100015)
+  const sevenDigitSuppliers = [
+    makeSupplier('1', '4100001'),
+    makeSupplier('2', '4100014'),
+  ];
+  assert.equal(generateNextSupplierAccountCode(sevenDigitSuppliers, '623'), '4100015');
+
+  // Existing 8-digit codes (41000002 -> 41000003)
+  const eightDigitSuppliers = [
+    makeSupplier('1', '41000001'),
+    makeSupplier('2', '41000002'),
+  ];
+  assert.equal(generateNextSupplierAccountCode(eightDigitSuppliers, '629'), '41000003');
+
+  // Merchandise 600 ignores 410* subaccounts and starts 40000001 (or increments existing 400*)
+  assert.equal(generateNextSupplierAccountCode(eightDigitSuppliers, '600'), '40000001');
+  const with400 = [...eightDigitSuppliers, makeSupplier('3', '40000004')];
+  assert.equal(generateNextSupplierAccountCode(with400, '600'), '40000005');
+});
+
+test('generatePgcJournalEntries credits individual 410xxxx subaccount after auto-assigning supplier accountCode', () => {
+  const existingSuppliers: Contact[] = [
+    {
+      id: 'sup-1',
+      kind: 'proveedor',
+      name: 'Proveedor Inicial SL',
+      nif: 'B11111111',
+      accountCode: '41000001',
+      email: '',
+      address: '',
+      activity: 'General',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Activo',
+      historicalVolume: 0,
+    },
+  ];
+
+  // Simulate auto-creating a new supplier on expense save
+  const autoCode = generateNextSupplierAccountCode(existingSuppliers, '629');
+  assert.equal(autoCode, '41000002');
+
+  const autoCreatedSupplier: Contact = {
+    id: 'sup-auto-2',
+    kind: 'proveedor',
+    name: 'Cloud Hosting España SL',
+    nif: 'B22222222',
+    accountCode: autoCode,
+    email: '',
+    address: '',
+    activity: 'General',
+    defaultIva: 21,
+    defaultIrpf: 0,
+    status: 'Activo',
+    historicalVolume: 0,
+  };
+
+  const expense: ReceivedInvoice = {
+    id: 'rec-auto-1',
+    number: 'CH-2026-009',
+    supplierId: autoCreatedSupplier.id,
+    supplierName: autoCreatedSupplier.name,
+    supplierNif: autoCreatedSupplier.nif,
+    activity: 'General',
+    issueDate: '2026-06-10',
+    accountingDate: '2026-06-10',
+    concept: 'Servidor mensual',
+    pgcAccountCode: '629',
+    pgcAccountName: 'Otros servicios',
+    baseAmount: 100,
+    ivaRate: 21,
+    irpfRetainedRate: 0,
+    status: 'Pendiente',
+    deductible: true,
+    deductibleVatPct: 100,
+    deductibleExpensePct: 100,
+    paymentStatus: 'pending',
+  };
+
+  const allSuppliers = [...existingSuppliers, autoCreatedSupplier];
+  const entries = generatePgcJournalEntries([], [expense], 'Todas las actividades', [], allSuppliers);
+
+  const expEntry = entries.find((e) => e.id === 'entry-exp-rec-auto-1');
+  assert.ok(expEntry, 'Expense journal entry must be generated');
+  assert.equal(expEntry.isBalanced, true);
+
+  const creditLine = expEntry.lines.find((l) => l.haber > 0);
+  assert.ok(creditLine, 'Credit line must exist');
+  assert.equal(creditLine.accountCode, '41000002', 'Must credit individual 41000002 instead of generic 410');
+  assert.equal(creditLine.accountName, '41000002 - Cloud Hosting España SL');
+  assert.equal(creditLine.haber, 121);
+  assert.equal(
+    expEntry.lines.some((l) => l.accountCode === '410'),
+    false,
+    'Generic 410 must not be used when supplier has an individual subaccount'
+  );
+});
+
 
 
 

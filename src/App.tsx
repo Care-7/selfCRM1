@@ -31,6 +31,7 @@ import {
   computeNextInvoiceSequence,
   extractTrailingInvoiceNumber,
 } from './utils/finance';
+import { generateNextSupplierAccountCode } from './utils/pgcAccounting';
 import { Sidebar } from './components/Sidebar';
 import { ContactSlideOver } from './components/ContactSlideOver';
 import { InvoiceEditorModal } from './components/InvoiceEditorModal';
@@ -834,9 +835,65 @@ function MainApp() {
 
   const handleSaveReceivedExpense = async (expense: ReceivedInvoice, file?: File | null) => {
     const isNew = !expenseModal.expense;
+
+    const normNif = normalizeTaxId(expense.supplierNif || '');
+    const normName = (expense.supplierName || '').trim().toLowerCase();
+    const matchedSupplier = suppliers.find(
+      (s) =>
+        (expense.supplierId && s.id === expense.supplierId) ||
+        (normNif && normalizeTaxId(s.nif || '') === normNif) ||
+        (!normNif && normName && (s.name || '').trim().toLowerCase() === normName)
+    );
+
+    const matchedAct = activities.find(
+      (a) => a.id === expense.activityId || a.name === expense.activity
+    );
+    const supplierActivityId =
+      matchedAct && isValidUuid(matchedAct.id)
+        ? matchedAct.id
+        : isValidUuid(expense.activityId)
+        ? expense.activityId!
+        : null;
+
+    let resolvedSupplierId = matchedSupplier?.id || expense.supplierId || '';
+    let createdSupplierForToast: Contact | null = null;
+    let assignedAccountSupplierForToast: Contact | null = null;
+
     if (isConfigured) {
       if (!session || !organization?.id) {
         throw new Error('No hay una organización activa o sesión válida en Supabase.');
+      }
+
+      // Case A: Supplier does not exist yet -> auto-create with next PGC subaccount (410xxxx / 400xxxx)
+      if (!matchedSupplier && (expense.supplierName || '').trim()) {
+        const nextAccountCode = generateNextSupplierAccountCode(suppliers, expense.pgcAccountCode);
+        const createdRow = await createSupplier({
+          organization_id: organization.id,
+          activity_id: supplierActivityId,
+          name: expense.supplierName.trim(),
+          tax_id: normNif || null,
+          account_code: nextAccountCode,
+          default_vat_rate: expense.ivaRate ?? 21,
+          default_irpf_rate: expense.irpfRetainedRate ?? 0,
+          default_expense_category: expense.pgcAccountCode || '629',
+          is_active: true,
+        });
+        const mappedSupplier = supplierRowToContact(createdRow, activities);
+        setSuppliers((prev) => [mappedSupplier, ...prev]);
+        resolvedSupplierId = mappedSupplier.id;
+        createdSupplierForToast = mappedSupplier;
+      } else if (matchedSupplier && !matchedSupplier.accountCode?.trim()) {
+        // Case B: Supplier exists without accountCode -> assign next PGC subaccount
+        const nextAccountCode = generateNextSupplierAccountCode(suppliers, expense.pgcAccountCode);
+        const updatedRow = await updateSupplier(matchedSupplier.id, organization.id, {
+          account_code: nextAccountCode,
+        });
+        const mappedSupplier = supplierRowToContact(updatedRow, activities);
+        setSuppliers((prev) =>
+          prev.map((s) => (s.id === matchedSupplier.id ? mappedSupplier : s))
+        );
+        resolvedSupplierId = matchedSupplier.id;
+        assignedAccountSupplierForToast = mappedSupplier;
       }
 
       let attachmentPath = expense.attachmentPath || null;
@@ -849,7 +906,7 @@ function MainApp() {
       }
 
       const input = receivedInvoiceToCreateInput(
-        { ...expense, attachmentPath, attachmentName },
+        { ...expense, supplierId: resolvedSupplierId, attachmentPath, attachmentName },
         organization.id
       );
 
@@ -858,21 +915,101 @@ function MainApp() {
         const mapped = receivedInvoiceRowToReceivedInvoice(row, activities);
         // Only mutate state on confirmed database persistence
         setReceivedInvoices((prev) => [mapped, ...prev]);
-        showToast(`Gasto «${mapped.number}» guardado en Supabase.`);
+        if (createdSupplierForToast) {
+          showToast(
+            `Gasto «${mapped.number}» guardado · Proveedor «${createdSupplierForToast.name}» creado (${createdSupplierForToast.accountCode}).`
+          );
+        } else if (assignedAccountSupplierForToast) {
+          showToast(
+            `Gasto «${mapped.number}» guardado · Subcuenta ${assignedAccountSupplierForToast.accountCode} asignada a «${assignedAccountSupplierForToast.name}».`
+          );
+        } else {
+          showToast(`Gasto «${mapped.number}» guardado en Supabase.`);
+        }
       } else {
         const row = await updateReceivedInvoice(expense.id, organization.id, input);
         const mapped = receivedInvoiceRowToReceivedInvoice(row, activities);
         setReceivedInvoices((prev) => prev.map((r) => (r.id === expense.id ? mapped : r)));
-        showToast(`Gasto «${mapped.number}» actualizado en Supabase.`);
+        if (createdSupplierForToast) {
+          showToast(
+            `Gasto «${mapped.number}» actualizado · Proveedor «${createdSupplierForToast.name}» creado (${createdSupplierForToast.accountCode}).`
+          );
+        } else if (assignedAccountSupplierForToast) {
+          showToast(
+            `Gasto «${mapped.number}» actualizado · Subcuenta ${assignedAccountSupplierForToast.accountCode} asignada a «${assignedAccountSupplierForToast.name}».`
+          );
+        } else {
+          showToast(`Gasto «${mapped.number}» actualizado en Supabase.`);
+        }
       }
     } else {
       // In-memory demo mode fallback
+      if (!matchedSupplier && (expense.supplierName || '').trim()) {
+        const nextAccountCode = generateNextSupplierAccountCode(suppliers, expense.pgcAccountCode);
+        const createdDemoSupplier: Contact = {
+          id: `sup-${Date.now()}`,
+          kind: 'proveedor',
+          name: expense.supplierName.trim(),
+          nif: normNif || (expense.supplierNif || '').trim().toUpperCase(),
+          accountCode: nextAccountCode,
+          email: '',
+          address: '',
+          activity: expense.activity || defaultActivity,
+          activityId: expense.activityId,
+          defaultIva: expense.ivaRate ?? 21,
+          defaultIrpf: expense.irpfRetainedRate ?? 0,
+          status: 'Activo',
+          historicalVolume: 0,
+        };
+        setSuppliers((prev) => [createdDemoSupplier, ...prev]);
+        resolvedSupplierId = createdDemoSupplier.id;
+        createdSupplierForToast = createdDemoSupplier;
+      } else if (matchedSupplier && !matchedSupplier.accountCode?.trim()) {
+        const nextAccountCode = generateNextSupplierAccountCode(suppliers, expense.pgcAccountCode);
+        const updatedDemoSupplier: Contact = {
+          ...matchedSupplier,
+          accountCode: nextAccountCode,
+        };
+        setSuppliers((prev) =>
+          prev.map((s) => (s.id === matchedSupplier.id ? updatedDemoSupplier : s))
+        );
+        resolvedSupplierId = matchedSupplier.id;
+        assignedAccountSupplierForToast = updatedDemoSupplier;
+      }
+
+      const linkedExpense: ReceivedInvoice = {
+        ...expense,
+        supplierId: resolvedSupplierId,
+      };
+
       if (isNew) {
-        setReceivedInvoices((prev) => [expense, ...prev]);
-        showToast(`Gasto «${expense.number}» añadido.`);
+        setReceivedInvoices((prev) => [linkedExpense, ...prev]);
+        if (createdSupplierForToast) {
+          showToast(
+            `Gasto «${linkedExpense.number}» guardado · Proveedor «${createdSupplierForToast.name}» creado (${createdSupplierForToast.accountCode}).`
+          );
+        } else if (assignedAccountSupplierForToast) {
+          showToast(
+            `Gasto «${linkedExpense.number}» guardado · Subcuenta ${assignedAccountSupplierForToast.accountCode} asignada a «${assignedAccountSupplierForToast.name}».`
+          );
+        } else {
+          showToast(`Gasto «${linkedExpense.number}» añadido.`);
+        }
       } else {
-        setReceivedInvoices((prev) => prev.map((r) => (r.id === expense.id ? expense : r)));
-        showToast(`Gasto «${expense.number}» actualizado.`);
+        setReceivedInvoices((prev) =>
+          prev.map((r) => (r.id === linkedExpense.id ? linkedExpense : r))
+        );
+        if (createdSupplierForToast) {
+          showToast(
+            `Gasto «${linkedExpense.number}» actualizado · Proveedor «${createdSupplierForToast.name}» creado (${createdSupplierForToast.accountCode}).`
+          );
+        } else if (assignedAccountSupplierForToast) {
+          showToast(
+            `Gasto «${linkedExpense.number}» actualizado · Subcuenta ${assignedAccountSupplierForToast.accountCode} asignada a «${assignedAccountSupplierForToast.name}».`
+          );
+        } else {
+          showToast(`Gasto «${linkedExpense.number}» actualizado.`);
+        }
       }
     }
   };

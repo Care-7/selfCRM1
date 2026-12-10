@@ -43,6 +43,8 @@ import {
   findDuplicateReceivedInvoice,
   type DuplicateReceivedInvoiceResult,
 } from '../utils/duplicateDetector';
+import { generateNextSupplierAccountCode } from '../utils/pgcAccounting';
+import { normalizeTaxId } from '../services/databaseErrors';
 
 interface AiExpenseModalProps {
   isOpen: boolean;
@@ -197,6 +199,29 @@ export function AiExpenseModal({
         String(s.accountCode ?? '').toLowerCase().includes(q)
     );
   }, [safeSuppliers, supplierSearch]);
+
+  const matchedSupplier = useMemo(() => {
+    if (selectedSupplierId && selectedSupplierId !== '__custom__') {
+      const byId = safeSuppliers.find((s) => s.id === selectedSupplierId);
+      if (byId) return byId;
+    }
+    const normNif = normalizeTaxId(supplierNif);
+    const normName = supplierName.trim().toLowerCase();
+    return safeSuppliers.find(
+      (s) =>
+        (normNif && normalizeTaxId(s.nif || '') === normNif) ||
+        (!normNif && normName && String(s.name ?? '').trim().toLowerCase() === normName)
+    );
+  }, [safeSuppliers, selectedSupplierId, supplierNif, supplierName]);
+
+  const projectedSupplierAccountCode = useMemo(() => {
+    if (matchedSupplier?.accountCode?.trim()) {
+      return matchedSupplier.accountCode.trim();
+    }
+    return generateNextSupplierAccountCode(safeSuppliers, pgcCode);
+  }, [matchedSupplier, safeSuppliers, pgcCode]);
+
+  const isAutoCreatedSupplier = Boolean(supplierName.trim()) && !matchedSupplier;
 
   if (!isOpen) return null;
 
@@ -404,11 +429,14 @@ export function AiExpenseModal({
       return;
     }
 
-    const matchingSupplier = safeSuppliers.find(
-      (s) =>
-        String(s.nif ?? '').toUpperCase() === supplierNif.trim().toUpperCase() ||
-        String(s.name ?? '').toLowerCase() === supplierName.trim().toLowerCase()
-    );
+    const normInputNif = normalizeTaxId(supplierNif);
+    const matchingSupplier =
+      matchedSupplier ||
+      safeSuppliers.find(
+        (s) =>
+          (normInputNif && normalizeTaxId(s.nif || '') === normInputNif) ||
+          String(s.name ?? '').trim().toLowerCase() === supplierName.trim().toLowerCase()
+      );
 
     const targetSupplierId =
       selectedSupplierId && selectedSupplierId !== '__custom__'
@@ -1281,10 +1309,19 @@ export function AiExpenseModal({
                       </span>
                     </div>
                   )}
-                  <div className="grid grid-cols-12 py-1 text-[#1D1D1F]">
-                    <span className="col-span-6 truncate font-medium">
-                      <span className="font-mono text-[#6E6E73] mr-1.5">410</span>
-                      Acreedores ({supplierName || 'Proveedor'})
+                  <div className="grid grid-cols-12 py-1 text-[#1D1D1F] items-center">
+                    <span className="col-span-6 truncate font-medium flex items-center gap-1.5 min-w-0">
+                      <span className="font-mono tabular-nums text-[#6E6E73] shrink-0">
+                        {projectedSupplierAccountCode}
+                      </span>
+                      <span className="truncate">
+                        {pgcCode === '600' ? 'Proveedores' : 'Acreedores'} ({supplierName || 'Proveedor'})
+                      </span>
+                      {isAutoCreatedSupplier && (
+                        <span className="shrink-0 rounded-full bg-[#0071E3]/10 px-2 py-0.5 text-[10px] font-medium text-[#0071E3]">
+                          Alta automática de proveedor
+                        </span>
+                      )}
                     </span>
                     <span className="col-span-3 text-right tabular-nums text-[#86868B]">—</span>
                     <span className="col-span-3 text-right tabular-nums font-semibold text-[#1D1D1F]">

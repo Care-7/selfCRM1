@@ -70,6 +70,59 @@ export function getPgcAccountName(code: string): string {
   return `Cuenta ${code}`;
 }
 
+/**
+ * Deterministically generates the next PGC supplier/creditor subaccount code.
+ * Uses prefix '400' for merchandise purchases (pgcExpenseCode === '600') and '410' otherwise.
+ * Preserves the digit length of existing subaccounts under that prefix (defaulting to 8 digits, e.g. 41000001).
+ */
+export function generateNextSupplierAccountCode(
+  existingSuppliers: Contact[],
+  pgcExpenseCode?: string
+): string {
+  const prefix = String(pgcExpenseCode ?? '').trim() === '600' ? '400' : '410';
+  const safeSuppliers = Array.isArray(existingSuppliers) ? existingSuppliers : [];
+
+  const existingCodeSet = new Set<string>();
+  const lengthCounts = new Map<number, number>();
+  let maxSuffix = 0;
+
+  for (const sup of safeSuppliers) {
+    const rawCode = String(sup?.accountCode ?? '').trim();
+    if (!rawCode) continue;
+    existingCodeSet.add(rawCode);
+
+    if (rawCode.startsWith(prefix) && rawCode.length > prefix.length && /^\d+$/.test(rawCode)) {
+      const suffixStr = rawCode.slice(prefix.length);
+      const suffixVal = parseInt(suffixStr, 10);
+      if (Number.isFinite(suffixVal) && suffixVal > maxSuffix) {
+        maxSuffix = suffixVal;
+      }
+      lengthCounts.set(rawCode.length, (lengthCounts.get(rawCode.length) ?? 0) + 1);
+    }
+  }
+
+  // Detect modal digit length for this prefix (tie-break to larger length); default to 8 digits
+  let totalLength = 8;
+  let bestCount = 0;
+  for (const [len, count] of lengthCounts.entries()) {
+    if (count > bestCount || (count === bestCount && len > totalLength)) {
+      bestCount = count;
+      totalLength = len;
+    }
+  }
+
+  const suffixLength = Math.max(1, totalLength - prefix.length);
+  let nextNum = maxSuffix + 1;
+  let candidate = `${prefix}${String(nextNum).padStart(suffixLength, '0')}`;
+
+  while (existingCodeSet.has(candidate)) {
+    nextNum += 1;
+    candidate = `${prefix}${String(nextNum).padStart(suffixLength, '0')}`;
+  }
+
+  return candidate;
+}
+
 export interface PgcJournalLine {
   accountCode: string;
   accountName: string;
