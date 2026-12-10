@@ -77,8 +77,8 @@ const DOC_TYPE_OPTIONS: { value: DocumentType; label: string }[] = [
 export function InvoiceEditorModal({
   isOpen,
   invoice,
-  clients,
-  allIssuedInvoices,
+  clients = [],
+  allIssuedInvoices = [],
   activities = [],
   defaultActivity,
   veriFactuEnabled = false,
@@ -94,9 +94,13 @@ export function InvoiceEditorModal({
   initialClientId,
   onOpenClientDashboard,
 }: InvoiceEditorModalProps) {
+  const safeClients = Array.isArray(clients) ? clients : [];
+  const safeAllIssuedInvoices = Array.isArray(allIssuedInvoices) ? allIssuedInvoices : [];
+  const safeActivities = Array.isArray(activities) ? activities : [];
+
   // When VeriFactu is on-hold (false), ALL invoices can be edited freely
   const isLocked = Boolean(veriFactuEnabled && invoice?.veriFactuLocked);
-  const isNew = !invoice || invoice.id.startsWith('inv-dup-');
+  const isNew = !invoice || String(invoice.id ?? '').startsWith('inv-dup-');
 
   const [documentType, setDocumentType] = useState<DocumentType>('normal');
   const [isValued, setIsValued] = useState<boolean>(true);
@@ -132,37 +136,37 @@ export function InvoiceEditorModal({
 
   const activityOptions = useMemo(() => {
     const names = new Set<string>();
-    if (activities.length > 0) {
-      activities.forEach((a) => names.add(a.name));
+    if (safeActivities.length > 0) {
+      safeActivities.forEach((a) => names.add(a.name));
     } else {
       names.add('Contabilidad Comunidades');
       names.add('Actividad Artística');
     }
     if (activity) names.add(activity);
     return Array.from(names);
-  }, [activities, activity]);
+  }, [safeActivities, activity]);
 
   const matchedActivity = useMemo(
-    () => activities.find((a) => a.name === activity || a.id === invoice?.activityId),
-    [activities, activity, invoice?.activityId]
+    () => safeActivities.find((a) => a.name === activity || a.id === invoice?.activityId),
+    [safeActivities, activity, invoice?.activityId]
   );
 
   const invoiceNumberInfo = useMemo(() => {
-    const act = activities.find((a) => a.name === activity);
-    if (invoice && !invoice.id.startsWith('inv-dup-')) {
+    const act = safeActivities.find((a) => a.name === activity);
+    if (invoice && !String(invoice.id ?? '').startsWith('inv-dup-')) {
       return {
-        series: act?.invoice_series_prefix?.trim().toUpperCase() || invoice.series,
-        number: invoice.number,
+        series: act?.invoice_series_prefix?.trim().toUpperCase() || invoice.series || 'F',
+        number: invoice.number || '',
       };
     }
     return getNextInvoiceNumber(
-      allIssuedInvoices,
+      safeAllIssuedInvoices,
       activity,
       documentType,
       documentType === 'normal' ? act?.next_invoice_number : undefined,
       documentType === 'normal' ? act?.invoice_series_prefix : undefined
     );
-  }, [invoice, allIssuedInvoices, activity, documentType, activities]);
+  }, [invoice, safeAllIssuedInvoices, activity, documentType, safeActivities]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -173,58 +177,87 @@ export function InvoiceEditorModal({
     setClientSearch('');
 
     if (invoice) {
-      setCustomInvoiceNumber(invoice.number);
+      const safeInvLines =
+        Array.isArray(invoice.lines) && invoice.lines.length > 0
+          ? invoice.lines.map((l, idx) => ({
+              id: l?.id || `line-${Date.now()}-${idx}`,
+              description: String(l?.description ?? l?.concept ?? ''),
+              quantity: Number(l?.quantity ?? 1) || 1,
+              unitPrice: Number(l?.unitPrice ?? 0) || 0,
+            }))
+          : [
+              {
+                id: `line-${Date.now()}`,
+                description: invoice.notes || 'Servicios facturados',
+                quantity: 1,
+                unitPrice: Number(invoice.taxBase ?? 0) || 0,
+              },
+            ];
+
+      setCustomInvoiceNumber(String(invoice.number ?? ''));
       setIsCustomNumberDirty(true);
       setDocumentType(invoice.documentType ?? 'normal');
       setIsValued(invoice.isValued !== false);
-      setClientId(invoice.clientId);
-      setActivity(invoice.activity);
-      setIssueDate(invoice.issueDate);
-      setDueDate(invoice.dueDate);
-      setIvaRate(invoice.ivaRate);
-      setIrpfRate(invoice.irpfRate);
-      setStatusValue(invoice.status);
-      setNotes(invoice.notes || '');
-      setLines(invoice.lines.map((l) => ({ ...l })));
-      setRectifiedInvoiceId(invoice.rectifiedInvoiceId || '');
-      setRectificationReason(invoice.rectificationReason || '');
+      setClientId(String(invoice.clientId ?? ''));
+      setActivity(invoice.activity || defaultActivity);
+      setIssueDate(invoice.issueDate || REFERENCE_DATE);
+      setDueDate(invoice.dueDate || invoice.issueDate || REFERENCE_DATE);
+      setIvaRate((Number(invoice.ivaRate ?? 21) as IvaRate));
+      setIrpfRate((Number(invoice.irpfRate ?? 0) as IrpfRate));
+      setStatusValue(invoice.status || 'Pendiente');
+      setNotes(String(invoice.notes ?? ''));
+      setLines(safeInvLines);
+      setRectifiedInvoiceId(String(invoice.rectifiedInvoiceId ?? ''));
+      setRectificationReason(String(invoice.rectificationReason ?? ''));
     } else if (initialRectifiedInvoice) {
       const nextRect = getNextInvoiceNumber(
-        allIssuedInvoices,
-        initialRectifiedInvoice.activity,
+        safeAllIssuedInvoices,
+        initialRectifiedInvoice.activity || defaultActivity,
         'rectificativa'
       );
+      const rectLines = Array.isArray(initialRectifiedInvoice.lines)
+        ? initialRectifiedInvoice.lines
+        : [];
       setCustomInvoiceNumber(nextRect.number);
       setIsCustomNumberDirty(false);
       setDocumentType('rectificativa');
       setIsValued(true);
-      setClientId(initialRectifiedInvoice.clientId);
-      setActivity(initialRectifiedInvoice.activity);
+      setClientId(String(initialRectifiedInvoice.clientId ?? ''));
+      setActivity(initialRectifiedInvoice.activity || defaultActivity);
       setIssueDate(REFERENCE_DATE);
       setDueDate(REFERENCE_DATE);
-      setIvaRate(initialRectifiedInvoice.ivaRate);
-      setIrpfRate(initialRectifiedInvoice.irpfRate);
+      setIvaRate((Number(initialRectifiedInvoice.ivaRate ?? 21) as IvaRate));
+      setIrpfRate((Number(initialRectifiedInvoice.irpfRate ?? 0) as IrpfRate));
       setStatusValue('Pendiente');
       setNotes('');
       setRectifiedInvoiceId(initialRectifiedInvoice.id);
       setRectificationReason(`Rectificación de la factura ${initialRectifiedInvoice.number}`);
       setLines(
-        initialRectifiedInvoice.lines.map((l, idx) => ({
-          id: `line-rect-${Date.now()}-${idx}`,
-          description: `Abono: ${l.description}`,
-          quantity: -Math.abs(l.quantity || 1),
-          unitPrice: l.unitPrice,
-        }))
+        rectLines.length > 0
+          ? rectLines.map((l, idx) => ({
+              id: `line-rect-${Date.now()}-${idx}`,
+              description: `Abono: ${l.description}`,
+              quantity: -Math.abs(l.quantity || 1),
+              unitPrice: l.unitPrice,
+            }))
+          : [
+              {
+                id: `line-rect-${Date.now()}-0`,
+                description: `Abono factura ${initialRectifiedInvoice.number}`,
+                quantity: -1,
+                unitPrice: Number(initialRectifiedInvoice.taxBase ?? 0) || 0,
+              },
+            ]
       );
     } else {
       const initialClient =
-        (initialClientId ? clients.find((c) => c.id === initialClientId) : undefined) ??
-        clients.find((c) => c.activity === defaultActivity && c.status === 'Activo') ??
-        clients[0];
+        (initialClientId ? safeClients.find((c) => c.id === initialClientId) : undefined) ??
+        safeClients.find((c) => c.activity === defaultActivity && c.status === 'Activo') ??
+        safeClients[0];
       const act = initialClient ? initialClient.activity : defaultActivity;
-      const actObj = activities.find((a) => a.name === act);
+      const actObj = safeActivities.find((a) => a.name === act);
       const nextNum = getNextInvoiceNumber(
-        allIssuedInvoices,
+        safeAllIssuedInvoices,
         act,
         'normal',
         actObj?.next_invoice_number,
@@ -261,7 +294,7 @@ export function InvoiceEditorModal({
       ]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, invoice, initialRectifiedInvoice, defaultActivity]);
+  }, [isOpen, invoice, initialRectifiedInvoice, defaultActivity, initialClientId]);
 
   // Keep preloaded next number synced with activity/documentType ONLY while user hasn't typed a manual number
   useEffect(() => {
@@ -270,20 +303,20 @@ export function InvoiceEditorModal({
   }, [isOpen, isCustomNumberDirty, isNew, invoiceNumberInfo.number]);
 
   const selectedClient = useMemo(
-    () => clients.find((c) => c.id === clientId),
-    [clients, clientId]
+    () => safeClients.find((c) => c.id === clientId),
+    [safeClients, clientId]
   );
 
   const filteredClients = useMemo(() => {
-    if (!clientSearch.trim()) return clients;
-    const q = clientSearch.toLowerCase();
-    return clients.filter(
+    const q = clientSearch.trim().toLowerCase();
+    if (!q) return safeClients;
+    return safeClients.filter(
       (c) =>
-        c.name.toLowerCase().includes(q) ||
-        c.nif.toLowerCase().includes(q) ||
-        (Boolean(c.accountCode) && c.accountCode!.toLowerCase().includes(q))
+        String(c.name ?? '').toLowerCase().includes(q) ||
+        String(c.nif ?? '').toLowerCase().includes(q) ||
+        String(c.accountCode ?? '').toLowerCase().includes(q)
     );
-  }, [clients, clientSearch]);
+  }, [safeClients, clientSearch]);
 
   const totals = useMemo(
     () => calculateInvoiceTotals(lines, ivaRate, irpfRate),

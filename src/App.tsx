@@ -39,6 +39,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { MigrationWizardModal } from './components/MigrationWizardModal';
 import { ClientDashboardView } from './components/ClientDashboardView';
 import { ManualJournalModal } from './components/ManualJournalModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import type { ReportOrganizationInfo } from './services/reportsPdfService';
 import type { ParsedContactRow } from './utils/csvImport';
 import { DashboardPage } from './pages/DashboardPage';
@@ -1565,28 +1566,34 @@ function MainApp() {
           )}
 
           {activeSection === 'contabilidad' && (
-            <AccountingPage
-              issuedInvoices={issuedInvoices}
-              receivedInvoices={receivedInvoices}
-              activityFilter={activityFilter}
-              clients={clients}
-              suppliers={suppliers}
-              activities={activities.map((a) => ({ id: a.id, name: a.name }))}
-              manualEntries={manualEntries}
-              organizationInfo={organizationInfo}
-              initialSubView={accountingNav.subView}
-              initialAccountFilter={accountingNav.accountFilter}
-              initialSearchFilter={accountingNav.searchFilter}
-              onCreateManualEntry={handleCreateManualEntry}
-              onUpdateManualEntry={handleUpdateManualEntry}
-              onDeleteManualEntry={handleDeleteManualEntry}
-              onEditIssuedInvoice={(invoice) => setInvoiceModal({ open: true, invoice })}
-              onEditReceivedInvoice={(expense) => setExpenseModal({ open: true, expense })}
-              onOpenClientDashboard={handleOpenClientDashboard}
-              onHistoricalImportIssued={handleHistoricalImportIssued}
-              onHistoricalImportReceived={handleHistoricalImportReceived}
-              onHistoricalImportManualEntries={handleHistoricalImportManualEntries}
-            />
+            <ErrorBoundary
+              title="Error al cargar la vista de Contabilidad"
+              resetKey={`${activeSection}-${activityFilter}-${accountingNav.subView}`}
+            >
+              <AccountingPage
+                issuedInvoices={issuedInvoices}
+                receivedInvoices={receivedInvoices}
+                activityFilter={activityFilter}
+                clients={clients}
+                suppliers={suppliers}
+                activities={activities.map((a) => ({ id: a.id, name: a.name }))}
+                manualEntries={manualEntries}
+                organizationInfo={organizationInfo}
+                initialSubView={accountingNav.subView}
+                initialAccountFilter={accountingNav.accountFilter}
+                initialSearchFilter={accountingNav.searchFilter}
+                onCreateManualEntry={handleCreateManualEntry}
+                onUpdateManualEntry={handleUpdateManualEntry}
+                onDeleteManualEntry={handleDeleteManualEntry}
+                onEditIssuedInvoice={(invoice) => setInvoiceModal({ open: true, invoice })}
+                onEditReceivedInvoice={(expense) => setExpenseModal({ open: true, expense })}
+                onOpenNewExpense={() => setExpenseModal({ open: true, expense: null })}
+                onOpenClientDashboard={handleOpenClientDashboard}
+                onHistoricalImportIssued={handleHistoricalImportIssued}
+                onHistoricalImportReceived={handleHistoricalImportReceived}
+                onHistoricalImportManualEntries={handleHistoricalImportManualEntries}
+              />
+            </ErrorBoundary>
           )}
 
           {activeSection === 'impuestos' && (
@@ -1619,58 +1626,79 @@ function MainApp() {
         onOpenLedger={handleOpenLedgerForContact}
       />
 
-      <InvoiceEditorModal
-        isOpen={invoiceModal.open}
-        invoice={invoiceModal.invoice}
-        initialClientId={invoiceModal.initialClientId}
-        clients={clients}
-        allIssuedInvoices={issuedInvoices}
-        activities={activities}
-        defaultActivity={defaultActivity}
-        veriFactuEnabled={effectiveVeriFactuEnabled}
-        initialRectifiedInvoice={rectifyingInvoice}
+      <ErrorBoundary
+        compact
+        title="Error al abrir el editor de factura"
+        resetKey={`${invoiceModal.open}-${invoiceModal.invoice?.id || 'new'}`}
         onClose={handleCloseInvoiceModal}
-        onSaveInvoice={handleSaveInvoice}
-        onMarkPaid={handleMarkInvoicePaid}
-        onConvertToInvoice={handleConvertDocumentToInvoice}
-        onDeleteDocument={handleDeleteInvoice}
-        onEmitRectificativa={handleOpenRectificativa}
-        onDuplicateInvoice={handleDuplicateInvoice}
-        onQuickCreateClient={(contact) => handleSaveContact(contact, true)}
-        onOpenClientDashboard={handleOpenClientDashboard}
-      />
+      >
+        <InvoiceEditorModal
+          isOpen={invoiceModal.open}
+          invoice={invoiceModal.invoice}
+          initialClientId={invoiceModal.initialClientId}
+          clients={clients}
+          allIssuedInvoices={issuedInvoices}
+          activities={activities}
+          defaultActivity={defaultActivity}
+          veriFactuEnabled={effectiveVeriFactuEnabled}
+          initialRectifiedInvoice={rectifyingInvoice}
+          onClose={handleCloseInvoiceModal}
+          onSaveInvoice={handleSaveInvoice}
+          onMarkPaid={handleMarkInvoicePaid}
+          onConvertToInvoice={handleConvertDocumentToInvoice}
+          onDeleteDocument={handleDeleteInvoice}
+          onEmitRectificativa={handleOpenRectificativa}
+          onDuplicateInvoice={handleDuplicateInvoice}
+          onQuickCreateClient={(contact) => handleSaveContact(contact, true)}
+          onOpenClientDashboard={handleOpenClientDashboard}
+        />
+      </ErrorBoundary>
 
-      <AiExpenseModal
-        isOpen={expenseModal.open}
-        expense={expenseModal.expense}
-        suppliers={suppliers}
-        allReceivedInvoices={receivedInvoices}
-        activities={activities}
-        defaultActivity={defaultActivity}
+      <ErrorBoundary
+        compact
+        title="Error al abrir el editor de gasto"
+        resetKey={`${expenseModal.open}-${expenseModal.expense?.id || 'new'}`}
         onClose={() => setExpenseModal({ open: false, expense: null })}
-        onSaveExpense={handleSaveReceivedExpense}
-        onDeleteExpense={handleDeleteReceivedExpense}
-        onTogglePaymentStatus={handleToggleReceivedPaymentStatus}
-        onQuickCreateSupplier={(contact) => handleSaveContact(contact, true)}
-      />
+      >
+        <AiExpenseModal
+          isOpen={expenseModal.open}
+          expense={expenseModal.expense}
+          suppliers={suppliers}
+          allReceivedInvoices={receivedInvoices}
+          activities={activities}
+          defaultActivity={defaultActivity}
+          onClose={() => setExpenseModal({ open: false, expense: null })}
+          onSaveExpense={handleSaveReceivedExpense}
+          onDeleteExpense={handleDeleteReceivedExpense}
+          onTogglePaymentStatus={handleToggleReceivedPaymentStatus}
+          onQuickCreateSupplier={(contact) => handleSaveContact(contact, true)}
+        />
+      </ErrorBoundary>
 
-      <ManualJournalModal
-        isOpen={Boolean(editingManualEntryFromClient)}
-        initialEntry={editingManualEntryFromClient}
-        clients={clients}
-        suppliers={suppliers}
-        activities={activities.map((a) => ({ id: a.id, name: a.name }))}
-        existingEntries={[]}
+      <ErrorBoundary
+        compact
+        title="Error al abrir el editor de asiento"
+        resetKey={editingManualEntryFromClient?.id || 'closed'}
         onClose={() => setEditingManualEntryFromClient(null)}
-        onSave={async (entry) => {
-          if (entry.id) {
-            await handleUpdateManualEntry(entry.id, entry);
-          } else {
-            await handleCreateManualEntry(entry);
-          }
-          setEditingManualEntryFromClient(null);
-        }}
-      />
+      >
+        <ManualJournalModal
+          isOpen={Boolean(editingManualEntryFromClient)}
+          initialEntry={editingManualEntryFromClient}
+          clients={clients}
+          suppliers={suppliers}
+          activities={activities.map((a) => ({ id: a.id, name: a.name }))}
+          existingEntries={[]}
+          onClose={() => setEditingManualEntryFromClient(null)}
+          onSave={async (entry) => {
+            if (entry.id) {
+              await handleUpdateManualEntry(entry.id, entry);
+            } else {
+              await handleCreateManualEntry(entry);
+            }
+            setEditingManualEntryFromClient(null);
+          }}
+        />
+      </ErrorBoundary>
 
       <SettingsModal
         isOpen={settingsOpen}

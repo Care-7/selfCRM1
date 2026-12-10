@@ -61,7 +61,7 @@ interface AiExpenseModalProps {
 export function AiExpenseModal({
   isOpen,
   expense,
-  suppliers,
+  suppliers = [],
   allReceivedInvoices = [],
   activities = [],
   defaultActivity = 'Actividad Principal',
@@ -71,9 +71,14 @@ export function AiExpenseModal({
   onTogglePaymentStatus,
   onQuickCreateSupplier,
 }: AiExpenseModalProps) {
+  const safeSuppliers = Array.isArray(suppliers) ? suppliers : [];
+  const safeActivities = Array.isArray(activities) ? activities : [];
+  const safeReceivedInvoices = Array.isArray(allReceivedInvoices) ? allReceivedInvoices : [];
   const isEditing = Boolean(expense);
 
-  const [step, setStep] = useState<'upload' | 'scanning' | 'review'>('upload');
+  const [step, setStep] = useState<'upload' | 'scanning' | 'review'>(() =>
+    expense ? 'review' : 'upload'
+  );
   const [selectedFileName, setSelectedFileName] = useState('');
   const [attachedFile, setAttachedFile] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -137,17 +142,17 @@ export function AiExpenseModal({
       // Editing existing expense
       setStep('review');
       setSelectedSupplierId(expense.supplierId || '__custom__');
-      setSupplierName(expense.supplierName);
-      setSupplierNif(expense.supplierNif);
-      setNumber(expense.number);
-      setIssueDate(expense.issueDate);
-      setAccountingDate(expense.accountingDate || expense.issueDate);
-      setActivity(expense.activity);
+      setSupplierName(String(expense.supplierName ?? ''));
+      setSupplierNif(String(expense.supplierNif ?? ''));
+      setNumber(String(expense.number ?? ''));
+      setIssueDate(expense.issueDate || REFERENCE_DATE);
+      setAccountingDate(expense.accountingDate || expense.issueDate || REFERENCE_DATE);
+      setActivity(expense.activity || defaultActivity);
       setActivityId(expense.activityId);
-      setConcept(expense.concept);
-      setBaseAmount(expense.baseAmount);
-      setIvaRate(expense.ivaRate);
-      setIrpfRate(expense.irpfRetainedRate || 0);
+      setConcept(String(expense.concept ?? ''));
+      setBaseAmount(Number(expense.baseAmount) || 0);
+      setIvaRate((Number(expense.ivaRate ?? 21) as IvaRate));
+      setIrpfRate((Number(expense.irpfRetainedRate ?? 0) as IrpfRate));
       setPgcCode(expense.pgcAccountCode || '629');
       setDeductibleVatPct(expense.deductibleVatPct ?? 100);
       setDeductibleExpensePct(expense.deductibleExpensePct ?? 100);
@@ -165,7 +170,7 @@ export function AiExpenseModal({
       setIssueDate(REFERENCE_DATE);
       setAccountingDate(REFERENCE_DATE);
       setActivity(defaultActivity);
-      const matchedAct = activities.find((a) => a.name === defaultActivity) || activities[0];
+      const matchedAct = safeActivities.find((a) => a.name === defaultActivity) || safeActivities[0];
       setActivityId(matchedAct?.id);
       setConcept('');
       setBaseAmount(0);
@@ -179,7 +184,19 @@ export function AiExpenseModal({
       setExistingAttachmentName(null);
       setSelectedFileName('');
     }
-  }, [isOpen, expense, defaultActivity, activities]);
+  }, [isOpen, expense, defaultActivity, safeActivities]);
+
+  // IMPORTANT: All hooks MUST execute unconditionally before any early return
+  const filteredSuppliers = useMemo(() => {
+    const q = supplierSearch.trim().toLowerCase();
+    if (!q) return safeSuppliers;
+    return safeSuppliers.filter(
+      (s) =>
+        String(s.name ?? '').toLowerCase().includes(q) ||
+        String(s.nif ?? '').toLowerCase().includes(q) ||
+        String(s.accountCode ?? '').toLowerCase().includes(q)
+    );
+  }, [safeSuppliers, supplierSearch]);
 
   if (!isOpen) return null;
 
@@ -189,10 +206,10 @@ export function AiExpenseModal({
     if (!supId || supId === '__custom__') {
       return;
     }
-    const sup = suppliers.find((s) => s.id === supId);
+    const sup = safeSuppliers.find((s) => s.id === supId);
     if (sup) {
-      setSupplierName(sup.name);
-      setSupplierNif(sup.nif);
+      setSupplierName(String(sup.name ?? ''));
+      setSupplierNif(String(sup.nif ?? ''));
       if (sup.defaultIva === 21 || sup.defaultIva === 10 || sup.defaultIva === 4 || sup.defaultIva === 0) {
         setIvaRate(sup.defaultIva as IvaRate);
       }
@@ -201,7 +218,7 @@ export function AiExpenseModal({
       }
       if (sup.activity) {
         setActivity(sup.activity);
-        const act = activities.find((a) => a.name === sup.activity);
+        const act = safeActivities.find((a) => a.name === sup.activity);
         if (act) setActivityId(act.id);
       }
     }
@@ -209,7 +226,7 @@ export function AiExpenseModal({
 
   const handleActivitySelect = (actName: string) => {
     setActivity(actName as ActivityType);
-    const act = activities.find((a) => a.name === actName);
+    const act = safeActivities.find((a) => a.name === actName);
     setActivityId(act?.id);
   };
 
@@ -231,14 +248,14 @@ export function AiExpenseModal({
         setAnalysisWarnings(validation.warnings);
 
         // Try matching supplier by extracted tax ID
-        const matched = matchSupplierByTaxId(extracted.supplier_tax_id, suppliers);
+        const matched = matchSupplierByTaxId(extracted.supplier_tax_id, safeSuppliers);
         if (matched) {
           setSelectedSupplierId(matched.id);
           setSupplierName(matched.name);
           setSupplierNif(matched.nif);
           if (matched.activity) {
             setActivity(matched.activity);
-            const act = activities.find((a) => a.name === matched.activity);
+            const act = safeActivities.find((a) => a.name === matched.activity);
             if (act) setActivityId(act.id);
           }
         } else {
@@ -322,7 +339,7 @@ export function AiExpenseModal({
       setIssueDate(sample.issueDate);
       setAccountingDate(sample.issueDate);
       setActivity(sample.activity);
-      const act = activities.find((a) => a.name === sample.activity);
+      const act = safeActivities.find((a) => a.name === sample.activity);
       if (act) setActivityId(act.id);
       setConcept(sample.concept);
       setBaseAmount(sample.baseAmount);
@@ -380,17 +397,6 @@ export function AiExpenseModal({
 
   const pgcName = PGC_EXPENSE_ACCOUNTS[pgcCode] || 'Otros servicios';
 
-  const filteredSuppliers = useMemo(() => {
-    if (!supplierSearch.trim()) return suppliers;
-    const q = supplierSearch.toLowerCase();
-    return suppliers.filter(
-      (s) =>
-        s.name.toLowerCase().includes(q) ||
-        s.nif.toLowerCase().includes(q) ||
-        (Boolean(s.accountCode) && s.accountCode!.toLowerCase().includes(q))
-    );
-  }, [suppliers, supplierSearch]);
-
   const handleConfirmSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supplierName.trim() || !supplierNif.trim() || !number.trim() || cleanBase <= 0) {
@@ -398,10 +404,10 @@ export function AiExpenseModal({
       return;
     }
 
-    const matchingSupplier = suppliers.find(
+    const matchingSupplier = safeSuppliers.find(
       (s) =>
-        s.nif.toUpperCase() === supplierNif.trim().toUpperCase() ||
-        s.name.toLowerCase() === supplierName.trim().toLowerCase()
+        String(s.nif ?? '').toUpperCase() === supplierNif.trim().toUpperCase() ||
+        String(s.name ?? '').toLowerCase() === supplierName.trim().toLowerCase()
     );
 
     const targetSupplierId =
@@ -448,7 +454,7 @@ export function AiExpenseModal({
         invoiceNumber: number.trim(),
         issueDate,
         total: totalAmount,
-        existingInvoices: allReceivedInvoices,
+        existingInvoices: safeReceivedInvoices,
         currentInvoiceId: expense?.id,
       });
       if (dup) {
@@ -873,7 +879,7 @@ export function AiExpenseModal({
                   </div>
                 ) : (
                   <>
-                    {suppliers.length > 5 && (
+                    {safeSuppliers.length > 5 && (
                       <div className="relative mb-1">
                         <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#86868B]" />
                         <input
@@ -994,8 +1000,8 @@ export function AiExpenseModal({
                     onChange={(e) => handleActivitySelect(e.target.value)}
                     className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2.5 text-[14px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
                   >
-                    {activities.length > 0 ? (
-                      activities.map((act) => (
+                    {safeActivities.length > 0 ? (
+                      safeActivities.map((act) => (
                         <option key={act.id} value={act.name}>
                           {act.name} {act.iae_code ? `(Epígrafe ${act.iae_code})` : ''}
                         </option>

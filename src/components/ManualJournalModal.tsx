@@ -58,6 +58,63 @@ function createEmptyLines(): ManualJournalLine[] {
   ];
 }
 
+export function normalizeManualEntryDate(raw?: string | null, fallback?: string): string {
+  const clean = String(raw ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(clean)) {
+    return clean.slice(0, 10);
+  }
+  return fallback || new Date().toISOString().slice(0, 10);
+}
+
+export function normalizeManualJournalEntryLines(rawLines: unknown): ManualJournalLine[] {
+  let parsed: unknown = rawLines;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      parsed = [];
+    }
+  }
+
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    return createEmptyLines();
+  }
+
+  const normalized: ManualJournalLine[] = parsed
+    .filter((item): item is Record<string, any> => Boolean(item && typeof item === 'object'))
+    .map((l) => {
+      const d = round2(Number(l.debit ?? l.debe) || 0);
+      const c = round2(Number(l.credit ?? l.haber) || 0);
+      const code = String(l.accountCode ?? l.account_code ?? '').trim();
+      const rawName = String(l.accountName ?? l.account_name ?? '').trim();
+      const name = rawName || (code ? getPgcAccountName(code) : '');
+      return {
+        accountCode: code,
+        accountName: name,
+        debit: d,
+        credit: c,
+        debe: d,
+        haber: c,
+        concept: l.concept != null ? String(l.concept) : undefined,
+      };
+    });
+
+  if (normalized.length === 0) {
+    return createEmptyLines();
+  }
+  while (normalized.length < 2) {
+    normalized.push({
+      accountCode: '',
+      accountName: '',
+      debit: 0,
+      credit: 0,
+      debe: 0,
+      haber: 0,
+    });
+  }
+  return normalized;
+}
+
 export function ManualJournalModal({
   isOpen,
   initialEntry = null,
@@ -69,14 +126,27 @@ export function ManualJournalModal({
   existingEntries = [],
   defaultDate,
 }: ManualJournalModalProps) {
+  const safeClients = Array.isArray(clients) ? clients : [];
+  const safeSuppliers = Array.isArray(suppliers) ? suppliers : [];
+  const safeActivities = Array.isArray(activities) ? activities : [];
+  const safeExistingEntries = Array.isArray(existingEntries) ? existingEntries : [];
+
   const today = useMemo(() => defaultDate || new Date().toISOString().slice(0, 10), [defaultDate]);
   const isEditing = Boolean(initialEntry);
 
-  const [date, setDate] = useState(today);
-  const [documentNumber, setDocumentNumber] = useState('');
-  const [concept, setConcept] = useState('');
-  const [activityId, setActivityId] = useState<string>('');
-  const [lines, setLines] = useState<ManualJournalLine[]>(createEmptyLines);
+  const [date, setDate] = useState(() =>
+    initialEntry ? normalizeManualEntryDate(initialEntry.date || initialEntry.entryDate, today) : today
+  );
+  const [documentNumber, setDocumentNumber] = useState(() =>
+    String(initialEntry?.documentNumber ?? '')
+  );
+  const [concept, setConcept] = useState(() => String(initialEntry?.concept ?? ''));
+  const [activityId, setActivityId] = useState<string>(() =>
+    String(initialEntry?.activityId ?? '')
+  );
+  const [lines, setLines] = useState<ManualJournalLine[]>(() =>
+    initialEntry ? normalizeManualJournalEntryLines(initialEntry.lines) : createEmptyLines()
+  );
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -89,29 +159,11 @@ export function ManualJournalModal({
     setIsSubmitting(false);
 
     if (initialEntry) {
-      setDate(initialEntry.date || initialEntry.entryDate || today);
-      setDocumentNumber(initialEntry.documentNumber || '');
-      setConcept(initialEntry.concept || '');
-      setActivityId(initialEntry.activityId || '');
-      const normalizedLines: ManualJournalLine[] =
-        initialEntry.lines && initialEntry.lines.length >= 2
-          ? initialEntry.lines.map((l) => {
-              const d = round2(Number(l.debit ?? l.debe) || 0);
-              const c = round2(Number(l.credit ?? l.haber) || 0);
-              const code = (l.accountCode || l.account_code || '').trim();
-              const name = (l.accountName || l.account_name || '').trim() || getPgcAccountName(code);
-              return {
-                accountCode: code,
-                accountName: name,
-                debit: d,
-                credit: c,
-                debe: d,
-                haber: c,
-                concept: l.concept,
-              };
-            })
-          : createEmptyLines();
-      setLines(normalizedLines);
+      setDate(normalizeManualEntryDate(initialEntry.date || initialEntry.entryDate, today));
+      setDocumentNumber(String(initialEntry.documentNumber ?? ''));
+      setConcept(String(initialEntry.concept ?? ''));
+      setActivityId(String(initialEntry.activityId ?? ''));
+      setLines(normalizeManualJournalEntryLines(initialEntry.lines));
     } else {
       setDate(today);
       setDocumentNumber('');
@@ -167,13 +219,13 @@ export function ManualJournalModal({
           target.debe = 0;
         }
       } else if (field === 'accountCode') {
-        const code = String(value).trim();
+        const code = String(value ?? '').trim();
         target.accountCode = code;
         target.accountName = code ? getPgcAccountName(code) : '';
       } else if (field === 'accountName') {
-        target.accountName = String(value);
+        target.accountName = String(value ?? '');
       } else if (field === 'concept') {
-        target.concept = String(value);
+        target.concept = String(value ?? '');
       }
 
       next[index] = target;
@@ -185,11 +237,12 @@ export function ManualJournalModal({
     setDuplicateWarning(null);
     setLines((prev) => {
       const next = [...prev];
-      const cleanCode = accountCode.trim();
+      const cleanCode = String(accountCode ?? '').trim();
+      const cleanName = String(accountName ?? '').trim();
       next[index] = {
         ...next[index],
         accountCode: cleanCode,
-        accountName: accountName?.trim() || (cleanCode ? getPgcAccountName(cleanCode) : ''),
+        accountName: cleanName || (cleanCode ? getPgcAccountName(cleanCode) : ''),
       };
       return next;
     });
@@ -208,15 +261,16 @@ export function ManualJournalModal({
         lines: lines.map((l) => {
           const d = round2(Number(l.debit ?? l.debe) || 0);
           const c = round2(Number(l.credit ?? l.haber) || 0);
-          const code = l.accountCode.trim();
+          const code = String(l.accountCode ?? l.account_code ?? '').trim();
+          const name = String(l.accountName ?? l.account_name ?? '').trim();
           return {
             accountCode: code,
-            accountName: l.accountName.trim() || getPgcAccountName(code),
+            accountName: name || (code ? getPgcAccountName(code) : ''),
             debit: d,
             credit: c,
             debe: d,
             haber: c,
-            concept: l.concept?.trim() || undefined,
+            concept: l.concept != null ? String(l.concept).trim() || undefined : undefined,
           };
         }),
       });
@@ -253,7 +307,7 @@ export function ManualJournalModal({
           lines,
           currentEntryId: initialEntry?.id,
         },
-        existingEntries
+        safeExistingEntries
       );
 
       if (duplicates.length > 0) {
@@ -405,7 +459,7 @@ export function ManualJournalModal({
             </div>
 
             {/* Activity Selector */}
-            {activities.length > 0 && (
+            {safeActivities.length > 0 && (
               <div>
                 <label htmlFor="journal-activity" className="block text-[13px] font-medium text-[#1D1D1F] mb-1.5">
                   Actividad asignada <span className="text-[12px] font-normal text-[#86868B]">(opcional)</span>
@@ -417,7 +471,7 @@ export function ManualJournalModal({
                   className="w-full max-w-sm rounded-xl bg-[#F5F5F7] px-3.5 py-2.5 text-[14px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
                 >
                   <option value="">Todas las actividades / General</option>
-                  {activities.map((a) => (
+                  {safeActivities.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name}
                     </option>
@@ -465,8 +519,8 @@ export function ManualJournalModal({
                               value={line.accountCode}
                               selectedLabel={line.accountName}
                               onChange={(code, name) => handleSelectAccountForLine(idx, code, name)}
-                              clients={clients}
-                              suppliers={suppliers}
+                              clients={safeClients}
+                              suppliers={safeSuppliers}
                               includeStandardPgc={true}
                               allowCustomCode={true}
                               compact={true}

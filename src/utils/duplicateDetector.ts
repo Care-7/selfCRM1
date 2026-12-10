@@ -80,24 +80,27 @@ export function findDuplicateJournalEntries(
 
   const matches: DuplicateJournalMatch[] = [];
   const candidateDoc = normalize(candidate.documentNumber);
+  const safeCandidateLines = Array.isArray(candidate.lines) ? candidate.lines : [];
   const candidateTotalDebe = round2(
-    candidate.lines.reduce((s, l) => s + (Number(l.debit ?? l.debe) || 0), 0)
+    safeCandidateLines.reduce((s, l) => s + (Number(l?.debit ?? l?.debe) || 0), 0)
   );
   const candidateAccounts = new Set(
-    candidate.lines.map((l) => l.accountCode.trim()).filter(Boolean)
+    safeCandidateLines.map((l) => String(l?.accountCode ?? '').trim()).filter(Boolean)
   );
 
   for (const existing of existingEntries) {
+    if (!existing) continue;
     if (excludeId && existing.id === excludeId) continue;
 
     const existingDate = (existing as any).date || (existing as any).entryDate || '';
     const existingDoc = normalize((existing as any).documentNumber || '');
     const existingConcept = existing.concept || '';
+    const existingLines = Array.isArray((existing as any).lines) ? ((existing as any).lines as any[]) : [];
     const existingTotal = Number(
       (existing as any).totalDebe ??
       (existing as any).totalDebit ??
       (existing as any).totalAmount ??
-      ('lines' in existing ? (existing.lines as any[]).reduce((s, l) => s + (Number(l.debit ?? l.debe) || 0), 0) : 0)
+      existingLines.reduce((s, l) => s + (Number(l?.debit ?? l?.debe) || 0), 0)
     ) || 0;
 
     // 1. Same non-empty document number
@@ -120,9 +123,9 @@ export function findDuplicateJournalEntries(
     const isSameAmount = Math.abs(candidateTotalDebe - existingTotal) <= 0.01 && candidateTotalDebe > 0;
 
     if (isSameDate && isSameAmount) {
-      const existingAccounts = 'lines' in existing
-        ? existing.lines.map((l) => l.accountCode.trim())
-        : [];
+      const existingAccounts = existingLines
+        .map((l) => String(l?.accountCode ?? l?.account_code ?? '').trim())
+        .filter(Boolean);
       const hasCommonAccount = existingAccounts.some((acc) => candidateAccounts.has(acc));
 
       if (hasCommonAccount) {

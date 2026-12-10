@@ -544,12 +544,17 @@ export function generatePgcJournalEntries(
         }
       }
 
-      const lines: PgcJournalLine[] = me.lines.map((l) => ({
-        accountCode: l.accountCode.trim(),
-        accountName: l.accountName?.trim() || getPgcAccountName(l.accountCode.trim()),
-        debe: round2(Number(l.debe ?? l.debit) || 0),
-        haber: round2(Number(l.haber ?? l.credit) || 0),
-      }));
+      const safeRawLines = Array.isArray(me.lines) ? me.lines : [];
+      const lines: PgcJournalLine[] = safeRawLines.map((l) => {
+        const code = String(l?.accountCode ?? l?.account_code ?? '').trim();
+        const name = String(l?.accountName ?? l?.account_name ?? '').trim();
+        return {
+          accountCode: code,
+          accountName: name || (code ? getPgcAccountName(code) : ''),
+          debe: round2(Number(l?.debe ?? l?.debit) || 0),
+          haber: round2(Number(l?.haber ?? l?.credit) || 0),
+        };
+      });
 
       const totalDebe = round2(lines.reduce((s, l) => s + l.debe, 0));
       const totalHaber = round2(lines.reduce((s, l) => s + l.haber, 0));

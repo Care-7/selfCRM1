@@ -21,8 +21,8 @@ export interface BuildAccountSearchOptionsParams {
   includeStandardPgc?: boolean;
 }
 
-function normalizeSearchText(str: string): string {
-  return str
+function normalizeSearchText(str?: string | number | null): string {
+  return String(str ?? '')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -39,30 +39,36 @@ export function buildAccountSearchOptions({
   suppliers = [],
   includeStandardPgc = true,
 }: BuildAccountSearchOptionsParams): AccountSearchOption[] {
+  const safeAccounts = Array.isArray(accounts) ? accounts : [];
+  const safeClients = Array.isArray(clients) ? clients : [];
+  const safeSuppliers = Array.isArray(suppliers) ? suppliers : [];
   const options: AccountSearchOption[] = [];
   const seenKey = new Set<string>();
 
   // 1. Active ledger accounts (highest priority when viewing accounting reports)
-  for (const acc of accounts) {
-    const code = acc.accountCode.trim();
+  for (const acc of safeAccounts) {
+    if (!acc) continue;
+    const code = String(acc.accountCode ?? '').trim();
     if (!code) continue;
     const key = `acc:${code.toLowerCase()}`;
     if (seenKey.has(key)) continue;
     seenKey.add(key);
 
     // Enrich with contact NIF if matched by subaccount code
-    const matchedClient = clients.find(
-      (c) => c.accountCode?.trim().toLowerCase() === code.toLowerCase()
+    const matchedClient = safeClients.find(
+      (c) => String(c?.accountCode ?? '').trim().toLowerCase() === code.toLowerCase()
     );
     const matchedSupplier = !matchedClient
-      ? suppliers.find((s) => s.accountCode?.trim().toLowerCase() === code.toLowerCase())
+      ? safeSuppliers.find(
+          (s) => String(s?.accountCode ?? '').trim().toLowerCase() === code.toLowerCase()
+        )
       : undefined;
     const matchedContact = matchedClient || matchedSupplier;
 
     options.push({
       id: `ledger-${code}`,
       accountCode: code,
-      accountName: acc.accountName,
+      accountName: String(acc.accountName ?? '').trim() || getPgcAccountName(code),
       badge: matchedClient
         ? 'Cliente'
         : matchedSupplier
@@ -82,43 +88,48 @@ export function buildAccountSearchOptions({
   }
 
   // 2. Clients (with their subaccount or default 430)
-  for (const c of clients) {
-    const code = c.accountCode?.trim() || '430';
+  for (const c of safeClients) {
+    if (!c) continue;
+    const cleanSub = String(c.accountCode ?? '').trim();
+    const code = cleanSub || '430';
     const key = `cli:${c.id}`;
     if (seenKey.has(key)) continue;
-    // Skip if already represented as exact subaccount in ledger accounts
-    if (c.accountCode?.trim() && seenKey.has(`acc:${c.accountCode.trim().toLowerCase()}`)) {
+    if (cleanSub && seenKey.has(`acc:${cleanSub.toLowerCase()}`)) {
       continue;
     }
     seenKey.add(key);
+    const cliName = String(c.name ?? 'Cliente').trim() || 'Cliente';
     options.push({
       id: `client-${c.id}`,
       accountCode: code,
-      accountName: `${code} - ${c.name}`,
+      accountName: `${code} - ${cliName}`,
       badge: 'Cliente',
       badgeTone: 'client',
-      contactName: c.name,
-      contactNif: c.nif || undefined,
+      contactName: cliName,
+      contactNif: c.nif ? String(c.nif) : undefined,
     });
   }
 
   // 3. Suppliers (with their subaccount or default 410)
-  for (const s of suppliers) {
-    const code = s.accountCode?.trim() || '410';
+  for (const s of safeSuppliers) {
+    if (!s) continue;
+    const cleanSub = String(s.accountCode ?? '').trim();
+    const code = cleanSub || '410';
     const key = `sup:${s.id}`;
     if (seenKey.has(key)) continue;
-    if (s.accountCode?.trim() && seenKey.has(`acc:${s.accountCode.trim().toLowerCase()}`)) {
+    if (cleanSub && seenKey.has(`acc:${cleanSub.toLowerCase()}`)) {
       continue;
     }
     seenKey.add(key);
+    const supName = String(s.name ?? 'Proveedor').trim() || 'Proveedor';
     options.push({
       id: `supplier-${s.id}`,
       accountCode: code,
-      accountName: `${code} - ${s.name}`,
+      accountName: `${code} - ${supName}`,
       badge: 'Proveedor',
       badgeTone: 'supplier',
-      contactName: s.name,
-      contactNif: s.nif || undefined,
+      contactName: supName,
+      contactNif: s.nif ? String(s.nif) : undefined,
     });
   }
 
@@ -149,13 +160,14 @@ export function filterAccountSearchOptions(
   options: AccountSearchOption[],
   query: string
 ): AccountSearchOption[] {
+  const safeOptions = Array.isArray(options) ? options : [];
   const q = normalizeSearchText(query);
-  if (!q) return options;
+  if (!q) return safeOptions;
 
   const tokens = q.split(/\s+/).filter(Boolean);
-  return options.filter((opt) => {
+  return safeOptions.filter((opt) => {
     const haystack = normalizeSearchText(
-      `${opt.accountCode} ${opt.accountName} ${opt.contactName || ''} ${opt.contactNif || ''} ${opt.badge || ''}`
+      `${opt.accountCode ?? ''} ${opt.accountName ?? ''} ${opt.contactName ?? ''} ${opt.contactNif ?? ''} ${opt.badge ?? ''}`
     );
     return tokens.every((token) => haystack.includes(token));
   });
@@ -216,30 +228,34 @@ export function AccountSearchCombobox({
     [allOptions, query]
   );
 
+  const safeValue = String(value ?? '').trim();
+  const safeSelectedLabel = String(selectedLabel ?? '').trim();
+
   const currentOption = useMemo(() => {
-    if (!value) return null;
+    if (!safeValue) return null;
+    const lowerVal = safeValue.toLowerCase();
     return (
       allOptions.find(
         (o) =>
-          o.accountCode.toLowerCase() === value.trim().toLowerCase() &&
-          (!selectedLabel || o.accountName === selectedLabel)
+          o.accountCode.toLowerCase() === lowerVal &&
+          (!safeSelectedLabel || o.accountName === safeSelectedLabel)
       ) ||
-      allOptions.find((o) => o.accountCode.toLowerCase() === value.trim().toLowerCase()) ||
+      allOptions.find((o) => o.accountCode.toLowerCase() === lowerVal) ||
       null
     );
-  }, [allOptions, value, selectedLabel]);
+  }, [allOptions, safeValue, safeSelectedLabel]);
 
   // Display label when closed
   const closedDisplayValue = useMemo(() => {
-    if (!value) return '';
-    if (selectedLabel && selectedLabel.startsWith(value)) return selectedLabel;
+    if (!safeValue) return '';
+    if (safeSelectedLabel && safeSelectedLabel.startsWith(safeValue)) return safeSelectedLabel;
     if (currentOption) {
-      return currentOption.accountName.startsWith(currentOption.accountCode)
-        ? currentOption.accountName
-        : `${currentOption.accountCode} · ${currentOption.accountName}`;
+      const optName = String(currentOption.accountName ?? '');
+      const optCode = String(currentOption.accountCode ?? '');
+      return optName.startsWith(optCode) ? optName : `${optCode} · ${optName}`;
     }
-    return `${value} · ${selectedLabel || getPgcAccountName(value)}`;
-  }, [value, selectedLabel, currentOption]);
+    return `${safeValue} · ${safeSelectedLabel || getPgcAccountName(safeValue)}`;
+  }, [safeValue, safeSelectedLabel, currentOption]);
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {

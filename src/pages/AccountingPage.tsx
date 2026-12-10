@@ -8,6 +8,7 @@ import {
   ExternalLink,
   FileText,
   Pencil,
+  Receipt,
   Search,
   TrendingUp,
   Plus,
@@ -23,19 +24,110 @@ import {
   generateAccountingSnapshot,
   generateGeneralLedger,
   type PgcAccountingPeriod,
+  type PgcJournalEntry,
 } from '../utils/pgcAccounting';
-import { formatCurrency, formatDateES } from '../utils/finance';
+import { formatCurrency, formatDateES, round2 } from '../utils/finance';
 import { matchClientForAccount } from '../utils/clientReports';
 import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { REFERENCE_DATE } from '../data/mockData';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { StatusBadge } from '../components/StatusBadge';
-import { ManualJournalModal } from '../components/ManualJournalModal';
+import {
+  ManualJournalModal,
+  normalizeManualEntryDate,
+  normalizeManualJournalEntryLines,
+} from '../components/ManualJournalModal';
 import { HistoricalImportModal } from '../components/HistoricalImportModal';
 import { AccountSearchCombobox } from '../components/AccountSearchCombobox';
 import { AccountingReportPdfModal } from '../components/ReportExportModals';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 
 export type AccountingSubView = 'balance' | 'pyg' | 'trial' | 'mayor' | 'diario' | 'ratios';
+
+/**
+ * Pure resolver ensuring that clicking "Editar" on any manual/imported journal entry
+ * always produces a strictly valid, crash-proof ManualJournalEntry (from state or snapshot fallback).
+ */
+export function resolveManualEntryForEdit(
+  entryId: string,
+  manualEntries: ManualJournalEntry[],
+  snapshotEntries: PgcJournalEntry[] = []
+): ManualJournalEntry | null {
+  const safeId = String(entryId ?? '').trim();
+  if (!safeId) return null;
+  const cleanId = safeId.startsWith('man-') ? safeId.replace(/^man-/, '') : safeId;
+
+  const safeManual = Array.isArray(manualEntries) ? manualEntries : [];
+  const found = safeManual.find((m) => m && (m.id === safeId || m.id === cleanId));
+  if (found) {
+    const safeLines = normalizeManualJournalEntryLines(found.lines);
+    const safeDate = normalizeManualEntryDate(found.date || found.entryDate);
+    return {
+      ...found,
+      date: safeDate,
+      entryDate: safeDate,
+      documentNumber: found.documentNumber || undefined,
+      concept: String(found.concept ?? ''),
+      activityId: found.activityId || undefined,
+      lines: safeLines,
+      totalDebit: round2(safeLines.reduce((s, l) => s + (Number(l.debit ?? l.debe) || 0), 0)),
+      totalCredit: round2(safeLines.reduce((s, l) => s + (Number(l.credit ?? l.haber) || 0), 0)),
+    };
+  }
+
+  const safeSnap = Array.isArray(snapshotEntries) ? snapshotEntries : [];
+  const fromSnap = safeSnap.find(
+    (e) =>
+      e &&
+      (e.id === safeId || e.id === cleanId || e.sourceRecordId === safeId || e.sourceRecordId === cleanId)
+  );
+  if (!fromSnap) return null;
+
+  const safeLines = normalizeManualJournalEntryLines(fromSnap.lines);
+  const safeDate = normalizeManualEntryDate(fromSnap.date);
+  return {
+    id: fromSnap.sourceRecordId || fromSnap.id,
+    organizationId: '',
+    activityId: fromSnap.activityId || undefined,
+    date: safeDate,
+    entryDate: safeDate,
+    documentNumber: fromSnap.documentNumber || undefined,
+    concept: String(fromSnap.concept ?? ''),
+    source: fromSnap.sourceType === 'imported' ? 'imported' : 'manual',
+    sourceType: fromSnap.sourceType === 'imported' ? 'imported' : 'manual',
+    lines: safeLines,
+    totalDebit: round2(safeLines.reduce((s, l) => s + (Number(l.debit ?? l.debe) || 0), 0)),
+    totalCredit: round2(safeLines.reduce((s, l) => s + (Number(l.credit ?? l.haber) || 0), 0)),
+  };
+}
+
+/**
+ * Pure resolver locating the exact source issued invoice or received expense for an automatic journal entry.
+ */
+export function resolveSourceDocumentForEntry(
+  sourceType: 'emitida' | 'cobro' | 'recibida' | 'pago' | 'manual' | 'imported',
+  sourceRecordId: string | undefined,
+  issuedInvoices: IssuedInvoice[],
+  receivedInvoices: ReceivedInvoice[]
+):
+  | { kind: 'issued'; record: IssuedInvoice }
+  | { kind: 'received'; record: ReceivedInvoice }
+  | null {
+  if (!sourceRecordId) return null;
+  if (sourceType === 'emitida' || sourceType === 'cobro') {
+    const inv = (Array.isArray(issuedInvoices) ? issuedInvoices : []).find(
+      (i) => i && i.id === sourceRecordId
+    );
+    return inv ? { kind: 'issued', record: inv } : null;
+  }
+  if (sourceType === 'recibida' || sourceType === 'pago') {
+    const exp = (Array.isArray(receivedInvoices) ? receivedInvoices : []).find(
+      (r) => r && r.id === sourceRecordId
+    );
+    return exp ? { kind: 'received', record: exp } : null;
+  }
+  return null;
+}
 
 interface AccountingPageProps {
   issuedInvoices: IssuedInvoice[];
@@ -69,6 +161,7 @@ interface AccountingPageProps {
   onDeleteManualEntry?: (id: string) => Promise<void>;
   onEditIssuedInvoice?: (invoice: IssuedInvoice) => void;
   onEditReceivedInvoice?: (expense: ReceivedInvoice) => void;
+  onOpenNewExpense?: () => void;
   onOpenClientDashboard?: (client: Contact) => void;
   onHistoricalImportIssued?: (invoices: IssuedInvoice[]) => Promise<void>;
   onHistoricalImportReceived?: (invoices: ReceivedInvoice[]) => Promise<void>;
@@ -96,8 +189,8 @@ export function AccountingPage({
   issuedInvoices,
   receivedInvoices,
   activityFilter,
-  clients,
-  suppliers,
+  clients = [],
+  suppliers = [],
   activities = [],
   manualEntries = [],
   organizationInfo,
@@ -109,6 +202,7 @@ export function AccountingPage({
   onDeleteManualEntry,
   onEditIssuedInvoice,
   onEditReceivedInvoice,
+  onOpenNewExpense,
   onOpenClientDashboard,
   onHistoricalImportIssued,
   onHistoricalImportReceived,
@@ -258,9 +352,9 @@ export function AccountingPage({
     if (!q) return currentLedgerAccount.movements;
     return currentLedgerAccount.movements.filter(
       (m) =>
-        m.concept.toLowerCase().includes(q) ||
-        m.documentNumber.toLowerCase().includes(q) ||
-        String(m.entryNumber).includes(q)
+        String(m.concept ?? '').toLowerCase().includes(q) ||
+        String(m.documentNumber ?? '').toLowerCase().includes(q) ||
+        String(m.entryNumber ?? '').includes(q)
     );
   }, [currentLedgerAccount, ledgerSearch]);
 
@@ -270,9 +364,9 @@ export function AccountingPage({
     if (!code) return snapshot.trialBalance.rows;
     return snapshot.trialBalance.rows.filter(
       (r) =>
-        r.accountCode.toLowerCase() === code ||
-        r.accountCode.toLowerCase().startsWith(code) ||
-        r.accountName.toLowerCase().includes(code)
+        String(r.accountCode ?? '').toLowerCase() === code ||
+        String(r.accountCode ?? '').toLowerCase().startsWith(code) ||
+        String(r.accountName ?? '').toLowerCase().includes(code)
     );
   }, [snapshot.trialBalance.rows, trialAccountFilter]);
 
@@ -281,31 +375,33 @@ export function AccountingPage({
     const code = journalAccountFilter.trim().toLowerCase();
     const q = journalSearch.trim().toLowerCase();
     return snapshot.journalEntries.filter((entry) => {
+      const safeLines = Array.isArray(entry.lines) ? entry.lines : [];
       if (code) {
-        const hasAccount = entry.lines.some(
+        const hasAccount = safeLines.some(
           (l) =>
-            l.accountCode.toLowerCase() === code ||
-            l.accountCode.toLowerCase().startsWith(code) ||
-            l.accountName.toLowerCase().includes(code)
+            String(l.accountCode ?? '').toLowerCase() === code ||
+            String(l.accountCode ?? '').toLowerCase().startsWith(code) ||
+            String(l.accountName ?? '').toLowerCase().includes(code)
         );
         if (!hasAccount) return false;
       }
       if (!q) return true;
       return (
-        entry.concept.toLowerCase().includes(q) ||
-        entry.documentNumber.toLowerCase().includes(q) ||
-        entry.lines.some(
-          (l) => l.accountCode.toLowerCase().includes(q) || l.accountName.toLowerCase().includes(q)
+        String(entry.concept ?? '').toLowerCase().includes(q) ||
+        String(entry.documentNumber ?? '').toLowerCase().includes(q) ||
+        safeLines.some(
+          (l) =>
+            String(l.accountCode ?? '').toLowerCase().includes(q) ||
+            String(l.accountName ?? '').toLowerCase().includes(q)
         )
       );
     });
   }, [snapshot.journalEntries, journalAccountFilter, journalSearch]);
 
   const handleOpenEditManualEntry = (entryId: string) => {
-    const cleanId = entryId.startsWith('man-') ? entryId.replace(/^man-/, '') : entryId;
-    const found = manualEntries.find((m) => m.id === entryId || m.id === cleanId);
-    if (!found) return;
-    setEditingManualEntry(found);
+    const resolved = resolveManualEntryForEdit(entryId, manualEntries, snapshot.journalEntries);
+    if (!resolved) return;
+    setEditingManualEntry(resolved);
     setIsManualJournalModalOpen(true);
   };
 
@@ -313,13 +409,17 @@ export function AccountingPage({
     sourceType: 'emitida' | 'cobro' | 'recibida' | 'pago' | 'manual' | 'imported',
     sourceRecordId?: string
   ) => {
-    if (!sourceRecordId) return;
-    if ((sourceType === 'emitida' || sourceType === 'cobro') && onEditIssuedInvoice) {
-      const inv = issuedInvoices.find((i) => i.id === sourceRecordId);
-      if (inv) onEditIssuedInvoice(inv);
-    } else if ((sourceType === 'recibida' || sourceType === 'pago') && onEditReceivedInvoice) {
-      const exp = receivedInvoices.find((r) => r.id === sourceRecordId);
-      if (exp) onEditReceivedInvoice(exp);
+    const resolved = resolveSourceDocumentForEntry(
+      sourceType,
+      sourceRecordId,
+      issuedInvoices,
+      receivedInvoices
+    );
+    if (!resolved) return;
+    if (resolved.kind === 'issued' && onEditIssuedInvoice) {
+      onEditIssuedInvoice(resolved.record);
+    } else if (resolved.kind === 'received' && onEditReceivedInvoice) {
+      onEditReceivedInvoice(resolved.record);
     }
   };
 
@@ -442,6 +542,16 @@ export function AccountingPage({
               >
                 <Plus className="h-4 w-4" />
                 <span>Nuevo Asiento</span>
+              </button>
+            )}
+            {onOpenNewExpense && (
+              <button
+                type="button"
+                onClick={onOpenNewExpense}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-black/[0.08] px-3.5 py-2 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:bg-black/[0.03] transition-colors"
+              >
+                <Receipt className="h-4 w-4 text-[#0071E3]" />
+                <span>+ Gasto</span>
               </button>
             )}
             <button
@@ -1453,69 +1563,93 @@ export function AccountingPage({
 
       {/* Manual Journal Entry Modal (Create & Edit) */}
       {(onCreateManualEntry || onUpdateManualEntry) && (
-        <ManualJournalModal
-          isOpen={isManualJournalModalOpen}
-          initialEntry={editingManualEntry}
-          clients={clients || []}
-          suppliers={suppliers || []}
-          activities={activities}
-          existingEntries={snapshot.journalEntries}
+        <ErrorBoundary
+          compact
+          title="Error al abrir el editor de asiento"
+          resetKey={`${isManualJournalModalOpen}-${editingManualEntry?.id || 'new'}`}
           onClose={() => {
             setIsManualJournalModalOpen(false);
             setEditingManualEntry(null);
           }}
-          onSave={async (entry) => {
-            if (entry.id && onUpdateManualEntry) {
-              await onUpdateManualEntry(entry.id, entry);
-            } else if (onCreateManualEntry) {
-              await onCreateManualEntry(entry);
-            }
-          }}
-        />
+        >
+          <ManualJournalModal
+            isOpen={isManualJournalModalOpen}
+            initialEntry={editingManualEntry}
+            clients={clients || []}
+            suppliers={suppliers || []}
+            activities={activities}
+            existingEntries={snapshot.journalEntries}
+            onClose={() => {
+              setIsManualJournalModalOpen(false);
+              setEditingManualEntry(null);
+            }}
+            onSave={async (entry) => {
+              if (entry.id && onUpdateManualEntry) {
+                await onUpdateManualEntry(entry.id, entry);
+              } else if (onCreateManualEntry) {
+                await onCreateManualEntry(entry);
+              }
+            }}
+          />
+        </ErrorBoundary>
       )}
 
       {/* Historical Import Modal */}
       {(onHistoricalImportIssued || onHistoricalImportReceived || onHistoricalImportManualEntries) && (
-        <HistoricalImportModal
-          isOpen={isHistoricalImportModalOpen}
-          clients={clients || []}
-          suppliers={suppliers || []}
-          existingIssuedInvoices={issuedInvoices}
-          existingReceivedInvoices={receivedInvoices}
-          defaultActivity={activityFilter === 'Todas las actividades' ? 'Actividad Principal' : activityFilter}
+        <ErrorBoundary
+          compact
+          title="Error al abrir el importador histórico"
+          resetKey={isHistoricalImportModalOpen}
           onClose={() => setIsHistoricalImportModalOpen(false)}
-          onImportIssuedInvoices={async (invoices) => {
-            if (onHistoricalImportIssued) {
-              await onHistoricalImportIssued(invoices);
-            }
-          }}
-          onImportReceivedInvoices={async (invoices) => {
-            if (onHistoricalImportReceived) {
-              await onHistoricalImportReceived(invoices);
-            }
-          }}
-          onImportJournalEntries={async (entries) => {
-            if (onHistoricalImportManualEntries) {
-              await onHistoricalImportManualEntries(entries);
-            }
-          }}
-        />
+        >
+          <HistoricalImportModal
+            isOpen={isHistoricalImportModalOpen}
+            clients={clients || []}
+            suppliers={suppliers || []}
+            existingIssuedInvoices={issuedInvoices}
+            existingReceivedInvoices={receivedInvoices}
+            defaultActivity={activityFilter === 'Todas las actividades' ? 'Actividad Principal' : activityFilter}
+            onClose={() => setIsHistoricalImportModalOpen(false)}
+            onImportIssuedInvoices={async (invoices) => {
+              if (onHistoricalImportIssued) {
+                await onHistoricalImportIssued(invoices);
+              }
+            }}
+            onImportReceivedInvoices={async (invoices) => {
+              if (onHistoricalImportReceived) {
+                await onHistoricalImportReceived(invoices);
+              }
+            }}
+            onImportJournalEntries={async (entries) => {
+              if (onHistoricalImportManualEntries) {
+                await onHistoricalImportManualEntries(entries);
+              }
+            }}
+          />
+        </ErrorBoundary>
       )}
 
       {/* Executive Accounting PDF Report Modal */}
-      <AccountingReportPdfModal
-        isOpen={isAccountingPdfModalOpen}
+      <ErrorBoundary
+        compact
+        title="Error al abrir el generador de Informe PDF"
+        resetKey={isAccountingPdfModalOpen}
         onClose={() => setIsAccountingPdfModalOpen(false)}
-        issuedInvoices={issuedInvoices}
-        receivedInvoices={receivedInvoices}
-        manualEntries={manualEntries}
-        clients={clients}
-        suppliers={suppliers}
-        activityFilter={activityFilter}
-        defaultYear={selectedYear}
-        ledgerAccounts={ledgerComboboxAccounts}
-        organization={organizationInfo}
-      />
+      >
+        <AccountingReportPdfModal
+          isOpen={isAccountingPdfModalOpen}
+          onClose={() => setIsAccountingPdfModalOpen(false)}
+          issuedInvoices={issuedInvoices}
+          receivedInvoices={receivedInvoices}
+          manualEntries={manualEntries}
+          clients={clients}
+          suppliers={suppliers}
+          activityFilter={activityFilter}
+          defaultYear={selectedYear}
+          ledgerAccounts={ledgerComboboxAccounts}
+          organization={organizationInfo}
+        />
+      </ErrorBoundary>
     </div>
   );
 }

@@ -31,7 +31,7 @@ export function validateManualJournalLines(lines: ManualJournalLine[]): {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const code = (line.accountCode || line.account_code || '').trim();
+    const code = String(line?.accountCode ?? line?.account_code ?? '').trim();
     if (!code) {
       return {
         isValid: false,
@@ -43,8 +43,8 @@ export function validateManualJournalLines(lines: ManualJournalLine[]): {
     }
   }
 
-  const totalDebit = round2(lines.reduce((s, l) => s + (Number(l.debit ?? l.debe) || 0), 0));
-  const totalCredit = round2(lines.reduce((s, l) => s + (Number(l.credit ?? l.haber) || 0), 0));
+  const totalDebit = round2(lines.reduce((s, l) => s + (Number(l?.debit ?? l?.debe) || 0), 0));
+  const totalCredit = round2(lines.reduce((s, l) => s + (Number(l?.credit ?? l?.haber) || 0), 0));
   const difference = round2(Math.abs(totalDebit - totalCredit));
 
   if (difference >= 0.005) {
@@ -69,16 +69,27 @@ export function validateManualJournalLines(lines: ManualJournalLine[]): {
  * Maps a database row to the UI ManualJournalEntry model.
  */
 export function mapRowToManualJournalEntry(row: ManualJournalEntryRow): ManualJournalEntry {
-  const lines: ManualJournalLine[] = Array.isArray(row.lines)
-    ? row.lines.map((l) => ({
-        accountCode: String(l.accountCode || l.account_code || ''),
-        accountName: String(l.accountName || l.account_name || ''),
-        debit: Number(l.debit ?? l.debe) || 0,
-        credit: Number(l.credit ?? l.haber) || 0,
-        debe: Number(l.debe ?? l.debit) || 0,
-        haber: Number(l.haber ?? l.credit) || 0,
-        concept: l.concept ? String(l.concept) : undefined,
-      }))
+  let rawLines: unknown = row.lines;
+  if (typeof rawLines === 'string') {
+    try {
+      rawLines = JSON.parse(rawLines);
+    } catch {
+      rawLines = [];
+    }
+  }
+
+  const lines: ManualJournalLine[] = Array.isArray(rawLines)
+    ? rawLines
+        .filter((l): l is Record<string, any> => Boolean(l && typeof l === 'object'))
+        .map((l) => ({
+          accountCode: String(l.accountCode ?? l.account_code ?? '').trim(),
+          accountName: String(l.accountName ?? l.account_name ?? '').trim(),
+          debit: Number(l.debit ?? l.debe) || 0,
+          credit: Number(l.credit ?? l.haber) || 0,
+          debe: Number(l.debe ?? l.debit) || 0,
+          haber: Number(l.haber ?? l.credit) || 0,
+          concept: l.concept ? String(l.concept) : undefined,
+        }))
     : [];
 
   const totalDebit = round2(lines.reduce((s, l) => s + (l.debit ?? l.debe ?? 0), 0));
@@ -91,7 +102,7 @@ export function mapRowToManualJournalEntry(row: ManualJournalEntryRow): ManualJo
     date: row.entry_date,
     entryDate: row.entry_date,
     documentNumber: row.document_number || undefined,
-    concept: row.concept,
+    concept: row.concept || '',
     source: row.source || 'manual',
     sourceType: row.source || 'manual',
     lines,
