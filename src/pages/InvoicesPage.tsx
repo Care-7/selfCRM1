@@ -19,6 +19,7 @@ import {
 import { downloadInvoicePdf } from '../services/invoicePdfService';
 import type {
   ActivityFilter,
+  Contact,
   DocumentType,
   IssuedInvoice,
   IssuedInvoiceStatus,
@@ -36,8 +37,11 @@ import {
   type MinimalVerifactuInvoice,
   type ChainVerificationResult,
 } from '../utils/verifactu';
+import { matchClientForInvoice } from '../utils/clientReports';
+import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { StatusBadge, VeriFactuBadge } from '../components/StatusBadge';
+import { InvoicesReportPdfModal } from '../components/ReportExportModals';
 
 export type InvoicesTab = 'emitidas' | 'recibidas';
 export type DocTypeFilter = 'all' | 'normal' | 'proforma' | 'albaran' | 'rectificativa';
@@ -47,14 +51,17 @@ interface InvoicesPageProps {
   onChangeTab: (tab: InvoicesTab) => void;
   issuedInvoices: IssuedInvoice[];
   receivedInvoices: ReceivedInvoice[];
+  clients?: Contact[];
   activityFilter: ActivityFilter;
   veriFactuEnabled?: boolean;
+  organizationInfo?: ReportOrganizationInfo;
   onOpenNewInvoice: () => void;
   onSelectIssuedInvoice: (invoice: IssuedInvoice) => void;
   onOpenAiExpenseModal: () => void;
   onConvertToInvoice?: (doc: IssuedInvoice) => void;
   onSelectReceivedInvoice?: (invoice: ReceivedInvoice) => void;
   onDuplicateInvoice?: (invoice: IssuedInvoice) => void;
+  onOpenClientDashboard?: (client: Contact) => void;
 }
 
 const TAB_OPTIONS: { value: InvoicesTab; label: string }[] = [
@@ -75,20 +82,24 @@ export function InvoicesPage({
   onChangeTab,
   issuedInvoices,
   receivedInvoices,
+  clients = [],
   activityFilter,
   veriFactuEnabled = false,
+  organizationInfo,
   onOpenNewInvoice,
   onSelectIssuedInvoice,
   onOpenAiExpenseModal,
   onConvertToInvoice,
   onSelectReceivedInvoice,
   onDuplicateInvoice,
+  onOpenClientDashboard,
 }: InvoicesPageProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'Todas' | IssuedInvoiceStatus>('Todas');
   const [docTypeFilter, setDocTypeFilter] = useState<DocTypeFilter>('all');
   const [chainStatus, setChainStatus] = useState<ChainVerificationResult | null>(null);
   const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
+  const [isInvoicesPdfModalOpen, setIsInvoicesPdfModalOpen] = useState(false);
 
   const handleQuickDownloadPdf = async (inv: IssuedInvoice) => {
     try {
@@ -236,6 +247,15 @@ export function InvoicesPage({
             }}
             ariaLabel="Tipo de facturas"
           />
+
+          <button
+            type="button"
+            onClick={() => setIsInvoicesPdfModalOpen(true)}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-white border border-black/[0.08] px-3.5 py-2 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:bg-[#F5F5F7]"
+          >
+            <FileText className="h-4 w-4 text-[#0071E3]" aria-hidden="true" />
+            <span>Informe PDF</span>
+          </button>
 
           {activeTab === 'emitidas' ? (
             <button
@@ -404,9 +424,29 @@ export function InvoicesPage({
 
                         {/* Client & Activity */}
                         <td className="py-4 px-4">
-                          <p className="font-medium text-[#1D1D1F] truncate max-w-[220px]">
-                            {inv.clientName}
-                          </p>
+                          {(() => {
+                            const matchedClient = matchClientForInvoice(inv, clients);
+                            if (matchedClient && onOpenClientDashboard) {
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenClientDashboard(matchedClient);
+                                  }}
+                                  title={`Abrir Ficha 360º de ${matchedClient.name}`}
+                                  className="block font-medium text-[#1D1D1F] hover:text-[#0071E3] hover:underline truncate max-w-[220px] text-left transition-colors"
+                                >
+                                  {inv.clientName}
+                                </button>
+                              );
+                            }
+                            return (
+                              <p className="font-medium text-[#1D1D1F] truncate max-w-[220px]">
+                                {inv.clientName}
+                              </p>
+                            );
+                          })()}
                           <p className="text-[12px] text-[#6E6E73] mt-0.5">
                             {inv.activity}
                             {docType === 'rectificativa' && ' · Factura Rectificativa'}
@@ -720,6 +760,14 @@ export function InvoicesPage({
           </div>
         )}
       </div>
+
+      <InvoicesReportPdfModal
+        isOpen={isInvoicesPdfModalOpen}
+        onClose={() => setIsInvoicesPdfModalOpen(false)}
+        issuedInvoices={issuedInvoices}
+        clients={clients}
+        organization={organizationInfo}
+      />
     </div>
   );
 }

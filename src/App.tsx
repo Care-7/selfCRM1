@@ -37,6 +37,9 @@ import { InvoiceEditorModal } from './components/InvoiceEditorModal';
 import { AiExpenseModal } from './components/AiExpenseModal';
 import { SettingsModal } from './components/SettingsModal';
 import { MigrationWizardModal } from './components/MigrationWizardModal';
+import { ClientDashboardView } from './components/ClientDashboardView';
+import { ManualJournalModal } from './components/ManualJournalModal';
+import type { ReportOrganizationInfo } from './services/reportsPdfService';
 import type { ParsedContactRow } from './utils/csvImport';
 import { DashboardPage } from './pages/DashboardPage';
 import { ContactsPage } from './pages/ContactsPage';
@@ -158,6 +161,7 @@ function MainApp() {
   const [invoiceModal, setInvoiceModal] = useState<{
     open: boolean;
     invoice: IssuedInvoice | null;
+    initialClientId?: string;
   }>({ open: false, invoice: null });
 
   const [rectifyingInvoice, setRectifyingInvoice] = useState<IssuedInvoice | null>(null);
@@ -166,19 +170,43 @@ function MainApp() {
     expense: ReceivedInvoice | null;
   }>({ open: false, expense: null });
 
+  const [selectedClientDashboardId, setSelectedClientDashboardId] = useState<string | null>(null);
+  const [clientDashboardReturnSection, setClientDashboardReturnSection] =
+    useState<NavSection>('clientes');
+  const [editingManualEntryFromClient, setEditingManualEntryFromClient] =
+    useState<ManualJournalEntry | null>(null);
+
   const [accountingNav, setAccountingNav] = useState<{
     subView: AccountingSubView;
     accountFilter?: string;
     searchFilter?: string;
   }>({ subView: 'balance' });
 
+  const handleSelectSection = (section: NavSection) => {
+    setSelectedClientDashboardId(null);
+    setActiveSection(section);
+  };
+
+  const handleOpenClientDashboard = (client: Contact) => {
+    setClientDashboardReturnSection(activeSection);
+    setSelectedClientDashboardId(client.id);
+    setContactModal((prev) => ({ ...prev, open: false }));
+    setActiveSection('clientes');
+  };
+
+  const handleBackFromClientDashboard = () => {
+    setSelectedClientDashboardId(null);
+    setActiveSection(clientDashboardReturnSection || 'clientes');
+  };
+
   const handleOpenLedgerForContact = (contact: Contact) => {
     const targetAccountCode = contact.accountCode || (contact.kind === 'cliente' ? '430' : '410');
     setAccountingNav({
       subView: 'mayor',
       accountFilter: targetAccountCode,
-      searchFilter: contact.name,
+      searchFilter: contact.accountCode ? '' : contact.name,
     });
+    setSelectedClientDashboardId(null);
     setContactModal((prev) => ({ ...prev, open: false }));
     setActiveSection('contabilidad');
   };
@@ -1376,6 +1404,17 @@ function MainApp() {
     avatarUrl: undefined,
   };
 
+  const organizationInfo: ReportOrganizationInfo = {
+    name: effectiveUserProfile.fullName,
+    taxId: effectiveUserProfile.nif,
+    address: effectiveUserProfile.address,
+    email: effectiveUserProfile.email,
+  };
+
+  const activeClientDashboard = selectedClientDashboardId
+    ? clients.find((c) => c.id === selectedClientDashboardId) || null
+    : null;
+
   const activityOptions: ActivityFilter[] = [
     'Todas las actividades',
     ...(activities.length > 0
@@ -1410,7 +1449,7 @@ function MainApp() {
       {/* Fixed Sidebar */}
       <Sidebar
         activeSection={activeSection}
-        onSelectSection={setActiveSection}
+        onSelectSection={handleSelectSection}
         activityFilter={activityFilter}
         onChangeActivity={setActivityFilter}
         activityOptions={activityOptions}
@@ -1433,29 +1472,55 @@ function MainApp() {
               period={periodFilter}
               onChangePeriod={setPeriodFilter}
               taxRegime={taxRegime}
-              onNavigate={setActiveSection}
+              onNavigate={handleSelectSection}
               onSelectInvoice={(invoice) => setInvoiceModal({ open: true, invoice })}
               onNewInvoice={() => setInvoiceModal({ open: true, invoice: null })}
             />
           )}
 
           {activeSection === 'clientes' && (
-            <ContactsPage
-              kind="cliente"
-              contacts={clients}
-              issuedInvoices={issuedInvoices}
-              receivedInvoices={receivedInvoices}
-              globalActivityFilter={activityFilter}
-              activityOptions={activityOptions}
-              isLoading={isContactsLoading}
-              onOpenContact={(contact) =>
-                setContactModal({ open: true, kind: 'cliente', contact })
-              }
-              onCreateContact={() =>
-                setContactModal({ open: true, kind: 'cliente', contact: null })
-              }
-              onOpenLedger={handleOpenLedgerForContact}
-            />
+            activeClientDashboard ? (
+              <ClientDashboardView
+                client={activeClientDashboard}
+                clients={clients}
+                suppliers={suppliers}
+                issuedInvoices={issuedInvoices}
+                receivedInvoices={receivedInvoices}
+                manualEntries={manualEntries}
+                veriFactuEnabled={effectiveVeriFactuEnabled}
+                organizationInfo={organizationInfo}
+                onBack={handleBackFromClientDashboard}
+                onEditClient={(client) =>
+                  setContactModal({ open: true, kind: 'cliente', contact: client })
+                }
+                onCreateInvoiceForClient={(client) =>
+                  setInvoiceModal({ open: true, invoice: null, initialClientId: client.id })
+                }
+                onOpenInvoice={(invoice) => setInvoiceModal({ open: true, invoice })}
+                onOpenLedgerInAccounting={handleOpenLedgerForContact}
+                onEditManualEntry={(entry) => setEditingManualEntryFromClient(entry)}
+              />
+            ) : (
+              <ContactsPage
+                kind="cliente"
+                contacts={clients}
+                issuedInvoices={issuedInvoices}
+                receivedInvoices={receivedInvoices}
+                globalActivityFilter={activityFilter}
+                activityOptions={activityOptions}
+                isLoading={isContactsLoading}
+                organizationInfo={organizationInfo}
+                onOpenContact={(contact) =>
+                  setContactModal({ open: true, kind: 'cliente', contact })
+                }
+                onCreateContact={() =>
+                  setContactModal({ open: true, kind: 'cliente', contact: null })
+                }
+                onOpenLedger={handleOpenLedgerForContact}
+                onOpenClientDashboard={handleOpenClientDashboard}
+                onOpenImportCsv={() => setMigrationModalOpen(true)}
+              />
+            )
           )}
 
           {activeSection === 'proveedores' && (
@@ -1467,6 +1532,7 @@ function MainApp() {
               globalActivityFilter={activityFilter}
               activityOptions={activityOptions}
               isLoading={isContactsLoading}
+              organizationInfo={organizationInfo}
               onOpenContact={(contact) =>
                 setContactModal({ open: true, kind: 'proveedor', contact })
               }
@@ -1474,6 +1540,7 @@ function MainApp() {
                 setContactModal({ open: true, kind: 'proveedor', contact: null })
               }
               onOpenLedger={handleOpenLedgerForContact}
+              onOpenImportCsv={() => setMigrationModalOpen(true)}
             />
           )}
 
@@ -1483,14 +1550,17 @@ function MainApp() {
               onChangeTab={setInvoicesTab}
               issuedInvoices={issuedInvoices}
               receivedInvoices={receivedInvoices}
+              clients={clients}
               activityFilter={activityFilter}
               veriFactuEnabled={effectiveVeriFactuEnabled}
+              organizationInfo={organizationInfo}
               onOpenNewInvoice={() => setInvoiceModal({ open: true, invoice: null })}
               onSelectIssuedInvoice={(invoice) => setInvoiceModal({ open: true, invoice })}
               onOpenAiExpenseModal={() => setExpenseModal({ open: true, expense: null })}
               onSelectReceivedInvoice={(invoice) => setExpenseModal({ open: true, expense: invoice })}
               onConvertToInvoice={handleConvertDocumentToInvoice}
               onDuplicateInvoice={handleDuplicateInvoice}
+              onOpenClientDashboard={handleOpenClientDashboard}
             />
           )}
 
@@ -1503,6 +1573,7 @@ function MainApp() {
               suppliers={suppliers}
               activities={activities.map((a) => ({ id: a.id, name: a.name }))}
               manualEntries={manualEntries}
+              organizationInfo={organizationInfo}
               initialSubView={accountingNav.subView}
               initialAccountFilter={accountingNav.accountFilter}
               initialSearchFilter={accountingNav.searchFilter}
@@ -1511,6 +1582,7 @@ function MainApp() {
               onDeleteManualEntry={handleDeleteManualEntry}
               onEditIssuedInvoice={(invoice) => setInvoiceModal({ open: true, invoice })}
               onEditReceivedInvoice={(expense) => setExpenseModal({ open: true, expense })}
+              onOpenClientDashboard={handleOpenClientDashboard}
               onHistoricalImportIssued={handleHistoricalImportIssued}
               onHistoricalImportReceived={handleHistoricalImportReceived}
               onHistoricalImportManualEntries={handleHistoricalImportManualEntries}
@@ -1550,6 +1622,7 @@ function MainApp() {
       <InvoiceEditorModal
         isOpen={invoiceModal.open}
         invoice={invoiceModal.invoice}
+        initialClientId={invoiceModal.initialClientId}
         clients={clients}
         allIssuedInvoices={issuedInvoices}
         activities={activities}
@@ -1564,6 +1637,7 @@ function MainApp() {
         onEmitRectificativa={handleOpenRectificativa}
         onDuplicateInvoice={handleDuplicateInvoice}
         onQuickCreateClient={(contact) => handleSaveContact(contact, true)}
+        onOpenClientDashboard={handleOpenClientDashboard}
       />
 
       <AiExpenseModal
@@ -1580,6 +1654,24 @@ function MainApp() {
         onQuickCreateSupplier={(contact) => handleSaveContact(contact, true)}
       />
 
+      <ManualJournalModal
+        isOpen={Boolean(editingManualEntryFromClient)}
+        initialEntry={editingManualEntryFromClient}
+        clients={clients}
+        suppliers={suppliers}
+        activities={activities.map((a) => ({ id: a.id, name: a.name }))}
+        existingEntries={[]}
+        onClose={() => setEditingManualEntryFromClient(null)}
+        onSave={async (entry) => {
+          if (entry.id) {
+            await handleUpdateManualEntry(entry.id, entry);
+          } else {
+            await handleCreateManualEntry(entry);
+          }
+          setEditingManualEntryFromClient(null);
+        }}
+      />
+
       <SettingsModal
         isOpen={settingsOpen}
         profile={effectiveUserProfile}
@@ -1594,7 +1686,7 @@ function MainApp() {
         onImportClients={handleImportClients}
         onImportSuppliers={handleImportSuppliers}
         onImportInvoices={handleImportInvoices}
-        onNavigateSection={setActiveSection}
+        onNavigateSection={handleSelectSection}
       />
 
       {/* Quiet Toast Feedback */}

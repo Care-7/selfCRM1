@@ -6,12 +6,14 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  FileText,
   Pencil,
   Search,
   TrendingUp,
   Plus,
   Trash2,
   Upload,
+  User,
 } from 'lucide-react';
 import type { ActivityFilter, Contact, IssuedInvoice, ReceivedInvoice, ManualJournalEntry, ManualJournalLine } from '../types';
 import type { CreateManualJournalEntryInput } from '../types/database';
@@ -23,12 +25,15 @@ import {
   type PgcAccountingPeriod,
 } from '../utils/pgcAccounting';
 import { formatCurrency, formatDateES } from '../utils/finance';
+import { matchClientForAccount } from '../utils/clientReports';
+import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { REFERENCE_DATE } from '../data/mockData';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { StatusBadge } from '../components/StatusBadge';
 import { ManualJournalModal } from '../components/ManualJournalModal';
 import { HistoricalImportModal } from '../components/HistoricalImportModal';
 import { AccountSearchCombobox } from '../components/AccountSearchCombobox';
+import { AccountingReportPdfModal } from '../components/ReportExportModals';
 
 export type AccountingSubView = 'balance' | 'pyg' | 'trial' | 'mayor' | 'diario' | 'ratios';
 
@@ -40,6 +45,7 @@ interface AccountingPageProps {
   suppliers?: Contact[];
   activities?: Array<{ id: string; name: string }>;
   manualEntries?: ManualJournalEntry[];
+  organizationInfo?: ReportOrganizationInfo;
   initialSubView?: AccountingSubView;
   initialAccountFilter?: string;
   initialSearchFilter?: string;
@@ -63,6 +69,7 @@ interface AccountingPageProps {
   onDeleteManualEntry?: (id: string) => Promise<void>;
   onEditIssuedInvoice?: (invoice: IssuedInvoice) => void;
   onEditReceivedInvoice?: (expense: ReceivedInvoice) => void;
+  onOpenClientDashboard?: (client: Contact) => void;
   onHistoricalImportIssued?: (invoices: IssuedInvoice[]) => Promise<void>;
   onHistoricalImportReceived?: (invoices: ReceivedInvoice[]) => Promise<void>;
   onHistoricalImportManualEntries?: (entries: CreateManualJournalEntryInput[]) => Promise<void>;
@@ -93,6 +100,7 @@ export function AccountingPage({
   suppliers,
   activities = [],
   manualEntries = [],
+  organizationInfo,
   initialSubView,
   initialAccountFilter,
   initialSearchFilter,
@@ -101,6 +109,7 @@ export function AccountingPage({
   onDeleteManualEntry,
   onEditIssuedInvoice,
   onEditReceivedInvoice,
+  onOpenClientDashboard,
   onHistoricalImportIssued,
   onHistoricalImportReceived,
   onHistoricalImportManualEntries,
@@ -133,6 +142,7 @@ export function AccountingPage({
   const [isManualJournalModalOpen, setIsManualJournalModalOpen] = useState(false);
   const [editingManualEntry, setEditingManualEntry] = useState<ManualJournalEntry | null>(null);
   const [isHistoricalImportModalOpen, setIsHistoricalImportModalOpen] = useState(false);
+  const [isAccountingPdfModalOpen, setIsAccountingPdfModalOpen] = useState(false);
 
   useEffect(() => {
     if (initialSubView) {
@@ -420,7 +430,7 @@ export function AccountingPage({
           </div>
 
           {/* Action buttons */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {onCreateManualEntry && (
               <button
                 type="button"
@@ -434,6 +444,14 @@ export function AccountingPage({
                 <span>Nuevo Asiento</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setIsAccountingPdfModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-black/[0.08] px-3.5 py-2 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:bg-black/[0.03] transition-colors"
+            >
+              <FileText className="h-4 w-4 text-[#0071E3]" />
+              <span>Informe PDF</span>
+            </button>
             {(onHistoricalImportIssued || onHistoricalImportReceived || onHistoricalImportManualEntries) && (
               <button
                 type="button"
@@ -779,35 +797,59 @@ export function AccountingPage({
                       </td>
                     </tr>
                   ) : (
-                    filteredTrialBalanceRows.map((row) => (
-                      <tr
-                        key={row.accountCode}
-                        onClick={() => {
-                          setSelectedAccountCodeState(row.accountCode);
-                          setLedgerAccountFilter(row.accountCode);
-                          setSubView('mayor');
-                        }}
-                        title="Abrir extracto en Libro Mayor"
-                        className="hover:bg-black/[0.015] transition-colors cursor-pointer"
-                      >
-                        <td className="py-2.5 px-4 font-mono font-medium text-[#0071E3]">
-                          {row.accountCode}
-                        </td>
-                        <td className="py-2.5 px-4 text-[#1D1D1F]">{row.accountName}</td>
-                        <td className="py-2.5 px-4 text-right tabular-nums text-[#1D1D1F]">
-                          {row.sumDebit > 0 ? formatCurrency(row.sumDebit) : '—'}
-                        </td>
-                        <td className="py-2.5 px-4 text-right tabular-nums text-[#1D1D1F]">
-                          {row.sumCredit > 0 ? formatCurrency(row.sumCredit) : '—'}
-                        </td>
-                        <td className="py-2.5 px-4 text-right tabular-nums font-medium text-[#1D7A3F]">
-                          {row.debitBalance > 0 ? formatCurrency(row.debitBalance) : '—'}
-                        </td>
-                        <td className="py-2.5 px-4 text-right tabular-nums font-medium text-[#0071E3]">
-                          {row.creditBalance > 0 ? formatCurrency(row.creditBalance) : '—'}
-                        </td>
-                      </tr>
-                    ))
+                    filteredTrialBalanceRows.map((row) => {
+                      const matchedClient = matchClientForAccount(
+                        row.accountCode,
+                        row.accountName,
+                        clients || []
+                      );
+                      return (
+                        <tr
+                          key={row.accountCode}
+                          onClick={() => {
+                            setSelectedAccountCodeState(row.accountCode);
+                            setLedgerAccountFilter(row.accountCode);
+                            setSubView('mayor');
+                          }}
+                          title="Abrir extracto en Libro Mayor"
+                          className="hover:bg-black/[0.015] transition-colors cursor-pointer"
+                        >
+                          <td className="py-2.5 px-4 font-mono font-medium text-[#0071E3]">
+                            {row.accountCode}
+                          </td>
+                          <td className="py-2.5 px-4 text-[#1D1D1F]">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span>{row.accountName}</span>
+                              {matchedClient && onOpenClientDashboard && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenClientDashboard(matchedClient);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md bg-[#0071E3]/[0.08] px-2 py-0.5 text-[11px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.16] transition-colors"
+                                >
+                                  <User className="h-3 w-3" aria-hidden="true" />
+                                  <span>Ver ficha cliente</span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-4 text-right tabular-nums text-[#1D1D1F]">
+                            {row.sumDebit > 0 ? formatCurrency(row.sumDebit) : '—'}
+                          </td>
+                          <td className="py-2.5 px-4 text-right tabular-nums text-[#1D1D1F]">
+                            {row.sumCredit > 0 ? formatCurrency(row.sumCredit) : '—'}
+                          </td>
+                          <td className="py-2.5 px-4 text-right tabular-nums font-medium text-[#1D7A3F]">
+                            {row.debitBalance > 0 ? formatCurrency(row.debitBalance) : '—'}
+                          </td>
+                          <td className="py-2.5 px-4 text-right tabular-nums font-medium text-[#0071E3]">
+                            {row.creditBalance > 0 ? formatCurrency(row.creditBalance) : '—'}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
                 <tfoot>
@@ -979,7 +1021,7 @@ export function AccountingPage({
 
               {/* Movements Table */}
               <div className="rounded-2xl bg-white shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03] overflow-hidden">
-                <div className="px-5 py-4 border-b border-black/[0.05] flex items-center justify-between">
+                <div className="px-5 py-4 border-b border-black/[0.05] flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-[15px] font-semibold text-[#1D1D1F]">
                       Extracto Cronológico · {currentLedgerAccount.accountCode} - {currentLedgerAccount.accountName}
@@ -988,6 +1030,24 @@ export function AccountingPage({
                       Mostrando {filteredLedgerMovements.length} de {currentLedgerAccount.movements.length} movimientos
                     </p>
                   </div>
+                  {(() => {
+                    const matchedClient = matchClientForAccount(
+                      currentLedgerAccount.accountCode,
+                      currentLedgerAccount.accountName,
+                      clients || []
+                    );
+                    if (!matchedClient || !onOpenClientDashboard) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => onOpenClientDashboard(matchedClient)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#0071E3]/[0.09] px-3 py-1.5 text-[12px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.16] transition-colors"
+                      >
+                        <User className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Ver ficha cliente</span>
+                      </button>
+                    );
+                  })()}
                 </div>
 
                 <div className="overflow-x-auto">
@@ -1300,20 +1360,41 @@ export function AccountingPage({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-black/[0.03]">
-                          {entry.lines.map((line, idx) => (
-                            <tr key={`${entry.id}-${idx}`}>
-                              <td className="py-2 pr-4 font-mono text-[12px] text-[#6E6E73]">
-                                {line.accountCode}
-                              </td>
-                              <td className="py-2 px-2 text-[#1D1D1F]">{line.accountName}</td>
-                              <td className="py-2 px-2 text-right tabular-nums font-medium text-[#1D1D1F]">
-                                {line.debe > 0 ? formatCurrency(line.debe) : '—'}
-                              </td>
-                              <td className="py-2 pl-2 text-right tabular-nums font-medium text-[#1D1D1F]">
-                                {line.haber > 0 ? formatCurrency(line.haber) : '—'}
-                              </td>
-                            </tr>
-                          ))}
+                          {entry.lines.map((line, idx) => {
+                            const matchedClient = matchClientForAccount(
+                              line.accountCode,
+                              line.accountName,
+                              clients || []
+                            );
+                            return (
+                              <tr key={`${entry.id}-${idx}`}>
+                                <td className="py-2 pr-4 font-mono text-[12px] text-[#6E6E73]">
+                                  {line.accountCode}
+                                </td>
+                                <td className="py-2 px-2 text-[#1D1D1F]">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span>{line.accountName}</span>
+                                    {matchedClient && onOpenClientDashboard && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onOpenClientDashboard(matchedClient)}
+                                        className="inline-flex items-center gap-1 rounded-md bg-[#0071E3]/[0.08] px-2 py-0.5 text-[11px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.16] transition-colors"
+                                      >
+                                        <User className="h-3 w-3" aria-hidden="true" />
+                                        <span>Ver ficha cliente</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-2 px-2 text-right tabular-nums font-medium text-[#1D1D1F]">
+                                  {line.debe > 0 ? formatCurrency(line.debe) : '—'}
+                                </td>
+                                <td className="py-2 pl-2 text-right tabular-nums font-medium text-[#1D1D1F]">
+                                  {line.haber > 0 ? formatCurrency(line.haber) : '—'}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                         <tfoot>
                           <tr className="border-t border-black/[0.06] font-semibold text-[#1D1D1F]">
@@ -1420,6 +1501,21 @@ export function AccountingPage({
           }}
         />
       )}
+
+      {/* Executive Accounting PDF Report Modal */}
+      <AccountingReportPdfModal
+        isOpen={isAccountingPdfModalOpen}
+        onClose={() => setIsAccountingPdfModalOpen(false)}
+        issuedInvoices={issuedInvoices}
+        receivedInvoices={receivedInvoices}
+        manualEntries={manualEntries}
+        clients={clients}
+        suppliers={suppliers}
+        activityFilter={activityFilter}
+        defaultYear={selectedYear}
+        ledgerAccounts={ledgerComboboxAccounts}
+        organization={organizationInfo}
+      />
     </div>
   );
 }

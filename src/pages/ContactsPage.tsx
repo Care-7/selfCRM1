@@ -1,5 +1,15 @@
 import { useMemo, useState } from 'react';
-import { Search, Plus, ChevronRight, Users, Loader2, BookOpen } from 'lucide-react';
+import {
+  Search,
+  Plus,
+  ChevronRight,
+  Users,
+  Loader2,
+  BookOpen,
+  FileText,
+  LayoutDashboard,
+  Upload,
+} from 'lucide-react';
 import type {
   ActivityFilter,
   Contact,
@@ -12,7 +22,9 @@ import {
   getContactTotalVolume,
   matchesActivity,
 } from '../utils/finance';
+import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { StatusBadge } from '../components/StatusBadge';
+import { ClientsReportPdfModal } from '../components/ReportExportModals';
 
 interface ContactsPageProps {
   kind: ContactKind;
@@ -22,9 +34,12 @@ interface ContactsPageProps {
   globalActivityFilter: ActivityFilter;
   activityOptions?: ActivityFilter[];
   isLoading?: boolean;
+  organizationInfo?: ReportOrganizationInfo;
   onOpenContact: (contact: Contact) => void;
   onCreateContact: () => void;
   onOpenLedger?: (contact: Contact) => void;
+  onOpenClientDashboard?: (contact: Contact) => void;
+  onOpenImportCsv?: () => void;
 }
 
 export function ContactsPage({
@@ -35,12 +50,16 @@ export function ContactsPage({
   globalActivityFilter,
   activityOptions,
   isLoading = false,
+  organizationInfo,
   onOpenContact,
   onCreateContact,
   onOpenLedger,
+  onOpenClientDashboard,
+  onOpenImportCsv,
 }: ContactsPageProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [localActivity, setLocalActivity] = useState<ActivityFilter>('Todas las actividades');
+  const [isClientsPdfModalOpen, setIsClientsPdfModalOpen] = useState(false);
 
   const isClient = kind === 'cliente';
   const title = isClient ? 'Clientes' : 'Proveedores';
@@ -94,14 +113,38 @@ export function ContactsPage({
           </h1>
         </div>
 
-        <button
-          type="button"
-          onClick={onCreateContact}
-          className="inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 rounded-xl bg-[#0071E3] px-4 py-2.5 text-[14px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.22)] transition-colors hover:bg-[#0077ED] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]/40"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          Nuevo {singular}
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {isClient && (
+            <button
+              type="button"
+              onClick={() => setIsClientsPdfModalOpen(true)}
+              className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-white border border-black/[0.08] px-3.5 py-2.5 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:bg-[#F5F5F7]"
+            >
+              <FileText className="h-4 w-4 text-[#0071E3]" aria-hidden="true" />
+              <span>Informe PDF</span>
+            </button>
+          )}
+
+          {onOpenImportCsv && (
+            <button
+              type="button"
+              onClick={onOpenImportCsv}
+              className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-white border border-black/[0.08] px-3.5 py-2.5 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:bg-[#F5F5F7]"
+            >
+              <Upload className="h-4 w-4 text-[#0071E3]" aria-hidden="true" />
+              <span>Importar CSV</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onCreateContact}
+            className="inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 rounded-xl bg-[#0071E3] px-4 py-2.5 text-[14px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.22)] transition-colors hover:bg-[#0077ED] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]/40"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Nuevo {singular}
+          </button>
+        </div>
       </div>
 
       {/* Filter & Search Bar */}
@@ -214,13 +257,17 @@ export function ContactsPage({
                       <td className="py-4 pl-6 pr-4">
                         <button
                           type="button"
-                          onClick={() => onOpenContact(contact)}
+                          onClick={() =>
+                            isClient && onOpenClientDashboard
+                              ? onOpenClientDashboard(contact)
+                              : onOpenContact(contact)
+                          }
                           className="text-left focus-visible:outline-none focus-visible:underline"
                         >
                           <p className="font-medium text-[#1D1D1F] group-hover:text-[#0071E3] transition-colors">
                             {contact.name}
                           </p>
-                          <p className="text-[12px] text-[#6E6E73] mt-0.5">{contact.email}</p>
+                          <p className="text-[12px] text-[#6E6E73] mt-0.5">{contact.email || '—'}</p>
                         </button>
                       </td>
                       <td className="py-4 px-4 font-mono text-[13px] tabular-nums text-[#1D1D1F] whitespace-nowrap">
@@ -244,7 +291,22 @@ export function ContactsPage({
                         />
                       </td>
                       <td className="py-4 pl-2 pr-6 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
+                        <div className="inline-flex items-center gap-1.5">
+                          {isClient && onOpenClientDashboard && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenClientDashboard(contact);
+                              }}
+                              title="Abrir Dashboard 360º del cliente"
+                              aria-label={`Abrir Ficha 360º de ${contact.name}`}
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.09] px-2.5 py-1.5 text-[12px] font-medium text-[#0071E3] transition-colors hover:bg-[#0071E3]/[0.16]"
+                            >
+                              <LayoutDashboard className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Ficha 360º</span>
+                            </button>
+                          )}
                           {onOpenLedger && (
                             <button
                               type="button"
@@ -262,7 +324,8 @@ export function ContactsPage({
                           <button
                             type="button"
                             onClick={() => onOpenContact(contact)}
-                            aria-label={`Abrir ficha de ${contact.name}`}
+                            title="Editar datos del contacto"
+                            aria-label={`Editar datos de ${contact.name}`}
                             className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#86868B] transition-colors hover:bg-white hover:text-[#1D1D1F]"
                           >
                             <ChevronRight className="h-4 w-4" />
@@ -277,6 +340,16 @@ export function ContactsPage({
           </div>
         )}
       </div>
+
+      {isClient && (
+        <ClientsReportPdfModal
+          isOpen={isClientsPdfModalOpen}
+          onClose={() => setIsClientsPdfModalOpen(false)}
+          clients={contacts}
+          issuedInvoices={issuedInvoices}
+          organization={organizationInfo}
+        />
+      )}
     </div>
   );
 }

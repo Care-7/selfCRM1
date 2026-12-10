@@ -63,6 +63,8 @@ interface InvoiceEditorModalProps {
   onEmitRectificativa?: (invoice: IssuedInvoice) => void;
   onDuplicateInvoice?: (invoice: IssuedInvoice) => void;
   onQuickCreateClient?: (contact: Contact) => Promise<Contact | void> | void;
+  initialClientId?: string;
+  onOpenClientDashboard?: (client: Contact) => void;
 }
 
 const DOC_TYPE_OPTIONS: { value: DocumentType; label: string }[] = [
@@ -89,6 +91,8 @@ export function InvoiceEditorModal({
   onEmitRectificativa,
   onDuplicateInvoice,
   onQuickCreateClient,
+  initialClientId,
+  onOpenClientDashboard,
 }: InvoiceEditorModalProps) {
   // When VeriFactu is on-hold (false), ALL invoices can be edited freely
   const isLocked = Boolean(veriFactuEnabled && invoice?.veriFactuLocked);
@@ -214,6 +218,7 @@ export function InvoiceEditorModal({
       );
     } else {
       const initialClient =
+        (initialClientId ? clients.find((c) => c.id === initialClientId) : undefined) ??
         clients.find((c) => c.activity === defaultActivity && c.status === 'Activo') ??
         clients[0];
       const act = initialClient ? initialClient.activity : defaultActivity;
@@ -753,10 +758,24 @@ export function InvoiceEditorModal({
             {/* Client + Series + Activity */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label htmlFor="inv-client" className="block text-[13px] font-medium text-[#1D1D1F]">
-                    Cliente
-                  </label>
+                <div className="flex items-center justify-between mb-1.5 gap-2">
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="inv-client" className="block text-[13px] font-medium text-[#1D1D1F]">
+                      Cliente
+                    </label>
+                    {selectedClient && onOpenClientDashboard && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenClientDashboard(selectedClient);
+                        }}
+                        className="text-[11px] font-medium text-[#0071E3] hover:underline"
+                      >
+                        Ver ficha 360º →
+                      </button>
+                    )}
+                  </div>
                   {!isLocked && onQuickCreateClient && !showInlineNewClient && (
                     <button
                       type="button"
