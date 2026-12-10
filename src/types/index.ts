@@ -78,6 +78,7 @@ export interface IssuedInvoice {
   activityId?: string;
   issueDate: string; // YYYY-MM-DD
   dueDate: string; // YYYY-MM-DD
+  paidAt?: string; // ISO date or timestamp when marked paid
   lines: InvoiceLine[];
   ivaRate: IvaRate;
   irpfRate: IrpfRate;

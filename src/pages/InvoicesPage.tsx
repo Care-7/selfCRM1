@@ -15,6 +15,7 @@ import {
   Loader2,
   Copy,
   Pencil,
+  ArrowUpDown,
 } from 'lucide-react';
 import { downloadInvoicePdf } from '../services/invoicePdfService';
 import type {
@@ -45,6 +46,7 @@ import { InvoicesReportPdfModal } from '../components/ReportExportModals';
 
 export type InvoicesTab = 'emitidas' | 'recibidas';
 export type DocTypeFilter = 'all' | 'normal' | 'proforma' | 'albaran' | 'rectificativa';
+export type InvoiceSortField = 'number' | 'issueDate' | 'clientName' | 'total' | 'status';
 
 interface InvoicesPageProps {
   activeTab: InvoicesTab;
@@ -97,15 +99,32 @@ export function InvoicesPage({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'Todas' | IssuedInvoiceStatus>('Todas');
   const [docTypeFilter, setDocTypeFilter] = useState<DocTypeFilter>('all');
+  const [sortField, setSortField] = useState<InvoiceSortField>('issueDate');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [chainStatus, setChainStatus] = useState<ChainVerificationResult | null>(null);
   const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
   const [isInvoicesPdfModalOpen, setIsInvoicesPdfModalOpen] = useState(false);
+
+  const handleSort = (field: InvoiceSortField) => {
+    if (sortField === field) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDir(field === 'issueDate' || field === 'total' ? 'desc' : 'asc');
+    }
+  };
 
   const handleQuickDownloadPdf = async (inv: IssuedInvoice) => {
     try {
       setDownloadingInvoiceId(inv.id);
       await new Promise((resolve) => setTimeout(resolve, 150));
-      downloadInvoicePdf(inv, { verifactuEnabled: veriFactuEnabled });
+      downloadInvoicePdf(inv, {
+        verifactuEnabled: veriFactuEnabled,
+        organizationName: organizationInfo?.name,
+        organizationTaxId: organizationInfo?.taxId,
+        organizationAddress: organizationInfo?.address,
+        organizationEmail: organizationInfo?.email,
+      });
     } finally {
       setDownloadingInvoiceId(null);
     }
@@ -146,6 +165,7 @@ export function InvoicesPage({
 
   const filteredIssued = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const mult = sortDir === 'asc' ? 1 : -1;
     return [...issuedInvoices]
       .filter((inv) => {
         if (!matchesActivity(inv.activity, activityFilter)) return false;
@@ -161,11 +181,26 @@ export function InvoicesPage({
           inv.clientNif.toLowerCase().includes(q)
         );
       })
-      .sort((a, b) => b.issueDate.localeCompare(a.issueDate));
-  }, [issuedInvoices, activityFilter, docTypeFilter, statusFilter, searchQuery]);
+      .sort((a, b) => {
+        switch (sortField) {
+          case 'number':
+            return mult * (a.number || '').localeCompare(b.number || '', 'es', { numeric: true });
+          case 'clientName':
+            return mult * (a.clientName || '').localeCompare(b.clientName || '', 'es');
+          case 'total':
+            return mult * (getIssuedInvoiceTotals(a).total - getIssuedInvoiceTotals(b).total);
+          case 'status':
+            return mult * (a.status || '').localeCompare(b.status || '', 'es');
+          case 'issueDate':
+          default:
+            return mult * (a.issueDate || '').localeCompare(b.issueDate || '');
+        }
+      });
+  }, [issuedInvoices, activityFilter, docTypeFilter, statusFilter, searchQuery, sortField, sortDir]);
 
   const filteredReceived = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const mult = sortDir === 'asc' ? 1 : -1;
     return [...receivedInvoices]
       .filter((rec) => {
         if (!matchesActivity(rec.activity, activityFilter)) return false;
@@ -176,8 +211,22 @@ export function InvoicesPage({
           rec.concept.toLowerCase().includes(q)
         );
       })
-      .sort((a, b) => b.issueDate.localeCompare(a.issueDate));
-  }, [receivedInvoices, activityFilter, searchQuery]);
+      .sort((a, b) => {
+        switch (sortField) {
+          case 'number':
+            return mult * (a.number || '').localeCompare(b.number || '', 'es', { numeric: true });
+          case 'clientName':
+            return mult * (a.supplierName || '').localeCompare(b.supplierName || '', 'es');
+          case 'total':
+            return mult * (getReceivedInvoiceTotals(a).total - getReceivedInvoiceTotals(b).total);
+          case 'status':
+            return mult * (a.status || '').localeCompare(b.status || '', 'es');
+          case 'issueDate':
+          default:
+            return mult * (a.issueDate || '').localeCompare(b.issueDate || '');
+        }
+      });
+  }, [receivedInvoices, activityFilter, searchQuery, sortField, sortDir]);
 
   const issuedSummary = useMemo(() => {
     let totalBilled = 0;
@@ -327,6 +376,33 @@ export function InvoicesPage({
               </select>
             </>
           )}
+
+          {/* Compact mobile quick-sort selector */}
+          <div className="flex items-center gap-1.5 sm:hidden">
+            <select
+              aria-label="Ordenar documentos por"
+              value={sortField}
+              onChange={(e) => handleSort(e.target.value as InvoiceSortField)}
+              className="rounded-xl bg-white px-3 py-2 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04] focus:border-[#0071E3] focus:outline-none"
+            >
+              <option value="issueDate">Orden: Fecha</option>
+              <option value="number">Orden: Nº Factura</option>
+              <option value="clientName">
+                Orden: {activeTab === 'emitidas' ? 'Cliente' : 'Proveedor'}
+              </option>
+              <option value="total">Orden: Importe</option>
+              <option value="status">Orden: Estado</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+              aria-label="Cambiar dirección de orden"
+              className="inline-flex items-center gap-1 rounded-xl bg-white px-2.5 py-2 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04]"
+            >
+              <ArrowUpDown className="h-3.5 w-3.5 text-[#0071E3]" />
+              <span>{sortDir === 'asc' ? '↑' : '↓'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Clean inline metrics */}
@@ -387,12 +463,67 @@ export function InvoicesPage({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-black/[0.05] text-[12px] font-medium text-[#6E6E73]">
-                    <th className="py-3.5 pl-6 pr-4 font-medium">Número</th>
-                    <th className="py-3.5 px-4 font-medium">Cliente</th>
-                    <th className="py-3.5 px-4 font-medium">Fecha</th>
+                    <th className="py-3.5 pl-6 pr-4 font-medium">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('number')}
+                        className={`inline-flex items-center gap-1 hover:text-[#1D1D1F] transition-colors ${
+                          sortField === 'number' ? 'text-[#0071E3] font-semibold' : ''
+                        }`}
+                      >
+                        <span>Número</span>
+                        {sortField === 'number' && <span>{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                      </button>
+                    </th>
+                    <th className="py-3.5 px-4 font-medium">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('clientName')}
+                        className={`inline-flex items-center gap-1 hover:text-[#1D1D1F] transition-colors ${
+                          sortField === 'clientName' ? 'text-[#0071E3] font-semibold' : ''
+                        }`}
+                      >
+                        <span>Cliente</span>
+                        {sortField === 'clientName' && <span>{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                      </button>
+                    </th>
+                    <th className="py-3.5 px-4 font-medium">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('issueDate')}
+                        className={`inline-flex items-center gap-1 hover:text-[#1D1D1F] transition-colors ${
+                          sortField === 'issueDate' ? 'text-[#0071E3] font-semibold' : ''
+                        }`}
+                      >
+                        <span>Fecha</span>
+                        {sortField === 'issueDate' && <span>{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                      </button>
+                    </th>
                     <th className="py-3.5 px-4 font-medium text-right">Base</th>
-                    <th className="py-3.5 px-4 font-medium text-right">Total</th>
-                    <th className="py-3.5 px-4 font-medium">Estado</th>
+                    <th className="py-3.5 px-4 font-medium text-right">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('total')}
+                        className={`inline-flex items-center gap-1 ml-auto hover:text-[#1D1D1F] transition-colors ${
+                          sortField === 'total' ? 'text-[#0071E3] font-semibold' : ''
+                        }`}
+                      >
+                        <span>Total</span>
+                        {sortField === 'total' && <span>{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                      </button>
+                    </th>
+                    <th className="py-3.5 px-4 font-medium">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('status')}
+                        className={`inline-flex items-center gap-1 hover:text-[#1D1D1F] transition-colors ${
+                          sortField === 'status' ? 'text-[#0071E3] font-semibold' : ''
+                        }`}
+                      >
+                        <span>Estado</span>
+                        {sortField === 'status' && <span>{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                      </button>
+                    </th>
                     <th className="py-3.5 px-4 font-medium">VeriFactu</th>
                     <th className="py-3.5 px-4 font-medium text-center">Acción rápida</th>
                     <th className="py-3.5 pl-2 pr-6 font-medium text-right">
@@ -672,14 +803,69 @@ export function InvoicesPage({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-black/[0.05] text-[12px] font-medium text-[#6E6E73]">
-                  <th className="py-3.5 pl-6 pr-4 font-medium">Nº Factura</th>
-                  <th className="py-3.5 px-4 font-medium">Proveedor y concepto</th>
+                  <th className="py-3.5 pl-6 pr-4 font-medium">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('number')}
+                      className={`inline-flex items-center gap-1 hover:text-[#1D1D1F] transition-colors ${
+                        sortField === 'number' ? 'text-[#0071E3] font-semibold' : ''
+                      }`}
+                    >
+                      <span>Nº Factura</span>
+                      {sortField === 'number' && <span>{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                    </button>
+                  </th>
+                  <th className="py-3.5 px-4 font-medium">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('clientName')}
+                      className={`inline-flex items-center gap-1 hover:text-[#1D1D1F] transition-colors ${
+                        sortField === 'clientName' ? 'text-[#0071E3] font-semibold' : ''
+                      }`}
+                    >
+                      <span>Proveedor y concepto</span>
+                      {sortField === 'clientName' && <span>{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                    </button>
+                  </th>
                   <th className="py-3.5 px-4 font-medium">Cuenta PGC</th>
-                  <th className="py-3.5 px-4 font-medium">Fecha</th>
+                  <th className="py-3.5 px-4 font-medium">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('issueDate')}
+                      className={`inline-flex items-center gap-1 hover:text-[#1D1D1F] transition-colors ${
+                        sortField === 'issueDate' ? 'text-[#0071E3] font-semibold' : ''
+                      }`}
+                    >
+                      <span>Fecha</span>
+                      {sortField === 'issueDate' && <span>{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                    </button>
+                  </th>
                   <th className="py-3.5 px-4 font-medium text-right">Base</th>
                   <th className="py-3.5 px-4 font-medium text-right">IVA</th>
-                  <th className="py-3.5 px-4 font-medium text-right">Total</th>
-                  <th className="py-3.5 pl-4 pr-3 font-medium">Estado</th>
+                  <th className="py-3.5 px-4 font-medium text-right">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('total')}
+                      className={`inline-flex items-center gap-1 ml-auto hover:text-[#1D1D1F] transition-colors ${
+                        sortField === 'total' ? 'text-[#0071E3] font-semibold' : ''
+                      }`}
+                    >
+                      <span>Total</span>
+                      {sortField === 'total' && <span>{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                    </button>
+                  </th>
+                  <th className="py-3.5 pl-4 pr-3 font-medium">
+                    <button
+                      type="button"
+                      onClick={() => handleSort('status')}
+                      className={`inline-flex items-center gap-1 hover:text-[#1D1D1F] transition-colors ${
+                        sortField === 'status' ? 'text-[#0071E3] font-semibold' : ''
+                      }`}
+                    >
+                      <span>Estado</span>
+                      {sortField === 'status' && <span>{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                    </button>
+                  </th>
                   <th className="py-3.5 pl-2 pr-6 font-medium text-right"><span className="sr-only">Ver / Editar</span></th>
                 </tr>
               </thead>

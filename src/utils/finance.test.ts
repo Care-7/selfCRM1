@@ -356,5 +356,105 @@ test('extractTrailingInvoiceNumber and computeNextInvoiceSequence preserve manua
   assert.equal(nextCustom.number, 'MIACT-2026-015');
 });
 
+test('calculateMonthlySeries and calculateDashboardKPIs include December 2026, rectificativas, and deductibleExpenseAmount', () => {
+  const decIssued = [
+    {
+      id: 'inv-dec-1',
+      number: 'CC-2026-100',
+      series: 'CC',
+      documentType: 'normal' as const,
+      clientId: 'c1',
+      clientName: 'Cliente Diciembre',
+      clientNif: 'B11111111',
+      activity: 'Contabilidad Comunidades',
+      issueDate: '2026-12-08',
+      dueDate: '2026-12-31',
+      lines: [{ id: 'l1', description: 'Servicios Dic', quantity: 1, unitPrice: 1000 }],
+      ivaRate: 21 as const,
+      irpfRate: 0 as const,
+      taxBase: 1000,
+      vatTotal: 210,
+      irpfTotal: 0,
+      totalAmount: 1210,
+      status: 'Pendiente' as const,
+      veriFactuLocked: false,
+    },
+    {
+      id: 'inv-dec-rect',
+      number: 'RECT-2026-001',
+      series: 'RECT',
+      documentType: 'rectificativa' as const,
+      clientId: 'c1',
+      clientName: 'Cliente Diciembre',
+      clientNif: 'B11111111',
+      activity: 'Contabilidad Comunidades',
+      issueDate: '2026-12-09',
+      dueDate: '2026-12-09',
+      lines: [{ id: 'l2', description: 'Abono parcial', quantity: -1, unitPrice: 200 }],
+      ivaRate: 21 as const,
+      irpfRate: 0 as const,
+      taxBase: -200,
+      vatTotal: -42,
+      irpfTotal: 0,
+      totalAmount: -242,
+      status: 'Cobrada' as const,
+      veriFactuLocked: false,
+    },
+  ];
+
+  const decReceived = [
+    {
+      id: 'rec-dec-1',
+      number: 'GAS-DEC-1',
+      supplierId: 's1',
+      supplierName: 'Gasolinera SL',
+      supplierNif: 'B22222222',
+      activity: 'Contabilidad Comunidades',
+      issueDate: '2026-12-10',
+      concept: 'Combustible vehículo mixto (50% deducible)',
+      pgcAccountCode: '629',
+      pgcAccountName: 'Otros servicios',
+      baseAmount: 200,
+      ivaRate: 21 as const,
+      status: 'Pendiente' as const,
+      deductible: true,
+      deductibleExpensePct: 50,
+      deductibleVatPct: 50,
+      deductibleExpenseAmount: 100,
+      deductibleVatAmount: 21,
+    },
+  ];
+
+  const kpisMonth = calculateDashboardKPIs(
+    decIssued,
+    decReceived,
+    'Todas las actividades',
+    'month',
+    '2026-12-10'
+  );
+  // 1000 - 200 (rectificativa) = 800
+  assert.equal(kpisMonth.netRevenue, 800);
+  // 50% deductible expense = 100
+  assert.equal(kpisMonth.deductibleExpenses, 100);
+  assert.equal(kpisMonth.netProfit, 700);
+  // IVA: (210 - 42) - 21 = 147
+  assert.equal(kpisMonth.ivaForecast, 147);
+
+  const series = calculateMonthlySeries(
+    decIssued,
+    decReceived,
+    'Todas las actividades',
+    '2026-12-10'
+  );
+  assert.equal(series.length, 6);
+  assert.equal(series[0].monthKey, '2026-07');
+  assert.equal(series[0].label, 'Jul');
+  assert.equal(series[5].monthKey, '2026-12');
+  assert.equal(series[5].label, 'Dic');
+  assert.equal(series[5].ingresos, 800);
+  assert.equal(series[5].gastos, 100);
+});
+
+
 
 

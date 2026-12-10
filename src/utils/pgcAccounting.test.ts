@@ -1141,6 +1141,60 @@ test('generatePgcJournalEntries credits individual 410xxxx subaccount after auto
   );
 });
 
+test('generatePgcJournalEntries uses paidAt date for issued invoice collection entry (572 -> 430)', () => {
+  const paidInvoice: IssuedInvoice = {
+    id: 'inv-paid-at-1',
+    number: 'CC-2026-0099',
+    series: 'CC',
+    documentType: 'normal',
+    clientId: 'cli-paid-1',
+    clientName: 'Comunidad Sol',
+    clientNif: 'H99887766',
+    activity: 'Contabilidad Comunidades',
+    issueDate: '2026-11-10',
+    dueDate: '2026-12-10',
+    paidAt: '2026-12-09T16:45:00.000Z',
+    lines: [{ id: 'l1', description: 'Cuota', quantity: 1, unitPrice: 500 }],
+    ivaRate: 21,
+    irpfRate: 0,
+    taxBase: 500,
+    vatTotal: 105,
+    irpfTotal: 0,
+    totalAmount: 605,
+    status: 'Cobrada',
+    veriFactuLocked: false,
+  };
+
+  const entries = generatePgcJournalEntries([paidInvoice], [], 'Todas las actividades', [
+    {
+      id: 'cli-paid-1',
+      kind: 'cliente',
+      name: 'Comunidad Sol',
+      nif: 'H99887766',
+      accountCode: '4300009',
+      email: '',
+      address: '',
+      activity: 'Contabilidad Comunidades',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Activo',
+      historicalVolume: 0,
+    },
+  ]);
+
+  const emission = entries.find((e) => e.id === 'entry-inv-inv-paid-at-1');
+  const cobro = entries.find((e) => e.id === 'entry-pay-inv-paid-at-1');
+  assert.ok(emission);
+  assert.ok(cobro);
+  assert.equal(emission.date, '2026-11-10');
+  assert.equal(cobro.date, '2026-12-09', 'Collection entry must use paidAt YYYY-MM-DD');
+  assert.equal(cobro.lines[0].accountCode, '572');
+  assert.equal(cobro.lines[0].debe, 605);
+  assert.equal(cobro.lines[1].accountCode, '4300009');
+  assert.equal(cobro.lines[1].haber, 605);
+});
+
+
 
 
 

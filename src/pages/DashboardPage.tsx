@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   BarChart,
   Bar,
@@ -8,7 +8,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from 'recharts';
-import { ArrowUpRight, CalendarClock, ChevronRight } from 'lucide-react';
+import { ArrowUpRight, CalendarClock, ChevronRight, ArrowUpDown } from 'lucide-react';
 import type {
   ActivityFilter,
   IssuedInvoice,
@@ -18,6 +18,7 @@ import type {
   TaxRegime,
 } from '../types';
 import {
+  SPANISH_FULL_MONTHS,
   calculateDashboardKPIs,
   calculateMonthlySeries,
   calculateTaxSummary,
@@ -26,12 +27,15 @@ import {
   formatDateES,
   formatDecimalES,
   getIssuedInvoiceTotals,
+  getQuarterOptionFromIsoDate,
   matchesActivity,
+  resolveDashboardReferenceDate,
 } from '../utils/finance';
-import { REFERENCE_DATE } from '../data/mockData';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { StatusBadge, VeriFactuBadge } from '../components/StatusBadge';
 import { CashflowTaxForecastCard } from '../components/CashflowTaxForecastCard';
+
+type DashboardInvoiceSortField = 'number' | 'issueDate' | 'clientName' | 'total' | 'status';
 
 interface DashboardPageProps {
   issuedInvoices: IssuedInvoice[];
@@ -51,23 +55,20 @@ const PERIOD_OPTIONS: { value: PeriodFilter; label: string }[] = [
   { value: 'year', label: 'Año actual' },
 ];
 
-const PERIOD_SUBTITLES: Record<PeriodFilter, string> = {
-  month: 'Noviembre 2026',
-  quarter: '4º Trimestre 2026',
-  year: 'Ejercicio 2026',
-};
-
 interface CustomTooltipProps {
   active?: boolean;
-  payload?: { name: string; value: number; color: string }[];
+  payload?: { name: string; value: number; color: string; payload?: { monthKey?: string } }[];
   label?: string;
 }
 
 function RevenueChartTooltip({ active, payload, label }: CustomTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
+  const tooltipYear = payload[0]?.payload?.monthKey?.slice(0, 4) || new Date().getFullYear();
   return (
     <div className="rounded-xl bg-white/95 backdrop-blur-md px-3.5 py-2.5 shadow-[0_8px_24px_rgba(0,0,0,0.08)] border border-black/[0.06] text-[12px]">
-      <p className="font-semibold text-[#1D1D1F] mb-1.5">{label} 2026</p>
+      <p className="font-semibold text-[#1D1D1F] mb-1.5">
+        {label} {tooltipYear}
+      </p>
       <div className="space-y-1">
         {payload.map((entry) => (
           <div key={entry.name} className="flex items-center justify-between gap-4">
@@ -100,6 +101,38 @@ export function DashboardPage({
   onSelectInvoice,
   onNewInvoice,
 }: DashboardPageProps) {
+  const [sortField, setSortField] = useState<DashboardInvoiceSortField>('issueDate');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+
+  const handleSort = (field: DashboardInvoiceSortField) => {
+    if (sortField === field) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDir(field === 'issueDate' || field === 'total' ? 'desc' : 'asc');
+    }
+  };
+
+  const referenceDate = useMemo(
+    () => resolveDashboardReferenceDate(issuedInvoices, receivedInvoices),
+    [issuedInvoices, receivedInvoices]
+  );
+
+  const periodSubtitle = useMemo(() => {
+    const [yStr, mStr] = referenceDate.split('-');
+    const year = parseInt(yStr || String(new Date().getFullYear()), 10);
+    const month = parseInt(mStr || String(new Date().getMonth() + 1), 10);
+    const quarterNum = Math.ceil(Math.max(1, Math.min(12, month)) / 3);
+    if (period === 'month') {
+      const monthName = SPANISH_FULL_MONTHS[Math.max(0, Math.min(11, month - 1))];
+      return `${monthName} ${year}`;
+    }
+    if (period === 'quarter') {
+      return `${quarterNum}º Trimestre ${year}`;
+    }
+    return `Ejercicio ${year}`;
+  }, [referenceDate, period]);
+
   const kpis = useMemo(
     () =>
       calculateDashboardKPIs(
@@ -107,14 +140,20 @@ export function DashboardPage({
         receivedInvoices,
         activityFilter,
         period,
-        REFERENCE_DATE
+        referenceDate
       ),
-    [issuedInvoices, receivedInvoices, activityFilter, period]
+    [issuedInvoices, receivedInvoices, activityFilter, period, referenceDate]
   );
 
   const monthlySeries = useMemo(
-    () => calculateMonthlySeries(issuedInvoices, receivedInvoices, activityFilter),
-    [issuedInvoices, receivedInvoices, activityFilter]
+    () =>
+      calculateMonthlySeries(
+        issuedInvoices,
+        receivedInvoices,
+        activityFilter,
+        referenceDate
+      ),
+    [issuedInvoices, receivedInvoices, activityFilter, referenceDate]
   );
 
   const taxSummary = useMemo(
@@ -124,19 +163,32 @@ export function DashboardPage({
         receivedInvoices,
         activityFilter,
         taxRegime,
-        'T4'
+        getQuarterOptionFromIsoDate(referenceDate)
       ),
-    [issuedInvoices, receivedInvoices, activityFilter, taxRegime]
+    [issuedInvoices, receivedInvoices, activityFilter, taxRegime, referenceDate]
   );
 
-  const recentInvoices = useMemo(
-    () =>
-      [...issuedInvoices]
-        .filter((inv) => matchesActivity(inv.activity, activityFilter))
-        .sort((a, b) => b.issueDate.localeCompare(a.issueDate))
-        .slice(0, 5),
-    [issuedInvoices, activityFilter]
-  );
+  const recentInvoices = useMemo(() => {
+    const mult = sortDir === 'asc' ? 1 : -1;
+    return [...issuedInvoices]
+      .filter((inv) => matchesActivity(inv.activity, activityFilter))
+      .sort((a, b) => {
+        switch (sortField) {
+          case 'number':
+            return mult * (a.number || '').localeCompare(b.number || '', 'es', { numeric: true });
+          case 'clientName':
+            return mult * (a.clientName || '').localeCompare(b.clientName || '', 'es');
+          case 'total':
+            return mult * (getIssuedInvoiceTotals(a).total - getIssuedInvoiceTotals(b).total);
+          case 'status':
+            return mult * (a.status || '').localeCompare(b.status || '', 'es');
+          case 'issueDate':
+          default:
+            return mult * (a.issueDate || '').localeCompare(b.issueDate || '');
+        }
+      })
+      .slice(0, 6);
+  }, [issuedInvoices, activityFilter, sortField, sortDir]);
 
   const obligations = useMemo(() => {
     const items = [
@@ -182,7 +234,7 @@ export function DashboardPage({
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-[13px] font-medium text-[#6E6E73]">
-            {PERIOD_SUBTITLES[period]} · {activityFilter}
+            {periodSubtitle} · {activityFilter}
           </p>
           <h1 className="mt-1 text-[28px] font-semibold tracking-[-0.03em] text-[#1D1D1F] leading-tight">
             Resumen financiero
@@ -401,83 +453,178 @@ export function DashboardPage({
 
         {/* Últimas facturas */}
         <section className="lg:col-span-7 rounded-2xl bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03] flex flex-col">
-          <div className="flex items-center justify-between mb-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div>
               <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
                 Últimas facturas emitidas
               </h2>
               <p className="text-[13px] text-[#6E6E73] mt-0.5">
-                Control de cobros y sellado VeriFactu
+                Control de cobros y ordenación rápida
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('facturas')}
-              className="inline-flex items-center gap-1 text-[13px] font-medium text-[#0071E3] hover:text-[#0077ED] whitespace-nowrap"
-            >
-              Ver todas
-              <ArrowUpRight className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          <div className="divide-y divide-black/[0.05] flex-1">
-            {recentInvoices.length === 0 ? (
-              <div className="py-10 text-center text-[13px] text-[#6E6E73]">
-                No hay facturas emitidas para esta actividad todavía.
+            <div className="flex items-center gap-2.5">
+              {/* Compact sort control for mobile / narrow viewports */}
+              <div className="flex items-center gap-1.5 sm:hidden">
+                <select
+                  aria-label="Ordenar facturas por"
+                  value={sortField}
+                  onChange={(e) => handleSort(e.target.value as DashboardInvoiceSortField)}
+                  className="rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 text-[12px] font-medium text-[#1D1D1F] border border-transparent focus:border-[#0071E3] focus:outline-none"
+                >
+                  <option value="issueDate">Fecha</option>
+                  <option value="number">Nº Factura</option>
+                  <option value="clientName">Cliente</option>
+                  <option value="total">Importe</option>
+                  <option value="status">Estado</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+                  aria-label="Invertir orden"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#F5F5F7] px-2 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.06]"
+                >
+                  <ArrowUpDown className="h-3.5 w-3.5 text-[#0071E3]" />
+                  <span>{sortDir === 'asc' ? '↑' : '↓'}</span>
+                </button>
               </div>
-            ) : (
-              recentInvoices.map((inv) => {
-                const totals = getIssuedInvoiceTotals(inv);
-                return (
-                  <button
-                    key={inv.id}
-                    type="button"
-                    onClick={() => onSelectInvoice(inv)}
-                    className="group flex w-full items-center justify-between gap-4 py-3.5 first:pt-1 last:pb-1 text-left transition-colors hover:bg-[#F5F5F7]/60 -mx-2 px-2 rounded-xl"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-[13px] font-semibold text-[#1D1D1F]">
-                          {inv.number}
-                        </span>
-                        <VeriFactuBadge locked={inv.veriFactuLocked} compact />
-                      </div>
-                      <p className="truncate text-[13px] text-[#1D1D1F] mt-0.5">
-                        {inv.clientName}
-                      </p>
-                      <p className="text-[12px] text-[#6E6E73]">
-                        {formatDateES(inv.issueDate)} · {inv.activity}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-3 shrink-0">
-                      <div className="text-right">
-                        <p className="text-[14px] font-semibold tabular-nums text-[#1D1D1F]">
-                          {formatCurrency(totals.total)}
-                        </p>
-                        <div className="mt-1">
-                          <StatusBadge
-                            label={inv.status}
-                            tone={
-                              inv.status === 'Cobrada'
-                                ? 'success'
-                                : inv.status === 'Pendiente'
-                                ? 'warning'
-                                : 'neutral'
-                            }
-                          />
-                        </div>
-                      </div>
-                      <ChevronRight
-                        className="h-4 w-4 text-[#C7C7CC] transition-transform group-hover:translate-x-0.5 group-hover:text-[#6E6E73]"
-                        aria-hidden="true"
-                      />
-                    </div>
-                  </button>
-                );
-              })
-            )}
+              <button
+                type="button"
+                onClick={() => onNavigate('facturas')}
+                className="inline-flex items-center gap-1 text-[13px] font-medium text-[#0071E3] hover:text-[#0077ED] whitespace-nowrap"
+              >
+                Ver todas
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
+
+          {recentInvoices.length === 0 ? (
+            <div className="py-10 text-center text-[13px] text-[#6E6E73]">
+              No hay facturas emitidas para esta actividad todavía.
+            </div>
+          ) : (
+            <div className="overflow-x-auto flex-1 -mx-2 px-2">
+              <table className="w-full text-left border-collapse">
+                <thead className="hidden sm:table-header-group">
+                  <tr className="border-b border-black/[0.05] text-[11px] font-medium text-[#6E6E73]">
+                    <th className="py-2 pr-2 font-medium">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('number')}
+                        className={`inline-flex items-center gap-1 hover:text-[#1D1D1F] transition-colors ${
+                          sortField === 'number' ? 'text-[#0071E3] font-semibold' : ''
+                        }`}
+                      >
+                        <span>Nº Factura</span>
+                        {sortField === 'number' && <span>{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                      </button>
+                    </th>
+                    <th className="py-2 px-2 font-medium">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('clientName')}
+                        className={`inline-flex items-center gap-1 hover:text-[#1D1D1F] transition-colors ${
+                          sortField === 'clientName' ? 'text-[#0071E3] font-semibold' : ''
+                        }`}
+                      >
+                        <span>Cliente</span>
+                        {sortField === 'clientName' && <span>{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                      </button>
+                    </th>
+                    <th className="py-2 px-2 font-medium">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('issueDate')}
+                        className={`inline-flex items-center gap-1 hover:text-[#1D1D1F] transition-colors ${
+                          sortField === 'issueDate' ? 'text-[#0071E3] font-semibold' : ''
+                        }`}
+                      >
+                        <span>Fecha</span>
+                        {sortField === 'issueDate' && <span>{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                      </button>
+                    </th>
+                    <th className="py-2 px-2 font-medium text-right">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('total')}
+                        className={`inline-flex items-center gap-1 ml-auto hover:text-[#1D1D1F] transition-colors ${
+                          sortField === 'total' ? 'text-[#0071E3] font-semibold' : ''
+                        }`}
+                      >
+                        <span>Importe</span>
+                        {sortField === 'total' && <span>{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                      </button>
+                    </th>
+                    <th className="py-2 pl-2 font-medium text-right">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('status')}
+                        className={`inline-flex items-center gap-1 ml-auto hover:text-[#1D1D1F] transition-colors ${
+                          sortField === 'status' ? 'text-[#0071E3] font-semibold' : ''
+                        }`}
+                      >
+                        <span>Estado</span>
+                        {sortField === 'status' && <span>{sortDir === 'asc' ? '↑' : '↓'}</span>}
+                      </button>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-black/[0.05]">
+                  {recentInvoices.map((inv) => {
+                    const totals = getIssuedInvoiceTotals(inv);
+                    return (
+                      <tr
+                        key={inv.id}
+                        onClick={() => onSelectInvoice(inv)}
+                        className="group cursor-pointer transition-colors hover:bg-[#F5F5F7]/60"
+                      >
+                        <td className="py-3 pr-2 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-[13px] font-semibold text-[#1D1D1F] group-hover:text-[#0071E3] transition-colors">
+                              {inv.number}
+                            </span>
+                            <VeriFactuBadge locked={inv.veriFactuLocked} compact />
+                          </div>
+                        </td>
+                        <td className="py-3 px-2 max-w-[160px]">
+                          <p className="truncate text-[13px] font-medium text-[#1D1D1F]">
+                            {inv.clientName}
+                          </p>
+                          <p className="truncate text-[11px] text-[#6E6E73] sm:hidden">
+                            {formatDateES(inv.issueDate)}
+                          </p>
+                        </td>
+                        <td className="hidden sm:table-cell py-3 px-2 text-[12px] tabular-nums text-[#6E6E73] whitespace-nowrap">
+                          {formatDateES(inv.issueDate)}
+                        </td>
+                        <td className="py-3 px-2 text-right text-[13px] font-semibold tabular-nums text-[#1D1D1F] whitespace-nowrap">
+                          {formatCurrency(totals.total)}
+                        </td>
+                        <td className="py-3 pl-2 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <StatusBadge
+                              label={inv.status}
+                              tone={
+                                inv.status === 'Cobrada'
+                                  ? 'success'
+                                  : inv.status === 'Pendiente'
+                                  ? 'warning'
+                                  : 'neutral'
+                              }
+                            />
+                            <ChevronRight
+                              className="h-4 w-4 text-[#C7C7CC] transition-transform group-hover:translate-x-0.5 group-hover:text-[#6E6E73]"
+                              aria-hidden="true"
+                            />
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
       </div>
     </div>

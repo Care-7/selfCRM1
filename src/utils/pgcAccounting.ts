@@ -447,7 +447,7 @@ export function generatePgcJournalEntries(
 
       rawEntries.push({
         id: `entry-pay-${inv.id}`,
-        date: inv.issueDate,
+        date: inv.paidAt ? inv.paidAt.slice(0, 10) : inv.issueDate,
         concept: `Cobro ${inv.number} en cuenta bancaria`,
         documentNumber: inv.number,
         sourceType: 'cobro',

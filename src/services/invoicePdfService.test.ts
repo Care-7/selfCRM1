@@ -221,3 +221,38 @@ test('generateInvoicePdf hides VeriFactu QR and stamp when verifactuEnabled is f
   assert.equal(disabledRaw.includes('Sello Digital VeriFactu'), false, 'PDF with verifactuEnabled=false must hide VeriFactu title');
 });
 
+test('generateInvoicePdf includes full issuer fiscal address (snapshot and fallback) and never prints Serie:', () => {
+  const legacyInvoice = createMockInvoice({
+    number: 'CC-2026-0042',
+    series: 'CC-2026',
+    issuerSnapshot: {
+      name: 'Despacho Fiscal Piloto SL',
+      tax_id: 'B88776655',
+    },
+  });
+
+  const doc = generateInvoicePdf(legacyInvoice, {
+    organizationAddress: 'Paseo de la Castellana 200, Planta 4, 28046 Madrid',
+    organizationEmail: 'facturas@despachopiloto.es',
+    verifactuEnabled: false,
+  });
+
+  const dataUri = doc.output('datauristring');
+  const rawPdf = Buffer.from(dataUri.split(',')[1], 'base64').toString('latin1');
+
+  assert.ok(
+    rawPdf.includes('Paseo de la Castellana 200'),
+    'PDF must render full issuer fiscal address from organization fallback'
+  );
+  assert.ok(
+    rawPdf.includes('CC-2026-0042'),
+    'PDF must render invoice number prominently in header'
+  );
+  assert.equal(
+    rawPdf.includes('Serie:'),
+    false,
+    'PDF header must NOT contain "Serie:" label'
+  );
+});
+
+

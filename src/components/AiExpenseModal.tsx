@@ -21,12 +21,13 @@ import type {
   Contact,
   IrpfRate,
   IvaRate,
+  IssuedInvoice,
   OcrSampleInvoice,
   ReceivedInvoice,
   ReceivedInvoiceStatus,
 } from '../types';
 import type { BusinessActivity } from '../types/database';
-import { OCR_SAMPLE_INVOICES, REFERENCE_DATE } from '../data/mockData';
+import { OCR_SAMPLE_INVOICES } from '../data/mockData';
 import { formatCurrency, formatDateES, round2 } from '../utils/finance';
 import {
   PGC_EXPENSE_ACCOUNTS,
@@ -45,12 +46,22 @@ import {
 } from '../utils/duplicateDetector';
 import { generateNextSupplierAccountCode } from '../utils/pgcAccounting';
 import { normalizeTaxId } from '../services/databaseErrors';
+import {
+  getMergedConceptSuggestions,
+  saveConceptToHistory,
+  type SavedConceptSuggestion,
+} from '../utils/conceptHistory';
+
+function getTodayIsoDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
 
 interface AiExpenseModalProps {
   isOpen: boolean;
   expense?: ReceivedInvoice | null;
   suppliers: Contact[];
   allReceivedInvoices?: ReceivedInvoice[];
+  allIssuedInvoices?: IssuedInvoice[];
   activities?: BusinessActivity[];
   defaultActivity?: ActivityType;
   onClose: () => void;
@@ -65,6 +76,7 @@ export function AiExpenseModal({
   expense,
   suppliers = [],
   allReceivedInvoices = [],
+  allIssuedInvoices = [],
   activities = [],
   defaultActivity = 'Actividad Principal',
   onClose,
@@ -76,6 +88,7 @@ export function AiExpenseModal({
   const safeSuppliers = Array.isArray(suppliers) ? suppliers : [];
   const safeActivities = Array.isArray(activities) ? activities : [];
   const safeReceivedInvoices = Array.isArray(allReceivedInvoices) ? allReceivedInvoices : [];
+  const safeIssuedInvoices = Array.isArray(allIssuedInvoices) ? allIssuedInvoices : [];
   const isEditing = Boolean(expense);
 
   const [step, setStep] = useState<'upload' | 'scanning' | 'review'>(() =>
@@ -95,9 +108,10 @@ export function AiExpenseModal({
   const [supplierName, setSupplierName] = useState('');
   const [supplierNif, setSupplierNif] = useState('');
   const [number, setNumber] = useState('');
-  const [issueDate, setIssueDate] = useState(REFERENCE_DATE);
-  const [accountingDate, setAccountingDate] = useState(REFERENCE_DATE);
+  const [issueDate, setIssueDate] = useState(() => getTodayIsoDate());
+  const [accountingDate, setAccountingDate] = useState(() => getTodayIsoDate());
   const [activity, setActivity] = useState<ActivityType>(defaultActivity);
+  const [conceptSuggestionsOpen, setConceptSuggestionsOpen] = useState(false);
   const [activityId, setActivityId] = useState<string | undefined>(undefined);
   const [concept, setConcept] = useState('');
   const [baseAmount, setBaseAmount] = useState<number>(0);
@@ -139,6 +153,8 @@ export function AiExpenseModal({
     setAnalysisWarnings([]);
     setShowInlineNewSupplier(false);
     setSupplierSearch('');
+    setConceptSuggestionsOpen(false);
+    const today = getTodayIsoDate();
 
     if (expense) {
       // Editing existing expense
@@ -147,8 +163,8 @@ export function AiExpenseModal({
       setSupplierName(String(expense.supplierName ?? ''));
       setSupplierNif(String(expense.supplierNif ?? ''));
       setNumber(String(expense.number ?? ''));
-      setIssueDate(expense.issueDate || REFERENCE_DATE);
-      setAccountingDate(expense.accountingDate || expense.issueDate || REFERENCE_DATE);
+      setIssueDate(expense.issueDate || today);
+      setAccountingDate(expense.accountingDate || expense.issueDate || today);
       setActivity(expense.activity || defaultActivity);
       setActivityId(expense.activityId);
       setConcept(String(expense.concept ?? ''));
@@ -169,8 +185,8 @@ export function AiExpenseModal({
       setSupplierName('');
       setSupplierNif('');
       setNumber('');
-      setIssueDate(REFERENCE_DATE);
-      setAccountingDate(REFERENCE_DATE);
+      setIssueDate(today);
+      setAccountingDate(today);
       setActivity(defaultActivity);
       const matchedAct = safeActivities.find((a) => a.name === defaultActivity) || safeActivities[0];
       setActivityId(matchedAct?.id);
@@ -220,6 +236,18 @@ export function AiExpenseModal({
     }
     return generateNextSupplierAccountCode(safeSuppliers, pgcCode);
   }, [matchedSupplier, safeSuppliers, pgcCode]);
+
+  const conceptSuggestions = useMemo<SavedConceptSuggestion[]>(
+    () => getMergedConceptSuggestions(safeIssuedInvoices, safeReceivedInvoices),
+    [safeIssuedInvoices, safeReceivedInvoices, isOpen]
+  );
+
+  const filteredExpenseConcepts = useMemo(() => {
+    const q = concept.trim().toLowerCase();
+    return conceptSuggestions
+      .filter((s) => !q || s.description.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [conceptSuggestions, concept]);
 
   const isAutoCreatedSupplier = Boolean(supplierName.trim()) && !matchedSupplier;
 
@@ -500,6 +528,14 @@ export function AiExpenseModal({
       setErrorMsg('');
       setDuplicateWarning(null);
       await onSaveExpense(targetExpense, attachedFile);
+      if (targetExpense.concept?.trim()) {
+        saveConceptToHistory({
+          description: targetExpense.concept.trim(),
+          unitPrice: targetExpense.baseAmount,
+          ivaRate: targetExpense.ivaRate,
+          source: 'expense',
+        });
+      }
       onClose();
     } catch (err: any) {
       setErrorMsg(err.message || 'Error al guardar la factura recibida.');
@@ -1066,8 +1102,8 @@ export function AiExpenseModal({
                 </div>
               </div>
 
-              {/* Concept description */}
-              <div>
+              {/* Concept description with reusable previous concepts */}
+              <div className="relative">
                 <label htmlFor="expense-concept" className="block text-[13px] font-medium text-[#1D1D1F] mb-1.5">
                   Concepto / Descripción del gasto
                 </label>
@@ -1075,10 +1111,39 @@ export function AiExpenseModal({
                   id="expense-concept"
                   type="text"
                   value={concept}
+                  onFocus={() => setConceptSuggestionsOpen(true)}
+                  onBlur={() => setConceptSuggestionsOpen(false)}
                   onChange={(e) => setConcept(e.target.value)}
                   placeholder="Ej. Cuota mensual fibra y líneas móviles profesionales"
                   className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2.5 text-[14px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
                 />
+                {conceptSuggestionsOpen && filteredExpenseConcepts.length > 0 && (
+                  <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-48 overflow-y-auto rounded-xl bg-white shadow-[0_8px_24px_rgba(0,0,0,0.12)] border border-black/[0.06] py-1">
+                    <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#86868B] flex items-center gap-1">
+                      <Sparkles className="h-3 w-3 text-[#0071E3]" />
+                      <span>Conceptos previos</span>
+                    </div>
+                    {filteredExpenseConcepts.map((s) => (
+                      <button
+                        key={s.description}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setConcept(s.description);
+                          setConceptSuggestionsOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[12px] text-[#1D1D1F] hover:bg-[#F5F5F7] transition-colors"
+                      >
+                        <span className="truncate">{s.description}</span>
+                        {s.unitPrice != null && (
+                          <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#6E6E73]">
+                            {formatCurrency(s.unitPrice)}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Amounts & Taxes */}

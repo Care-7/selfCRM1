@@ -14,10 +14,19 @@ import {
   Copy,
   Search,
   AlertTriangle,
+  Sparkles,
+  RotateCcw,
 } from 'lucide-react';
 import { findDuplicateIssuedInvoice, type DuplicateInvoiceResult } from '../utils/duplicateDetector';
 import { downloadInvoicePdf } from '../services/invoicePdfService';
+import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { validateOptionalEmail } from '../utils/validators';
+import { matchClientForInvoice } from '../utils/clientReports';
+import {
+  getMergedConceptSuggestions,
+  saveConceptToHistory,
+  type SavedConceptSuggestion,
+} from '../utils/conceptHistory';
 import type {
   ActivityType,
   Contact,
@@ -27,6 +36,7 @@ import type {
   IvaRate,
   IssuedInvoice,
   IssuedInvoiceStatus,
+  ReceivedInvoice,
 } from '../types';
 import type { BusinessActivity } from '../types/database';
 import {
@@ -36,19 +46,31 @@ import {
   generateVeriFactuHash,
   getNextInvoiceNumber,
 } from '../utils/finance';
-import { REFERENCE_DATE } from '../data/mockData';
 import { VerifactuBadgeCard } from './VerifactuBadgeCard';
 import { StatusBadge } from './StatusBadge';
 import { SegmentedControl } from './SegmentedControl';
+
+function getTodayIsoDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function addDaysToIsoDate(isoDate: string, days: number): string {
+  const dt = new Date(`${isoDate}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return isoDate;
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
 
 interface InvoiceEditorModalProps {
   isOpen: boolean;
   invoice: IssuedInvoice | null; // null = create new
   clients: Contact[];
   allIssuedInvoices: IssuedInvoice[];
+  allReceivedInvoices?: ReceivedInvoice[];
   activities?: BusinessActivity[];
   defaultActivity: ActivityType;
   veriFactuEnabled?: boolean;
+  organizationInfo?: ReportOrganizationInfo;
   initialRectifiedInvoice?: IssuedInvoice | null;
   onClose: () => void;
   onSaveInvoice: (
@@ -79,9 +101,11 @@ export function InvoiceEditorModal({
   invoice,
   clients = [],
   allIssuedInvoices = [],
+  allReceivedInvoices = [],
   activities = [],
   defaultActivity,
   veriFactuEnabled = false,
+  organizationInfo,
   initialRectifiedInvoice,
   onClose,
   onSaveInvoice,
@@ -96,6 +120,7 @@ export function InvoiceEditorModal({
 }: InvoiceEditorModalProps) {
   const safeClients = Array.isArray(clients) ? clients : [];
   const safeAllIssuedInvoices = Array.isArray(allIssuedInvoices) ? allIssuedInvoices : [];
+  const safeAllReceivedInvoices = Array.isArray(allReceivedInvoices) ? allReceivedInvoices : [];
   const safeActivities = Array.isArray(activities) ? activities : [];
 
   // When VeriFactu is on-hold (false), ALL invoices can be edited freely
@@ -105,17 +130,20 @@ export function InvoiceEditorModal({
   const [documentType, setDocumentType] = useState<DocumentType>('normal');
   const [isValued, setIsValued] = useState<boolean>(true);
   const [clientId, setClientId] = useState('');
+  const [clientNameInput, setClientNameInput] = useState('');
+  const [clientNifInput, setClientNifInput] = useState('');
   const [clientSearch, setClientSearch] = useState('');
   const [customInvoiceNumber, setCustomInvoiceNumber] = useState<string>('');
   const [isCustomNumberDirty, setIsCustomNumberDirty] = useState<boolean>(false);
   const [activity, setActivity] = useState<ActivityType>(defaultActivity);
-  const [issueDate, setIssueDate] = useState(REFERENCE_DATE);
-  const [dueDate, setDueDate] = useState('2026-12-24');
+  const [issueDate, setIssueDate] = useState(() => getTodayIsoDate());
+  const [dueDate, setDueDate] = useState(() => addDaysToIsoDate(getTodayIsoDate(), 30));
   const [ivaRate, setIvaRate] = useState<IvaRate>(21);
   const [irpfRate, setIrpfRate] = useState<IrpfRate>(15);
   const [statusValue, setStatusValue] = useState<IssuedInvoiceStatus>('Pendiente');
   const [notes, setNotes] = useState<string>('');
   const [lines, setLines] = useState<InvoiceLine[]>([]);
+  const [activeConceptLineId, setActiveConceptLineId] = useState<string | null>(null);
   const [rectifiedInvoiceId, setRectifiedInvoiceId] = useState<string>('');
   const [rectificationReason, setRectificationReason] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -151,6 +179,18 @@ export function InvoiceEditorModal({
     [safeActivities, activity, invoice?.activityId]
   );
 
+  // Always computes the next available correlative number for the selected activity & document type
+  const suggestedCorrelativeInfo = useMemo(() => {
+    const act = safeActivities.find((a) => a.name === activity);
+    return getNextInvoiceNumber(
+      safeAllIssuedInvoices,
+      activity,
+      documentType,
+      documentType === 'normal' ? act?.next_invoice_number : undefined,
+      documentType === 'normal' ? act?.invoice_series_prefix : undefined
+    );
+  }, [safeAllIssuedInvoices, activity, documentType, safeActivities]);
+
   const invoiceNumberInfo = useMemo(() => {
     const act = safeActivities.find((a) => a.name === activity);
     if (invoice && !String(invoice.id ?? '').startsWith('inv-dup-')) {
@@ -159,14 +199,13 @@ export function InvoiceEditorModal({
         number: invoice.number || '',
       };
     }
-    return getNextInvoiceNumber(
-      safeAllIssuedInvoices,
-      activity,
-      documentType,
-      documentType === 'normal' ? act?.next_invoice_number : undefined,
-      documentType === 'normal' ? act?.invoice_series_prefix : undefined
-    );
-  }, [invoice, safeAllIssuedInvoices, activity, documentType, safeActivities]);
+    return suggestedCorrelativeInfo;
+  }, [invoice, activity, safeActivities, suggestedCorrelativeInfo]);
+
+  const conceptSuggestions = useMemo<SavedConceptSuggestion[]>(
+    () => getMergedConceptSuggestions(safeAllIssuedInvoices, safeAllReceivedInvoices),
+    [safeAllIssuedInvoices, safeAllReceivedInvoices, isOpen]
+  );
 
   useEffect(() => {
     if (!isOpen) return;
@@ -175,6 +214,9 @@ export function InvoiceEditorModal({
     setIsSubmitting(false);
     setShowInlineNewClient(false);
     setClientSearch('');
+    setActiveConceptLineId(null);
+
+    const today = getTodayIsoDate();
 
     if (invoice) {
       const safeInvLines =
@@ -194,14 +236,27 @@ export function InvoiceEditorModal({
               },
             ];
 
+      const hasExactClientMatch = Boolean(
+        invoice.clientId && safeClients.some((c) => c.id === invoice.clientId)
+      );
+      const resolvedClient = hasExactClientMatch
+        ? safeClients.find((c) => c.id === invoice.clientId)
+        : matchClientForInvoice(invoice, safeClients);
+
       setCustomInvoiceNumber(String(invoice.number ?? ''));
       setIsCustomNumberDirty(true);
       setDocumentType(invoice.documentType ?? 'normal');
       setIsValued(invoice.isValued !== false);
-      setClientId(String(invoice.clientId ?? ''));
+      setClientId(resolvedClient?.id ?? String(invoice.clientId ?? ''));
+      setClientNameInput(
+        String(invoice.clientSnapshot?.name || invoice.clientName || resolvedClient?.name || '')
+      );
+      setClientNifInput(
+        String(invoice.clientSnapshot?.tax_id || invoice.clientNif || resolvedClient?.nif || '')
+      );
       setActivity(invoice.activity || defaultActivity);
-      setIssueDate(invoice.issueDate || REFERENCE_DATE);
-      setDueDate(invoice.dueDate || invoice.issueDate || REFERENCE_DATE);
+      setIssueDate(invoice.issueDate || today);
+      setDueDate(invoice.dueDate || invoice.issueDate || today);
       setIvaRate((Number(invoice.ivaRate ?? 21) as IvaRate));
       setIrpfRate((Number(invoice.irpfRate ?? 0) as IrpfRate));
       setStatusValue(invoice.status || 'Pendiente');
@@ -218,14 +273,33 @@ export function InvoiceEditorModal({
       const rectLines = Array.isArray(initialRectifiedInvoice.lines)
         ? initialRectifiedInvoice.lines
         : [];
+      const resolvedClient =
+        safeClients.find((c) => c.id === initialRectifiedInvoice.clientId) ||
+        matchClientForInvoice(initialRectifiedInvoice, safeClients);
       setCustomInvoiceNumber(nextRect.number);
       setIsCustomNumberDirty(false);
       setDocumentType('rectificativa');
       setIsValued(true);
-      setClientId(String(initialRectifiedInvoice.clientId ?? ''));
+      setClientId(resolvedClient?.id ?? String(initialRectifiedInvoice.clientId ?? ''));
+      setClientNameInput(
+        String(
+          initialRectifiedInvoice.clientSnapshot?.name ||
+            initialRectifiedInvoice.clientName ||
+            resolvedClient?.name ||
+            ''
+        )
+      );
+      setClientNifInput(
+        String(
+          initialRectifiedInvoice.clientSnapshot?.tax_id ||
+            initialRectifiedInvoice.clientNif ||
+            resolvedClient?.nif ||
+            ''
+        )
+      );
       setActivity(initialRectifiedInvoice.activity || defaultActivity);
-      setIssueDate(REFERENCE_DATE);
-      setDueDate(REFERENCE_DATE);
+      setIssueDate(today);
+      setDueDate(today);
       setIvaRate((Number(initialRectifiedInvoice.ivaRate ?? 21) as IvaRate));
       setIrpfRate((Number(initialRectifiedInvoice.irpfRate ?? 0) as IrpfRate));
       setStatusValue('Pendiente');
@@ -269,11 +343,13 @@ export function InvoiceEditorModal({
       setRectifiedInvoiceId('');
       setRectificationReason('');
       setClientId(initialClient?.id ?? '');
+      setClientNameInput(initialClient?.name ?? '');
+      setClientNifInput(initialClient?.nif ?? '');
       setActivity(act);
       setCustomInvoiceNumber(nextNum.number);
       setIsCustomNumberDirty(false);
-      setIssueDate(REFERENCE_DATE);
-      setDueDate('2026-12-24');
+      setIssueDate(today);
+      setDueDate(addDaysToIsoDate(today, 30));
       setStatusValue('Pendiente');
       setNotes('');
       setIvaRate(
@@ -296,11 +372,11 @@ export function InvoiceEditorModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, invoice, initialRectifiedInvoice, defaultActivity, initialClientId]);
 
-  // Keep preloaded next number synced with activity/documentType ONLY while user hasn't typed a manual number
+  // Keep preloaded next number synced with activity/documentType ONLY while creating new and user hasn't typed a manual number
   useEffect(() => {
     if (!isOpen || isCustomNumberDirty || !isNew) return;
-    setCustomInvoiceNumber(invoiceNumberInfo.number);
-  }, [isOpen, isCustomNumberDirty, isNew, invoiceNumberInfo.number]);
+    setCustomInvoiceNumber(suggestedCorrelativeInfo.number);
+  }, [isOpen, isCustomNumberDirty, isNew, suggestedCorrelativeInfo.number]);
 
   const selectedClient = useMemo(
     () => safeClients.find((c) => c.id === clientId),
@@ -327,13 +403,17 @@ export function InvoiceEditorModal({
 
   const handleClientChange = (nextClientId: string) => {
     setClientId(nextClientId);
-    const found = clients.find((c) => c.id === nextClientId);
+    const found = safeClients.find((c) => c.id === nextClientId);
     if (found) {
-      setActivity(found.activity);
-      if (found.defaultIva === 21 || found.defaultIva === 10 || found.defaultIva === 4 || found.defaultIva === 0) {
-        setIvaRate(found.defaultIva);
+      setClientNameInput(found.name || '');
+      setClientNifInput(found.nif || '');
+      if (isNew) {
+        setActivity(found.activity);
+        if (found.defaultIva === 21 || found.defaultIva === 10 || found.defaultIva === 4 || found.defaultIva === 0) {
+          setIvaRate(found.defaultIva);
+        }
+        setIrpfRate(found.defaultIrpf);
       }
-      setIrpfRate(found.defaultIrpf);
     }
   };
 
@@ -355,9 +435,30 @@ export function InvoiceEditorModal({
     setLines((prev) => prev.filter((l) => l.id !== id));
   };
 
+  const handleApplyConceptSuggestion = (lineId: string, suggestion: SavedConceptSuggestion) => {
+    setLines((prev) =>
+      prev.map((line) => {
+        if (line.id !== lineId) return line;
+        const shouldFillPrice =
+          (Number(line.unitPrice) || 0) === 0 &&
+          suggestion.unitPrice != null &&
+          Number.isFinite(suggestion.unitPrice);
+        return {
+          ...line,
+          description: suggestion.description,
+          unitPrice: shouldFillPrice ? suggestion.unitPrice! : line.unitPrice,
+        };
+      })
+    );
+    setActiveConceptLineId(null);
+  };
+
   const validateAndBuild = (emitAction: boolean): IssuedInvoice | null => {
-    if (!selectedClient) {
-      setErrorMsg('Selecciona un cliente antes de guardar el documento.');
+    const finalClientName = clientNameInput.trim() || selectedClient?.name?.trim() || '';
+    const finalClientNif = (clientNifInput.trim() || selectedClient?.nif?.trim() || '').toUpperCase();
+
+    if (!finalClientName) {
+      setErrorMsg('Indica el nombre o razón social del cliente antes de guardar el documento.');
       return null;
     }
     const cleanLines = lines.filter((l) => l.description.trim().length > 0);
@@ -395,7 +496,7 @@ export function InvoiceEditorModal({
     const hash = shouldLock
       ? generateVeriFactuHash(
           finalNumber,
-          selectedClient.nif,
+          finalClientNif,
           issueDate,
           totals.total
         )
@@ -421,13 +522,28 @@ export function InvoiceEditorModal({
       series: invoiceNumberInfo.series,
       documentType,
       isValued: documentType === 'albaran' ? isValued : undefined,
-      clientId: selectedClient.id,
-      clientName: selectedClient.name,
-      clientNif: selectedClient.nif,
+      clientId: selectedClient?.id || invoice?.clientId || '',
+      clientName: finalClientName,
+      clientNif: finalClientNif,
+      clientSnapshot: {
+        ...(invoice?.clientSnapshot || {}),
+        name: finalClientName,
+        tax_id: finalClientNif,
+        address: selectedClient?.address || invoice?.clientSnapshot?.address,
+        postal_code: selectedClient?.postalCode || invoice?.clientSnapshot?.postal_code,
+        city: selectedClient?.city || invoice?.clientSnapshot?.city,
+        email: selectedClient?.email || invoice?.clientSnapshot?.email,
+        phone: selectedClient?.phone || invoice?.clientSnapshot?.phone,
+      },
+      issuerSnapshot: invoice?.issuerSnapshot,
       activity,
       activityId: matchedActivity?.id || invoice?.activityId,
       issueDate,
       dueDate,
+      paidAt:
+        resolvedStatus === 'Cobrada'
+          ? invoice?.paidAt || new Date().toISOString()
+          : undefined,
       lines: cleanLines,
       ivaRate,
       irpfRate,
@@ -453,6 +569,17 @@ export function InvoiceEditorModal({
       setErrorMsg('');
       setDuplicateWarning(null);
       await onSaveInvoice(built, isNew, rectifiedInvoiceId, rectificationReason);
+      // Persist used line concepts to history for quick reuse
+      for (const l of built.lines) {
+        if (l.description.trim()) {
+          saveConceptToHistory({
+            description: l.description.trim(),
+            unitPrice: l.unitPrice,
+            ivaRate: built.ivaRate,
+            source: 'invoice',
+          });
+        }
+      }
       onClose();
     } catch (err: any) {
       setErrorMsg(err.message || 'Error al guardar el documento.');
@@ -509,7 +636,13 @@ export function InvoiceEditorModal({
       if (!targetInvoice) return;
 
       await new Promise((resolve) => setTimeout(resolve, 150));
-      downloadInvoicePdf(targetInvoice, { verifactuEnabled: veriFactuEnabled });
+      downloadInvoicePdf(targetInvoice, {
+        verifactuEnabled: veriFactuEnabled,
+        organizationName: organizationInfo?.name,
+        organizationTaxId: organizationInfo?.taxId,
+        organizationAddress: organizationInfo?.address,
+        organizationEmail: organizationInfo?.email,
+      });
     } catch (err: any) {
       setErrorMsg(err.message || 'Error al generar o descargar el PDF de la factura.');
     } finally {
@@ -901,6 +1034,8 @@ export function InvoiceEditorModal({
                               }
                             }
                             setClientId(persistedId);
+                            setClientNameInput(newContact.name);
+                            setClientNifInput(newContact.nif);
                             setShowInlineNewClient(false);
                             setNewCliName('');
                             setNewCliNif('');
@@ -940,18 +1075,60 @@ export function InvoiceEditorModal({
                       onChange={(e) => handleClientChange(e.target.value)}
                       className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2.5 text-[14px] text-[#1D1D1F] border border-transparent transition-all focus:bg-white focus:border-[#0071E3] focus:outline-none focus:ring-2 focus:ring-[#0071E3]/15 disabled:opacity-65"
                     >
+                      {!clientId && (
+                        <option value="">Seleccionar cliente…</option>
+                      )}
                       {filteredClients.map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.accountCode ? `[${c.accountCode}] ` : ''}{c.name} {c.nif ? `(${c.nif})` : ''}
                         </option>
                       ))}
                     </select>
+
+                    {/* Editable Client Name & NIF overrides persisted into client_snapshot */}
+                    <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-12 gap-2">
+                      <div className="sm:col-span-8">
+                        <label
+                          htmlFor="inv-client-name-override"
+                          className="block text-[11px] font-medium text-[#6E6E73] mb-1"
+                        >
+                          Nombre / Razón social en factura *
+                        </label>
+                        <input
+                          id="inv-client-name-override"
+                          type="text"
+                          disabled={isLocked}
+                          value={clientNameInput}
+                          onChange={(e) => setClientNameInput(e.target.value)}
+                          placeholder="Nombre o razón social en factura"
+                          className="w-full rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 text-[13px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-65"
+                        />
+                      </div>
+                      <div className="sm:col-span-4">
+                        <label
+                          htmlFor="inv-client-nif-override"
+                          className="block text-[11px] font-medium text-[#6E6E73] mb-1"
+                        >
+                          NIF / CIF en factura
+                        </label>
+                        <input
+                          id="inv-client-nif-override"
+                          type="text"
+                          disabled={isLocked}
+                          value={clientNifInput}
+                          onChange={(e) => setClientNifInput(e.target.value.toUpperCase())}
+                          placeholder="NIF / CIF"
+                          className="w-full rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 font-mono text-[12px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-65"
+                        />
+                      </div>
+                    </div>
+
                     {selectedClient && (
-                      <p className="mt-1.5 text-[12px] text-[#6E6E73]">
+                      <p className="mt-1.5 text-[11px] text-[#6E6E73]">
                         {selectedClient.accountCode && (
                           <span className="font-mono text-[#0071E3] mr-2">Cta: {selectedClient.accountCode}</span>
                         )}
-                        NIF: <span className="font-mono text-[#1D1D1F]">{selectedClient.nif || '—'}</span> · {selectedClient.activity}
+                        {selectedClient.activity}
                       </p>
                     )}
                   </>
@@ -959,9 +1136,38 @@ export function InvoiceEditorModal({
               </div>
 
               <div>
-                <label htmlFor="inv-number-preview" className="block text-[13px] font-medium text-[#1D1D1F] mb-1.5">
-                  Número {isLocked ? 'bloqueado (VeriFactu)' : 'de factura (editable)'}
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <label htmlFor="inv-number-preview" className="block text-[13px] font-medium text-[#1D1D1F]">
+                    Número {isLocked ? 'bloqueado (VeriFactu)' : 'de factura (editable)'}
+                  </label>
+                  {!isLocked && isNew && customInvoiceNumber.trim() !== suggestedCorrelativeInfo.number && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomInvoiceNumber(suggestedCorrelativeInfo.number);
+                        setIsCustomNumberDirty(false);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.08] px-2 py-0.5 text-[11px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.15] transition-colors"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>Usar correlativo ({suggestedCorrelativeInfo.number})</span>
+                    </button>
+                  )}
+                  {!isLocked && !isNew && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomInvoiceNumber(suggestedCorrelativeInfo.number);
+                        setIsCustomNumberDirty(true);
+                      }}
+                      title={`Aplicar siguiente número disponible: ${suggestedCorrelativeInfo.number}`}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.08] px-2 py-0.5 text-[11px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.15] transition-colors"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>Sugerir siguiente correlativo</span>
+                    </button>
+                  )}
+                </div>
                 <div className="relative">
                   <input
                     id="inv-number-preview"
@@ -972,7 +1178,7 @@ export function InvoiceEditorModal({
                       setIsCustomNumberDirty(true);
                       setCustomInvoiceNumber(e.target.value);
                     }}
-                    placeholder={invoiceNumberInfo.number}
+                    placeholder={suggestedCorrelativeInfo.number}
                     className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2.5 font-mono text-[14px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-85"
                   />
                   {isLocked && (
@@ -1137,6 +1343,17 @@ export function InvoiceEditorModal({
               <div className="space-y-2.5">
                 {lines.map((line, index) => {
                   const subtotal = (Number(line.quantity) || 0) * (Number(line.unitPrice) || 0);
+                  const lineQuery = line.description.trim().toLowerCase();
+                  const filteredLineConcepts =
+                    activeConceptLineId === line.id && !isLocked
+                      ? conceptSuggestions
+                          .filter(
+                            (s) =>
+                              !lineQuery ||
+                              s.description.toLowerCase().includes(lineQuery)
+                          )
+                          .slice(0, 8)
+                      : [];
 
                   if (documentType === 'albaran' && !isValued) {
                     return (
@@ -1144,7 +1361,7 @@ export function InvoiceEditorModal({
                         key={line.id}
                         className="grid grid-cols-12 gap-2.5 items-center rounded-xl bg-[#F5F5F7]/75 p-2.5"
                       >
-                        <div className="col-span-12 sm:col-span-9">
+                        <div className="col-span-12 sm:col-span-9 relative">
                           <label htmlFor={`line-desc-${line.id}`} className="sr-only">
                             Descripción línea {index + 1}
                           </label>
@@ -1153,10 +1370,35 @@ export function InvoiceEditorModal({
                             type="text"
                             disabled={isLocked}
                             value={line.description}
+                            onFocus={() => setActiveConceptLineId(line.id)}
+                            onBlur={() =>
+                              setActiveConceptLineId((prev) => (prev === line.id ? null : prev))
+                            }
                             onChange={(e) => handleUpdateLine(line.id, 'description', e.target.value)}
                             placeholder="Ej. Entrega de libros contables o depósito de obra"
                             className="w-full rounded-lg bg-white px-3 py-2 text-[13px] text-[#1D1D1F] placeholder:text-[#86868B] border border-black/[0.04] focus:border-[#0071E3] focus:outline-none disabled:bg-transparent disabled:border-transparent"
                           />
+                          {filteredLineConcepts.length > 0 && (
+                            <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-48 overflow-y-auto rounded-xl bg-white shadow-[0_8px_24px_rgba(0,0,0,0.12)] border border-black/[0.06] py-1">
+                              <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#86868B] flex items-center gap-1">
+                                <Sparkles className="h-3 w-3 text-[#0071E3]" />
+                                <span>Conceptos previos</span>
+                              </div>
+                              {filteredLineConcepts.map((s) => (
+                                <button
+                                  key={s.description}
+                                  type="button"
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    handleApplyConceptSuggestion(line.id, s);
+                                  }}
+                                  className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[12px] text-[#1D1D1F] hover:bg-[#F5F5F7] transition-colors"
+                                >
+                                  <span className="truncate">{s.description}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
 
                         <div className="col-span-9 sm:col-span-2">
@@ -1199,7 +1441,7 @@ export function InvoiceEditorModal({
                       key={line.id}
                       className="grid grid-cols-12 gap-2.5 items-center rounded-xl bg-[#F5F5F7]/75 p-2.5"
                     >
-                      <div className="col-span-12 sm:col-span-6">
+                      <div className="col-span-12 sm:col-span-6 relative">
                         <label htmlFor={`line-desc-${line.id}`} className="sr-only">
                           Descripción línea {index + 1}
                         </label>
@@ -1208,10 +1450,40 @@ export function InvoiceEditorModal({
                           type="text"
                           disabled={isLocked}
                           value={line.description}
+                          onFocus={() => setActiveConceptLineId(line.id)}
+                          onBlur={() =>
+                            setActiveConceptLineId((prev) => (prev === line.id ? null : prev))
+                          }
                           onChange={(e) => handleUpdateLine(line.id, 'description', e.target.value)}
                           placeholder="Ej. Gestión contable mensual o encargo artístico"
                           className="w-full rounded-lg bg-white px-3 py-2 text-[13px] text-[#1D1D1F] placeholder:text-[#86868B] border border-black/[0.04] focus:border-[#0071E3] focus:outline-none disabled:bg-transparent disabled:border-transparent"
                         />
+                        {filteredLineConcepts.length > 0 && (
+                          <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-48 overflow-y-auto rounded-xl bg-white shadow-[0_8px_24px_rgba(0,0,0,0.12)] border border-black/[0.06] py-1">
+                            <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#86868B] flex items-center gap-1">
+                              <Sparkles className="h-3 w-3 text-[#0071E3]" />
+                              <span>Conceptos previos</span>
+                            </div>
+                            {filteredLineConcepts.map((s) => (
+                              <button
+                                key={s.description}
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  handleApplyConceptSuggestion(line.id, s);
+                                }}
+                                className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[12px] text-[#1D1D1F] hover:bg-[#F5F5F7] transition-colors"
+                              >
+                                <span className="truncate">{s.description}</span>
+                                {s.unitPrice != null && (
+                                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#6E6E73]">
+                                    {formatCurrency(s.unitPrice)}
+                                  </span>
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
 
                       <div className="col-span-4 sm:col-span-2">
@@ -1599,6 +1871,28 @@ export function InvoiceEditorModal({
                   </>
                 ) : (
                   <>
+                    {!isNew && invoice?.status === 'Pendiente' && (
+                      <button
+                        type="button"
+                        disabled={isSubmitting || isGeneratingPdf}
+                        onClick={async () => {
+                          try {
+                            setIsSubmitting(true);
+                            setErrorMsg('');
+                            await onMarkPaid(invoice.id);
+                            onClose();
+                          } catch (err: any) {
+                            setErrorMsg(err.message || 'Error al registrar el cobro.');
+                          } finally {
+                            setIsSubmitting(false);
+                          }
+                        }}
+                        className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#E8F8EE] border border-[#1D7A3F]/20 px-4 py-2.5 text-[14px] font-semibold text-[#1D7A3F] shadow-[0_1px_2px_rgba(29,122,63,0.1)] transition-colors hover:bg-[#D5F3E0] disabled:opacity-50"
+                      >
+                        {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4 text-[#1D7A3F]" />}
+                        Marcar como cobrada
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={isSubmitting}

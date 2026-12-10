@@ -22,6 +22,11 @@ export interface Organization {
   legal_form: LegalForm;
   tax_periodicity: TaxPeriodicity;
   verifactu_enabled?: boolean;
+  address?: string | null;
+  postal_code?: string | null;
+  city?: string | null;
+  phone?: string | null;
+  iban?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -295,13 +300,19 @@ export interface IssuerSnapshot {
   tax_id: string;
   legal_form?: string;
   address?: string;
+  postal_code?: string;
+  city?: string;
+  phone?: string;
   email?: string;
+  iban?: string;
 }
 
 export interface ClientSnapshot {
   name: string;
   tax_id: string;
   address?: string;
+  postal_code?: string;
+  city?: string;
   email?: string;
   phone?: string;
 }

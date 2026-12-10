@@ -106,6 +106,10 @@ export function generateInvoicePdf(
       invoice.issuerSnapshot?.postal_code ||
       options?.organizationPostalCode ||
       '',
+    phone:
+      invoice.issuerSnapshot?.phone ||
+      options?.organizationPhone ||
+      '',
     email:
       invoice.issuerSnapshot?.email ||
       options?.organizationEmail ||
@@ -135,58 +139,59 @@ export function generateInvoicePdf(
   const totalAmount = invoice.totalAmount != null ? Number(invoice.totalAmount) : fallbackTotals.total;
 
   let currentY = 18;
+  const headerMaxWidth = 84;
 
-  // 1. TOP HEADER & DOCUMENT TITLE
-  doc.setFont('helvetica', 'bold');
+  // 1. TOP HEADER & DOCUMENT TITLE (Left column wrapped to 84 mm)
+  let titleText = 'FACTURA';
+  let titleFontSize = 22;
+  let titleColor: readonly [number, number, number] = colorPrimary;
 
-  if (docType === 'normal') {
-    doc.setTextColor(...colorPrimary);
-    doc.setFontSize(22);
-    doc.text('FACTURA', marginX, currentY + 6);
-  } else if (docType === 'rectificativa') {
-    doc.setTextColor(...colorDangerText);
-    doc.setFontSize(19);
-    doc.text('FACTURA RECTIFICATIVA', marginX, currentY + 6);
+  if (docType === 'rectificativa') {
+    titleText = 'FACTURA RECTIFICATIVA';
+    titleFontSize = 18;
+    titleColor = colorDangerText;
   } else if (docType === 'proforma') {
-    doc.setTextColor(...colorPrimary);
-    doc.setFontSize(20);
-    doc.text('FACTURA PROFORMA', marginX, currentY + 6);
-  } else {
-    // Albarán
-    doc.setTextColor(...colorPrimary);
-    doc.setFontSize(20);
-    doc.text('ALBARÁN DE ENTREGA', marginX, currentY + 6);
+    titleText = 'FACTURA PROFORMA';
+    titleFontSize = 19;
+  } else if (docType === 'albaran') {
+    titleText = 'ALBARÁN DE ENTREGA';
+    titleFontSize = 19;
   }
 
-  // Right-aligned Document Metadata
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(titleFontSize);
+  doc.setTextColor(...titleColor);
+  const titleLines = doc.splitTextToSize(titleText, headerMaxWidth) as string[];
+  const titleLineHeight = titleFontSize * 0.42;
+  doc.text(titleLines, marginX, currentY + 6);
+  const leftBottomY = currentY + 6 + Math.max(0, titleLines.length - 1) * titleLineHeight + 2;
+
+  // Right-aligned Document Metadata (NO "Serie:" label — strictly Invoice Number + Dates)
+  let rightY = currentY + 2;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
   doc.setTextColor(...colorPrimary);
-  doc.text(invoice.number || 'SIN NÚMERO', pageWidth - marginX, currentY + 2, { align: 'right' });
+  const numberLines = doc.splitTextToSize(invoice.number || 'SIN NÚMERO', headerMaxWidth) as string[];
+  doc.text(numberLines, pageWidth - marginX, rightY, { align: 'right' });
+  rightY += numberLines.length * 5;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.setTextColor(...colorSecondary);
   const dateStr = formatDateES(invoice.issueDate);
-  doc.text(`Fecha de emisión: ${dateStr}`, pageWidth - marginX, currentY + 7, { align: 'right' });
+  const issueDateLines = doc.splitTextToSize(`Fecha de emisión: ${dateStr}`, headerMaxWidth) as string[];
+  doc.text(issueDateLines, pageWidth - marginX, rightY, { align: 'right' });
+  rightY += issueDateLines.length * 5;
 
   if (invoice.dueDate) {
     const dueStr = formatDateES(invoice.dueDate);
-    doc.text(`Vencimiento: ${dueStr}`, pageWidth - marginX, currentY + 11.5, { align: 'right' });
+    const dueDateLines = doc.splitTextToSize(`Vencimiento: ${dueStr}`, headerMaxWidth) as string[];
+    doc.text(dueDateLines, pageWidth - marginX, rightY, { align: 'right' });
+    rightY += dueDateLines.length * 5;
   }
 
-  if (invoice.series || invoice.activity) {
-    const metaLine = [
-      invoice.series ? `Serie: ${invoice.series}` : null,
-      invoice.activity ? `Actividad: ${invoice.activity}` : null,
-    ]
-      .filter(Boolean)
-      .join(' · ');
-    doc.setFontSize(8);
-    doc.text(metaLine, pageWidth - marginX, currentY + 16, { align: 'right' });
-  }
-
-  currentY += 12;
+  const rightBottomY = rightY;
+  currentY = Math.max(leftBottomY, rightBottomY) + 4;
 
   // Document Type Specific Badges
   if (docType === 'proforma' || docType === 'albaran') {
@@ -200,23 +205,26 @@ export function generateInvoicePdf(
     doc.text('DOCUMENTO SIN VALIDEZ FISCAL', marginX + 3.5, currentY + 4.5);
     currentY += 10;
   } else if (docType === 'rectificativa') {
-    doc.setFillColor(...colorDangerBg);
-    doc.setDrawColor(...colorDangerText);
-    doc.roundedRect(marginX, currentY, 95, 11, 1.5, 1.5, 'FD');
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
-    doc.setTextColor(...colorDangerText);
-    doc.text('DOCUMENTO RECTIFICATIVO (Art. 15 RD 1619/2012)', marginX + 3, currentY + 4);
-
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     const refText = invoice.rectifiedInvoiceId ? `Ref: ${invoice.rectifiedInvoiceId}` : 'Ref: Factura anterior';
     const reasonText = invoice.rectificationReason ? ` | Motivo: ${invoice.rectificationReason}` : '';
-    doc.text(`${refText}${reasonText}`, marginX + 3, currentY + 8);
-    currentY += 14;
-  } else {
-    currentY += 4;
+    const detailLines = doc.splitTextToSize(`${refText}${reasonText}`, contentWidth - 8) as string[];
+    const rectBoxHeight = Math.max(11, 7 + detailLines.length * 3.5);
+
+    doc.setFillColor(...colorDangerBg);
+    doc.setDrawColor(...colorDangerText);
+    doc.roundedRect(marginX, currentY, contentWidth, rectBoxHeight, 1.5, 1.5, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...colorDangerText);
+    doc.text('DOCUMENTO RECTIFICATIVO (Art. 15 RD 1619/2012)', marginX + 3, currentY + 4.2);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.text(detailLines, marginX + 3, currentY + 8.2);
+    currentY += rectBoxHeight + 3;
   }
 
   // Divider
@@ -225,8 +233,9 @@ export function generateInvoicePdf(
   doc.line(marginX, currentY, pageWidth - marginX, currentY);
   currentY += 6;
 
-  // 2. ISSUER & CLIENT FISCAL DATA (Side-by-side cards)
+  // 2. ISSUER & CLIENT FISCAL DATA (Side-by-side columns with strict 82 mm wrapping)
   const colWidth = (contentWidth - 10) / 2; // 84 mm
+  const maxColWidth = colWidth - 2; // 82 mm
   const clientColX = marginX + colWidth + 10;
 
   // Issuer Block
@@ -235,31 +244,29 @@ export function generateInvoicePdf(
   doc.setTextColor(...colorMuted);
   doc.text('DATOS DEL EMISOR', marginX, currentY);
 
+  let issuerY = currentY + 5;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(...colorPrimary);
-  doc.text(issuer.name || 'Empresa Emisora', marginX, currentY + 5);
+  const issuerNameLines = doc.splitTextToSize(issuer.name || 'Empresa Emisora', maxColWidth) as string[];
+  doc.text(issuerNameLines, marginX, issuerY);
+  issuerY += issuerNameLines.length * 4.6 + 0.4;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(...colorSecondary);
-  let issuerY = currentY + 9.5;
-  if (issuer.taxId) {
-    doc.text(`NIF/CIF: ${issuer.taxId}`, marginX, issuerY);
-    issuerY += 4;
-  }
-  if (issuer.address) {
-    doc.text(issuer.address, marginX, issuerY);
-    issuerY += 4;
-  }
+  const issuerMetaLines: string[] = [];
+  if (issuer.taxId) issuerMetaLines.push(`NIF/CIF: ${issuer.taxId}`);
+  if (issuer.address) issuerMetaLines.push(issuer.address);
   const issuerCityLine = [issuer.postalCode, issuer.city].filter(Boolean).join(' ');
-  if (issuerCityLine) {
-    doc.text(issuerCityLine, marginX, issuerY);
-    issuerY += 4;
-  }
-  if (issuer.email) {
-    doc.text(issuer.email, marginX, issuerY);
-    issuerY += 4;
+  if (issuerCityLine) issuerMetaLines.push(issuerCityLine);
+  if (issuer.phone) issuerMetaLines.push(`Tel: ${issuer.phone}`);
+  if (issuer.email) issuerMetaLines.push(issuer.email);
+
+  for (const rawLine of issuerMetaLines) {
+    const wrapped = doc.splitTextToSize(rawLine, maxColWidth) as string[];
+    doc.text(wrapped, marginX, issuerY);
+    issuerY += wrapped.length * 4.2;
   }
 
   // Client Block
@@ -268,31 +275,29 @@ export function generateInvoicePdf(
   doc.setTextColor(...colorMuted);
   doc.text('DATOS DEL CLIENTE', clientColX, currentY);
 
+  let clientY = currentY + 5;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(...colorPrimary);
-  doc.text(client.name || 'Cliente', clientColX, currentY + 5);
+  const clientNameLines = doc.splitTextToSize(client.name || 'Cliente', maxColWidth) as string[];
+  doc.text(clientNameLines, clientColX, clientY);
+  clientY += clientNameLines.length * 4.6 + 0.4;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(...colorSecondary);
-  let clientY = currentY + 9.5;
-  if (client.taxId) {
-    doc.text(`NIF/CIF: ${client.taxId}`, clientColX, clientY);
-    clientY += 4;
-  }
-  if (client.address) {
-    doc.text(client.address, clientColX, clientY);
-    clientY += 4;
-  }
+  const clientMetaLines: string[] = [];
+  if (client.taxId) clientMetaLines.push(`NIF/CIF: ${client.taxId}`);
+  if (client.address) clientMetaLines.push(client.address);
   const clientCityLine = [client.postalCode, client.city].filter(Boolean).join(' ');
-  if (clientCityLine) {
-    doc.text(clientCityLine, clientColX, clientY);
-    clientY += 4;
-  }
-  if (client.email) {
-    doc.text(client.email, clientColX, clientY);
-    clientY += 4;
+  if (clientCityLine) clientMetaLines.push(clientCityLine);
+  if (client.phone) clientMetaLines.push(`Tel: ${client.phone}`);
+  if (client.email) clientMetaLines.push(client.email);
+
+  for (const rawLine of clientMetaLines) {
+    const wrapped = doc.splitTextToSize(rawLine, maxColWidth) as string[];
+    doc.text(wrapped, clientColX, clientY);
+    clientY += wrapped.length * 4.2;
   }
 
   currentY = Math.max(issuerY, clientY) + 6;
@@ -300,28 +305,28 @@ export function generateInvoicePdf(
   // Helper to draw Table Header
   const drawTableHeader = (y: number) => {
     doc.setFillColor(...colorHeaderBg);
-    doc.rect(marginX, y, contentWidth, 7, 'F');
+    doc.rect(marginX, y, contentWidth, 7.5, 'F');
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     doc.setTextColor(...colorSecondary);
 
     if (docType === 'albaran' && !isValued) {
-      doc.text('DESCRIPCIÓN / CONCEPTO', marginX + 3, y + 4.8);
-      doc.text('CANTIDAD', pageWidth - marginX - 3, y + 4.8, { align: 'right' });
+      doc.text('DESCRIPCIÓN / CONCEPTO', marginX + 3, y + 5);
+      doc.text('CANTIDAD', pageWidth - marginX - 3, y + 5, { align: 'right' });
     } else {
-      doc.text('DESCRIPCIÓN / CONCEPTO', marginX + 3, y + 4.8);
-      doc.text('CANT.', marginX + 94, y + 4.8, { align: 'right' });
-      doc.text('PRECIO UD.', marginX + 118, y + 4.8, { align: 'right' });
-      doc.text('DTO. %', marginX + 138, y + 4.8, { align: 'right' });
-      doc.text('IVA %', marginX + 156, y + 4.8, { align: 'right' });
-      doc.text('TOTAL', pageWidth - marginX - 3, y + 4.8, { align: 'right' });
+      doc.text('DESCRIPCIÓN / CONCEPTO', marginX + 3, y + 5);
+      doc.text('CANT.', marginX + 94, y + 5, { align: 'right' });
+      doc.text('PRECIO UD.', marginX + 118, y + 5, { align: 'right' });
+      doc.text('DTO. %', marginX + 138, y + 5, { align: 'right' });
+      doc.text('IVA %', marginX + 156, y + 5, { align: 'right' });
+      doc.text('TOTAL', pageWidth - marginX - 3, y + 5, { align: 'right' });
     }
   };
 
   // 3. TABLE OF INVOICE LINES
   drawTableHeader(currentY);
-  currentY += 7;
+  currentY += 7.5;
 
   const lines = invoice.lines && invoice.lines.length > 0
     ? invoice.lines
@@ -335,12 +340,12 @@ export function generateInvoicePdf(
     const vatRate = (line as any).vat_rate != null ? Number((line as any).vat_rate) : invoice.ivaRate ?? 21;
     const baseLine = round2(qty * unitPrice * (1 - discountRate / 100));
 
-    // Description text wrapping
-    const descMaxWidth = docType === 'albaran' && !isValued ? contentWidth - 40 : 80;
+    // Description text wrapping with generous vertical padding
+    const descMaxWidth = docType === 'albaran' && !isValued ? contentWidth - 40 : 78;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
-    const splitDesc = doc.splitTextToSize(desc, descMaxWidth);
-    const rowHeight = Math.max(7, splitDesc.length * 4.2 + 3);
+    const splitDesc = doc.splitTextToSize(desc, descMaxWidth) as string[];
+    const rowHeight = Math.max(8, splitDesc.length * 4.5 + 3.5);
 
     // Page break handling
     if (currentY + rowHeight > 250) {
@@ -353,7 +358,7 @@ export function generateInvoicePdf(
       doc.text(`${invoice.number || 'Factura'} · Continuación`, marginX, currentY);
       currentY += 4;
       drawTableHeader(currentY);
-      currentY += 7;
+      currentY += 7.5;
     }
 
     // Print text
@@ -362,17 +367,17 @@ export function generateInvoicePdf(
     doc.setTextColor(...colorPrimary);
 
     // Multi-line description
-    doc.text(splitDesc, marginX + 3, currentY + 4.2);
+    doc.text(splitDesc, marginX + 3, currentY + 4.8);
 
     if (docType === 'albaran' && !isValued) {
-      doc.text(String(qty), pageWidth - marginX - 3, currentY + 4.2, { align: 'right' });
+      doc.text(String(qty), pageWidth - marginX - 3, currentY + 4.8, { align: 'right' });
     } else {
-      doc.text(String(qty), marginX + 94, currentY + 4.2, { align: 'right' });
-      doc.text(formatCurrency(unitPrice), marginX + 118, currentY + 4.2, { align: 'right' });
-      doc.text(discountRate > 0 ? `${discountRate}%` : '—', marginX + 138, currentY + 4.2, { align: 'right' });
-      doc.text(`${vatRate}%`, marginX + 156, currentY + 4.2, { align: 'right' });
+      doc.text(String(qty), marginX + 94, currentY + 4.8, { align: 'right' });
+      doc.text(formatCurrency(unitPrice), marginX + 118, currentY + 4.8, { align: 'right' });
+      doc.text(discountRate > 0 ? `${discountRate}%` : '—', marginX + 138, currentY + 4.8, { align: 'right' });
+      doc.text(`${vatRate}%`, marginX + 156, currentY + 4.8, { align: 'right' });
       doc.setFont('helvetica', 'bold');
-      doc.text(formatCurrency(baseLine), pageWidth - marginX - 3, currentY + 4.2, { align: 'right' });
+      doc.text(formatCurrency(baseLine), pageWidth - marginX - 3, currentY + 4.8, { align: 'right' });
     }
 
     currentY += rowHeight;
@@ -383,21 +388,23 @@ export function generateInvoicePdf(
     doc.line(marginX, currentY, pageWidth - marginX, currentY);
   });
 
-  currentY += 5;
+  currentY += 6;
 
-  // 4. TOTALS & PAYMENT DETAILS
-  // Ensure enough room for totals (approx 45mm)
-  if (currentY + 45 > 255) {
+  // 4. TOTALS & PAYMENT DETAILS (Guaranteed >= 8 mm horizontal separation)
+  if (currentY + 48 > 255) {
     doc.addPage();
     currentY = 20;
   }
 
-  // Left Column: Notes & Payment Info
+  // Right totals column starts at marginX + 97 (box width 81 mm); left notes max width = 88 mm -> 9 mm gap
+  const totalsX = pageWidth - marginX - 78;
+  const totalsValueX = pageWidth - marginX - 3;
   const notesX = marginX;
-  const notesWidth = 90;
+  const notesWidth = 88;
   let notesY = currentY + 2;
 
-  const paymentTerms = (invoice as any).paymentTerms || (invoice as any).payment_terms || options?.notes;
+  const paymentTerms =
+    invoice.notes || (invoice as any).paymentTerms || (invoice as any).payment_terms || options?.notes;
   const iban = issuer.iban || options?.organizationIban;
 
   if (iban || paymentTerms || invoice.dueDate) {
@@ -412,24 +419,27 @@ export function generateInvoicePdf(
     doc.setTextColor(...colorSecondary);
 
     if (iban) {
-      doc.text(`IBAN: ${iban}`, notesX, notesY);
-      notesY += 4;
+      const ibanLines = doc.splitTextToSize(`IBAN: ${iban}`, notesWidth) as string[];
+      doc.text(ibanLines, notesX, notesY);
+      notesY += ibanLines.length * 4.2;
     }
     if (invoice.dueDate) {
-      doc.text(`Fecha límite de pago: ${formatDateES(invoice.dueDate)}`, notesX, notesY);
-      notesY += 4;
+      const duePayLines = doc.splitTextToSize(
+        `Fecha límite de pago: ${formatDateES(invoice.dueDate)}`,
+        notesWidth
+      ) as string[];
+      doc.text(duePayLines, notesX, notesY);
+      notesY += duePayLines.length * 4.2;
     }
     if (paymentTerms) {
-      const splitTerms = doc.splitTextToSize(String(paymentTerms), notesWidth);
+      const splitTerms = doc.splitTextToSize(String(paymentTerms), notesWidth) as string[];
       doc.text(splitTerms, notesX, notesY);
-      notesY += splitTerms.length * 3.8;
+      notesY += splitTerms.length * 4.0;
     }
   }
 
   // Right Column: Fiscal Totals Breakdown (only if valued)
   if (isValued) {
-    const totalsX = pageWidth - marginX - 80;
-    const totalsValueX = pageWidth - marginX - 3;
     let totalsY = currentY + 2;
 
     doc.setFont('helvetica', 'normal');
@@ -439,40 +449,78 @@ export function generateInvoicePdf(
     // Base Imponible
     doc.text('Base Imponible:', totalsX, totalsY);
     doc.text(formatCurrency(taxBase), totalsValueX, totalsY, { align: 'right' });
-    totalsY += 5;
+    totalsY += 5.2;
 
     // IVA Total
     doc.text(`IVA (${invoice.ivaRate ?? 21}%):`, totalsX, totalsY);
     doc.text(formatCurrency(vatTotal), totalsValueX, totalsY, { align: 'right' });
-    totalsY += 5;
+    totalsY += 5.2;
 
     // IRPF Total (if applied)
     if (irpfTotal > 0) {
       doc.text(`Retención IRPF (${invoice.irpfRate ?? 15}%):`, totalsX, totalsY);
       doc.text(`-${formatCurrency(irpfTotal)}`, totalsValueX, totalsY, { align: 'right' });
-      totalsY += 5;
+      totalsY += 5.2;
     }
 
     // Total Factura Box
     totalsY += 1.5;
     doc.setFillColor(...colorHeaderBg);
-    doc.roundedRect(totalsX - 3, totalsY - 4, 83, 9, 1.2, 1.2, 'F');
+    doc.roundedRect(totalsX - 3, totalsY - 4, 81, 9.5, 1.2, 1.2, 'F');
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10.5);
     doc.setTextColor(...colorAccent);
-    doc.text('TOTAL FACTURA', totalsX, totalsY + 2);
-    doc.text(formatCurrency(totalAmount), totalsValueX, totalsY + 2, { align: 'right' });
+    doc.text('TOTAL FACTURA', totalsX, totalsY + 2.2);
+    doc.text(formatCurrency(totalAmount), totalsValueX, totalsY + 2.2, { align: 'right' });
 
-    currentY = Math.max(notesY, totalsY + 9) + 4;
+    currentY = Math.max(notesY, totalsY + 9.5) + 5;
   } else {
     currentY = notesY + 6;
   }
 
   // 5. LEGAL VERIFACTU BLOCK (RD 1007/2023)
-  // ONLY for real fiscal locked invoices (normal & rectificativa)
+  // ONLY for real fiscal locked invoices (normal & rectificativa) when VeriFactu is enabled
   if (isVerifactuActive) {
-    const blockHeight = 27;
+    const qrSize = 22; // 22mm x 22mm
+    const qrX = marginX + 2.5;
+    const textX = qrX + qrSize + 4;
+    const verifactuTextMaxWidth = pageWidth - marginX - textX - 3;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.8);
+    const subtitleLines = doc.splitTextToSize(
+      'QR tributario — Factura verificable en la sede electrónica de la AEAT (VERI*FACTU)',
+      verifactuTextMaxWidth
+    ) as string[];
+
+    doc.setFontSize(6.2);
+    const hashStr = invoice.veriFactuHash || '—';
+    const hashLines = doc.splitTextToSize(`Huella SHA-256: ${hashStr}`, verifactuTextMaxWidth) as string[];
+
+    const tsStr = invoice.veriFactuTimestamp
+      ? new Date(invoice.veriFactuTimestamp).toLocaleString('es-ES', {
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      : formatDateES(invoice.issueDate);
+    const tsLines = doc.splitTextToSize(
+      `Registro sellado el: ${tsStr} · Registro inmutable y encadenado`,
+      verifactuTextMaxWidth
+    ) as string[];
+
+    const dynamicTextHeight =
+      6 +
+      subtitleLines.length * 3.4 +
+      hashLines.length * 3.2 +
+      tsLines.length * 3.2 +
+      7.5;
+    const blockHeight = Math.max(28, dynamicTextHeight + 2.5);
+
     if (currentY + blockHeight > 275) {
       doc.addPage();
       currentY = 20;
@@ -496,9 +544,7 @@ export function generateInvoicePdf(
       invoice.veriFactuHash ||
       invoice.number;
 
-    const qrSize = 22; // 22mm x 22mm
-    const qrX = marginX + 2.5;
-    const qrY = currentY + 2.5;
+    const qrY = currentY + (blockHeight - qrSize) / 2;
     const qrCells = generateQrMatrix(qrSeed);
     const cellSize = qrSize / 23; // 21 + 2 border quiet modules
 
@@ -516,47 +562,36 @@ export function generateInvoicePdf(
       }
     }
 
-    // QR Details Text
-    const textX = qrX + qrSize + 4;
+    // QR Details Text (all wrapped cleanly inside verifactuTextMaxWidth)
+    let vfY = currentY + 5.8;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(...colorPrimary);
-    doc.text('Sello Digital VeriFactu — Real Decreto 1007/2023', textX, currentY + 6);
+    doc.text('Sello Digital VeriFactu — Real Decreto 1007/2023', textX, vfY);
+    vfY += 3.8;
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6.8);
     doc.setTextColor(...colorSecondary);
-    doc.text(
-      'QR tributario — Factura verificable en la sede electrónica de la AEAT (VERI*FACTU)',
-      textX,
-      currentY + 10
-    );
+    doc.text(subtitleLines, textX, vfY);
+    vfY += subtitleLines.length * 3.4 + 0.6;
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6.2);
     doc.setTextColor(...colorMuted);
-    const hashStr = invoice.veriFactuHash || '—';
-    doc.text(`Huella SHA-256: ${hashStr}`, textX, currentY + 14.5);
+    doc.text(hashLines, textX, vfY);
+    vfY += hashLines.length * 3.2 + 0.6;
 
-    const tsStr = invoice.veriFactuTimestamp
-      ? new Date(invoice.veriFactuTimestamp).toLocaleString('es-ES', {
-          day: '2-digit',
-          month: '2-digit',
-          year: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        })
-      : formatDateES(invoice.issueDate);
-    doc.text(`Registro sellado el: ${tsStr} · Registro inmutable y encadenado`, textX, currentY + 18.5);
+    doc.text(tsLines, textX, vfY);
+    vfY += tsLines.length * 3.2 + 1.2;
 
     // Green verification pill
     doc.setFillColor(232, 248, 238);
-    doc.roundedRect(textX, currentY + 21, 28, 4.5, 0.8, 0.8, 'F');
+    doc.roundedRect(textX, vfY - 2.6, 28, 4.5, 0.8, 0.8, 'F');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(6);
     doc.setTextColor(29, 122, 63);
-    doc.text('COTEJO OFICIAL AEAT', textX + 2, currentY + 24.2);
+    doc.text('COTEJO OFICIAL AEAT', textX + 2, vfY + 0.5);
 
     currentY += blockHeight + 4;
   }

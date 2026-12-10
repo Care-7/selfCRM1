@@ -77,7 +77,7 @@ export function SettingsModal({
       fullName: fullName.trim() || profile.fullName,
       nif: nif.trim().toUpperCase() || profile.nif,
       email: email.trim() || profile.email,
-      address: address.trim() || profile.address,
+      address: address.trim(),
       regime,
       roleLabel: regime === 'autonomo' ? 'Autónoma' : 'Sociedad Limitada',
       veriFactuEnabled,
@@ -273,14 +273,15 @@ export function SettingsModal({
 
               <div>
                 <label htmlFor="set-address" className="block text-[13px] font-medium text-[#1D1D1F] mb-1.5">
-                  Domicilio fiscal
+                  Dirección fiscal completa
                 </label>
                 <input
                   id="set-address"
                   type="text"
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
-                  className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2.5 text-[14px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
+                  placeholder="Calle, número, código postal y población (aparecerá en tus facturas PDF)"
+                  className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2.5 text-[14px] text-[#1D1D1F] placeholder:text-[#86868B] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
                 />
               </div>
 

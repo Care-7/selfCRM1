@@ -528,9 +528,11 @@ function MainApp() {
       const clientSnapshot = createClientSnapshot({
         name: saved.clientName,
         nif: saved.clientNif,
-        address: matchedClient?.address,
-        email: matchedClient?.email,
-        phone: matchedClient?.phone,
+        address: matchedClient?.address || saved.clientSnapshot?.address,
+        postal_code: matchedClient?.postalCode || saved.clientSnapshot?.postal_code,
+        city: matchedClient?.city || saved.clientSnapshot?.city,
+        email: matchedClient?.email || saved.clientSnapshot?.email,
+        phone: matchedClient?.phone || saved.clientSnapshot?.phone,
       });
 
       const dbLines = convertInvoiceLinesToDbItems(
@@ -560,13 +562,17 @@ function MainApp() {
       const extractedSeq = extractTrailingInvoiceNumber(cleanInvoiceNumber);
 
       if (!isNew && isValidUuid(saved.id)) {
+        const previousInvoice = issuedInvoices.find((inv) => inv.id === saved.id);
+        const numberChanged =
+          !previousInvoice || previousInvoice.number.trim() !== cleanInvoiceNumber;
+
         // Update existing invoice cleanly (allowed when VeriFactu is off or invoice unlocked)
         const row = await updateIssuedInvoice(
           saved.id,
           organization.id,
           {
             invoice_number: cleanInvoiceNumber,
-            sequence_number: extractedSeq ?? undefined,
+            sequence_number: numberChanged ? (extractedSeq ?? undefined) : undefined,
             series: saved.series,
             document_type: saved.documentType,
             activity_id: targetActivityId,
@@ -592,7 +598,7 @@ function MainApp() {
         const mapped = invoiceRowToIssuedInvoice(row, activities);
         setIssuedInvoices((prev) => prev.map((inv) => (inv.id === saved.id ? mapped : inv)));
 
-        if (matchedActivity && saved.documentType === 'normal') {
+        if (numberChanged && matchedActivity && saved.documentType === 'normal') {
           const nextSeq = computeNextInvoiceSequence(
             matchedActivity.next_invoice_number,
             mapped.number
@@ -696,12 +702,18 @@ function MainApp() {
       setIssuedInvoices((prev) =>
         prev.map((inv) => (inv.id === invoiceId ? mapped : inv))
       );
-      showToast(`Cobro de ${mapped.number} registrado en Supabase.`);
+      showToast(`Cobro de ${mapped.number} registrado y asiento contable generado (572 → 430).`);
     } else {
+      const nowIso = new Date().toISOString();
+      const target = issuedInvoices.find((inv) => inv.id === invoiceId);
       setIssuedInvoices((prev) =>
-        prev.map((inv) => (inv.id === invoiceId ? { ...inv, status: 'Cobrada' } : inv))
+        prev.map((inv) =>
+          inv.id === invoiceId ? { ...inv, status: 'Cobrada', paidAt: nowIso } : inv
+        )
       );
-      showToast('Cobro registrado correctamente.');
+      showToast(
+        `Cobro de ${target?.number || 'factura'} registrado y asiento contable generado (572 → 430).`
+      );
     }
   };
 
@@ -1029,6 +1041,7 @@ function MainApp() {
     const nextPaymentStatus = expense.paymentStatus === 'paid' ? 'pending' : 'paid';
     const nextStatusLabel: ReceivedInvoiceStatus =
       nextPaymentStatus === 'paid' ? 'Contabilizada' : 'Pendiente';
+    let savedNumber = expense.number;
 
     if (isConfigured) {
       if (!session || !organization?.id) {
@@ -1040,20 +1053,22 @@ function MainApp() {
         nextPaymentStatus
       );
       const mapped = receivedInvoiceRowToReceivedInvoice(row, activities);
+      savedNumber = mapped.number;
       setReceivedInvoices((prev) => prev.map((r) => (r.id === expense.id ? mapped : r)));
     } else {
+      const nowIso = nextPaymentStatus === 'paid' ? new Date().toISOString() : null;
       setReceivedInvoices((prev) =>
         prev.map((r) =>
           r.id === expense.id
-            ? { ...r, status: nextStatusLabel, paymentStatus: nextPaymentStatus }
+            ? { ...r, status: nextStatusLabel, paymentStatus: nextPaymentStatus, paidAt: nowIso }
             : r
         )
       );
     }
     showToast(
       nextPaymentStatus === 'paid'
-        ? `Gasto «${expense.number}» marcado como pagado.`
-        : `Gasto «${expense.number}» marcado como pendiente.`
+        ? `Gasto «${savedNumber}» marcado como pagado y asiento registrado (410 → 572).`
+        : `Gasto «${savedNumber}» marcado como pendiente.`
     );
   };
 
@@ -1575,6 +1590,7 @@ function MainApp() {
           .update({
             name: next.fullName.trim() || organization.name,
             tax_id: next.nif.trim().toUpperCase() || null,
+            address: next.address.trim() || null,
             legal_form: next.regime === 'empresa' ? 'sl' : 'autonomo',
             verifactu_enabled: Boolean(next.veriFactuEnabled),
           })
@@ -1636,7 +1652,7 @@ function MainApp() {
     nif: organization?.tax_id || (isDemo ? userProfile.nif : ''),
     roleLabel: organization?.legal_form === 'sl' ? 'Sociedad Limitada' : 'Autónomo',
     email: profile?.email || session?.user?.email || (isDemo ? userProfile.email : ''),
-    address: isDemo ? userProfile.address : '',
+    address: organization?.address || (isDemo ? userProfile.address : ''),
     regime: organization?.legal_form === 'sl' ? 'empresa' : 'autonomo',
     veriFactuEnabled: effectiveVeriFactuEnabled,
     avatarUrl: undefined,
@@ -1880,9 +1896,11 @@ function MainApp() {
           initialClientId={invoiceModal.initialClientId}
           clients={clients}
           allIssuedInvoices={issuedInvoices}
+          allReceivedInvoices={receivedInvoices}
           activities={activities}
           defaultActivity={defaultActivity}
           veriFactuEnabled={effectiveVeriFactuEnabled}
+          organizationInfo={organizationInfo}
           initialRectifiedInvoice={rectifyingInvoice}
           onClose={handleCloseInvoiceModal}
           onSaveInvoice={handleSaveInvoice}
@@ -1907,6 +1925,7 @@ function MainApp() {
           expense={expenseModal.expense}
           suppliers={suppliers}
           allReceivedInvoices={receivedInvoices}
+          allIssuedInvoices={issuedInvoices}
           activities={activities}
           defaultActivity={defaultActivity}
           onClose={() => setExpenseModal({ open: false, expense: null })}

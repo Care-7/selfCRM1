@@ -269,6 +269,87 @@ export function matchesActivity(
   return filter === 'Todas las actividades' || itemActivity === filter;
 }
 
+export const SPANISH_SHORT_MONTHS = [
+  'Ene',
+  'Feb',
+  'Mar',
+  'Abr',
+  'May',
+  'Jun',
+  'Jul',
+  'Ago',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dic',
+] as const;
+
+export const SPANISH_FULL_MONTHS = [
+  'Enero',
+  'Febrero',
+  'Marzo',
+  'Abril',
+  'Mayo',
+  'Junio',
+  'Julio',
+  'Agosto',
+  'Septiembre',
+  'Octubre',
+  'Noviembre',
+  'Diciembre',
+] as const;
+
+/**
+ * Resolves the active reference date for the Dashboard:
+ * - Uses today's real ISO date when there are invoices/expenses in the current month (or when dataset is empty).
+ * - Falls back to the most recent fiscal invoice/expense date in the active year when there are no movements in the current month yet.
+ */
+export function resolveDashboardReferenceDate(
+  issuedInvoices: IssuedInvoice[],
+  receivedInvoices: ReceivedInvoice[],
+  todayIso?: string
+): string {
+  const today = todayIso || new Date().toISOString().slice(0, 10);
+  const currentMonth = today.slice(0, 7);
+  const currentYear = today.slice(0, 4);
+
+  const fiscalDates: string[] = [];
+  for (const inv of issuedInvoices || []) {
+    if (
+      inv &&
+      inv.issueDate &&
+      inv.status !== 'Borrador' &&
+      (inv.documentType === undefined ||
+        inv.documentType === 'normal' ||
+        inv.documentType === 'rectificativa')
+    ) {
+      fiscalDates.push(inv.issueDate.slice(0, 10));
+    }
+  }
+  for (const rec of receivedInvoices || []) {
+    if (rec && rec.issueDate) {
+      fiscalDates.push(rec.issueDate.slice(0, 10));
+    }
+  }
+
+  if (fiscalDates.length === 0) return today;
+  if (fiscalDates.some((d) => d.startsWith(currentMonth))) return today;
+
+  const sameYearDates = fiscalDates.filter((d) => d.startsWith(currentYear)).sort();
+  if (sameYearDates.length > 0) {
+    return sameYearDates[sameYearDates.length - 1];
+  }
+
+  const allSorted = [...fiscalDates].sort();
+  return allSorted[allSorted.length - 1] || today;
+}
+
+export function getQuarterOptionFromIsoDate(isoDate: string): QuarterOption {
+  const month = parseInt((isoDate || '').split('-')[1] || '1', 10);
+  if (!Number.isFinite(month) || month < 1 || month > 12) return 'T1';
+  return getQuarterFromMonth(month);
+}
+
 export function calculateDashboardKPIs(
   issuedInvoices: IssuedInvoice[],
   receivedInvoices: ReceivedInvoice[],
@@ -278,7 +359,9 @@ export function calculateDashboardKPIs(
 ): DashboardKPIs {
   const activeIssued = issuedInvoices.filter(
     (inv) =>
-      (inv.documentType === undefined || inv.documentType === 'normal') &&
+      (inv.documentType === undefined ||
+        inv.documentType === 'normal' ||
+        inv.documentType === 'rectificativa') &&
       inv.status !== 'Borrador' &&
       matchesActivity(inv.activity, activityFilter) &&
       isDateInPeriod(inv.issueDate, period, referenceDate)
@@ -307,8 +390,10 @@ export function calculateDashboardKPIs(
 
   for (const rec of activeReceived) {
     const t = getReceivedInvoiceTotals(rec);
-    deductibleExpenses += t.baseImponible;
-    ivaSoportado += t.ivaAmount;
+    deductibleExpenses +=
+      rec.deductibleExpenseAmount != null ? Number(rec.deductibleExpenseAmount) : t.baseImponible;
+    ivaSoportado +=
+      rec.deductibleVatAmount != null ? Number(rec.deductibleVatAmount) : t.ivaAmount;
   }
 
   netRevenue = round2(netRevenue);
@@ -341,27 +426,39 @@ export function calculateDashboardKPIs(
   };
 }
 
-const MONTH_LABELS: Record<string, string> = {
-  '2026-06': 'Jun',
-  '2026-07': 'Jul',
-  '2026-08': 'Ago',
-  '2026-09': 'Sep',
-  '2026-10': 'Oct',
-  '2026-11': 'Nov',
-};
-
 export function calculateMonthlySeries(
   issuedInvoices: IssuedInvoice[],
   receivedInvoices: ReceivedInvoice[],
-  activityFilter: ActivityFilter
+  activityFilter: ActivityFilter,
+  referenceDate?: string
 ): MonthlyMetric[] {
-  const keys = Object.keys(MONTH_LABELS);
-  return keys.map((monthKey) => {
+  const resolvedRef =
+    referenceDate || resolveDashboardReferenceDate(issuedInvoices, receivedInvoices);
+  const parts = resolvedRef.split('-').map((n) => parseInt(n, 10));
+  const now = new Date();
+  const refYear = Number.isFinite(parts[0]) ? parts[0] : now.getFullYear();
+  const refMonth =
+    Number.isFinite(parts[1]) && parts[1] >= 1 && parts[1] <= 12
+      ? parts[1]
+      : now.getMonth() + 1;
+
+  const months: Array<{ monthKey: string; label: string }> = [];
+  for (let offset = 5; offset >= 0; offset--) {
+    const dt = new Date(Date.UTC(refYear, refMonth - 1 - offset, 1));
+    const y = dt.getUTCFullYear();
+    const m = dt.getUTCMonth(); // 0..11
+    const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
+    months.push({ monthKey, label: SPANISH_SHORT_MONTHS[m] });
+  }
+
+  return months.map(({ monthKey, label }) => {
     const ingresos = round2(
       issuedInvoices
         .filter(
           (inv) =>
-            (inv.documentType === undefined || inv.documentType === 'normal') &&
+            (inv.documentType === undefined ||
+              inv.documentType === 'normal' ||
+              inv.documentType === 'rectificativa') &&
             inv.status !== 'Borrador' &&
             matchesActivity(inv.activity, activityFilter) &&
             inv.issueDate.startsWith(monthKey)
@@ -376,12 +473,16 @@ export function calculateMonthlySeries(
             matchesActivity(rec.activity, activityFilter) &&
             rec.issueDate.startsWith(monthKey)
         )
-        .reduce((sum, rec) => sum + rec.baseAmount, 0)
+        .reduce(
+          (sum, rec) =>
+            sum + (rec.deductibleExpenseAmount != null ? Number(rec.deductibleExpenseAmount) : rec.baseAmount),
+          0
+        )
     );
 
     return {
       monthKey,
-      label: MONTH_LABELS[monthKey],
+      label,
       ingresos,
       gastos,
     };

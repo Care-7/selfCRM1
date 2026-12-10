@@ -121,6 +121,7 @@ export function invoiceRowToIssuedInvoice(
     activityId: row.activity_id || undefined,
     issueDate: row.issue_date,
     dueDate: row.due_date || row.issue_date,
+    paidAt: row.paid_at || undefined,
     lines,
     ivaRate: ivaRate === 10 || ivaRate === 4 || ivaRate === 0 ? ivaRate : 21,
     irpfRate: irpfRate === 7 || irpfRate === 0 ? irpfRate : 15,
@@ -158,7 +159,12 @@ export function createIssuerSnapshot(
     name: org?.name || profile?.full_name || 'Mi Organización',
     tax_id: org?.tax_id || '',
     legal_form: org?.legal_form,
+    address: org?.address?.trim() || undefined,
+    postal_code: org?.postal_code?.trim() || undefined,
+    city: org?.city?.trim() || undefined,
+    phone: org?.phone?.trim() || undefined,
     email: profile?.email || undefined,
+    iban: org?.iban?.trim() || undefined,
   };
 }
 
@@ -170,6 +176,9 @@ export function createClientSnapshot(client: {
   tax_id?: string | null;
   nif?: string;
   address?: string | null;
+  postal_code?: string | null;
+  postalCode?: string | null;
+  city?: string | null;
   email?: string | null;
   phone?: string | null;
 }): ClientSnapshot {
@@ -177,6 +186,8 @@ export function createClientSnapshot(client: {
     name: client.name.trim(),
     tax_id: (client.tax_id || client.nif || '').trim().toUpperCase(),
     address: client.address?.trim() || undefined,
+    postal_code: (client.postal_code || client.postalCode)?.trim() || undefined,
+    city: client.city?.trim() || undefined,
     email: client.email?.trim() || undefined,
     phone: client.phone?.trim() || undefined,
   };
