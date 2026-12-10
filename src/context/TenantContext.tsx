@@ -1,5 +1,5 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import type { User, Session } from '@supabase/supabase-js';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
+import type { AuthChangeEvent, User, Session } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import type {
   Organization,
@@ -7,7 +7,6 @@ import type {
   BusinessActivity,
   Profile,
   CreateTenantWorkspaceParams,
-  Json,
 } from '../types/database';
 
 export interface TenantContextType {
@@ -24,6 +23,85 @@ export interface TenantContextType {
   createWorkspace: (params: CreateTenantWorkspaceParams) => Promise<string>;
 }
 
+/**
+ * Preserves the previous object/array reference when the serialized payload is identical,
+ * avoiding unnecessary downstream re-renders or effect re-triggers on silent refreshes.
+ */
+export function mergeIfSerializedChanged<T>(prev: T, next: T): T {
+  try {
+    if (prev === next) return prev;
+    if (JSON.stringify(prev) === JSON.stringify(next)) {
+      return prev;
+    }
+  } catch {
+    // Fall back to returning next if serialization fails
+  }
+  return next;
+}
+
+export interface AuthStateChangeDeps {
+  activeUserIdRef: { current: string | null };
+  isMounted: () => boolean;
+  setSession: (session: Session | null) => void;
+  setUser: (user: User | null) => void;
+  setProfile: (profile: Profile | null) => void;
+  setOrganization: (org: Organization | null) => void;
+  setActivities: (activities: BusinessActivity[]) => void;
+  setNeedsOnboarding: (needs: boolean) => void;
+  setLoading: (loading: boolean) => void;
+  loadTenantData: (userId: string) => Promise<void>;
+}
+
+/**
+ * Handles Supabase auth state transitions without unmounting the UI on silent token refreshes
+ * or tab-focus recovery events for the already-authenticated user.
+ */
+export async function handleSupabaseAuthStateChange(
+  event: AuthChangeEvent | string,
+  nextSession: Session | null,
+  deps: AuthStateChangeDeps
+): Promise<'silent_refresh' | 'user_switched' | 'signed_out' | 'unmounted'> {
+  if (!deps.isMounted()) return 'unmounted';
+
+  const nextUser = nextSession?.user ?? null;
+  const nextUserId = nextUser?.id ?? null;
+
+  if (nextUser && nextUserId) {
+    deps.setSession(nextSession);
+    deps.setUser(nextUser);
+
+    // Same authenticated user (TOKEN_REFRESHED, SIGNED_IN on tab focus, USER_UPDATED, INITIAL_SESSION):
+    // update session silently in background — NEVER call setLoading(true) or unmount the app.
+    if (deps.activeUserIdRef.current === nextUserId) {
+      if (event === 'USER_UPDATED') {
+        await deps.loadTenantData(nextUserId);
+      }
+      return 'silent_refresh';
+    }
+
+    // Initial login or switched to a different user
+    deps.activeUserIdRef.current = nextUserId;
+    deps.setLoading(true);
+    try {
+      await deps.loadTenantData(nextUserId);
+    } finally {
+      if (deps.isMounted()) deps.setLoading(false);
+    }
+    return 'user_switched';
+  }
+
+  // Signed out / session cleared
+  deps.activeUserIdRef.current = null;
+  deps.setSession(null);
+  deps.setUser(null);
+  deps.setProfile(null);
+  deps.setOrganization(null);
+  deps.setActivities([]);
+  deps.setNeedsOnboarding(false);
+  deps.setLoading(false);
+  return 'signed_out';
+}
+
 const TenantContext = createContext<TenantContextType | undefined>(undefined);
 
 export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -34,6 +112,7 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [activities, setActivities] = useState<BusinessActivity[]>([]);
   const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
   const [needsOnboarding, setNeedsOnboarding] = useState<boolean>(false);
+  const activeUserIdRef = useRef<string | null>(null);
 
   const loadTenantData = useCallback(async (userId: string) => {
     if (!isSupabaseConfigured) return;
@@ -47,7 +126,7 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         .maybeSingle();
 
       if (profileData) {
-        setProfile(profileData);
+        setProfile((prev) => mergeIfSerializedChanged(prev, profileData));
       }
 
       // 2. Fetch memberships
@@ -64,7 +143,7 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const memberList = (members as unknown as OrganizationMember[]) || [];
       if (memberList.length === 0) {
         setOrganization(null);
-        setActivities([]);
+        setActivities((prev) => (prev.length === 0 ? prev : []));
         setNeedsOnboarding(true);
         return;
       }
@@ -81,12 +160,12 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (orgError || !orgData) {
         console.error('Error fetching organization details:', orgError?.message);
         setOrganization(null);
-        setActivities([]);
+        setActivities((prev) => (prev.length === 0 ? prev : []));
         setNeedsOnboarding(true);
         return;
       }
 
-      setOrganization(orgData);
+      setOrganization((prev) => mergeIfSerializedChanged(prev, orgData));
       setNeedsOnboarding(false);
 
       // 4. Fetch Business Activities
@@ -100,7 +179,8 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         console.error('Error fetching business activities:', actsError.message);
       }
 
-      setActivities(actsData || []);
+      const nextActivities = actsData || [];
+      setActivities((prev) => mergeIfSerializedChanged(prev, nextActivities));
     } catch (err) {
       console.error('Failed loading tenant data:', err);
     }
@@ -108,9 +188,7 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const refreshTenant = useCallback(async () => {
     if (user?.id) {
-      setLoading(true);
       await loadTenantData(user.id);
-      setLoading(false);
     }
   }, [user?.id, loadTenantData]);
 
@@ -124,15 +202,19 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const initializeAuth = async () => {
       try {
-        const { data: { session: initialSession } } = await supabase.auth.getSession();
+        const {
+          data: { session: initialSession },
+        } = await supabase.auth.getSession();
         if (!isMounted) return;
 
         setSession(initialSession);
         setUser(initialSession?.user ?? null);
 
         if (initialSession?.user) {
+          activeUserIdRef.current = initialSession.user.id;
           await loadTenantData(initialSession.user.id);
         } else {
+          activeUserIdRef.current = null;
           setUser(null);
           setOrganization(null);
           setActivities([]);
@@ -147,26 +229,22 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     initializeAuth();
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (_event, nextSession) => {
-        if (!isMounted) return;
-
-        setSession(nextSession);
-        setUser(nextSession?.user ?? null);
-
-        if (nextSession?.user) {
-          setLoading(true);
-          await loadTenantData(nextSession.user.id);
-          if (isMounted) setLoading(false);
-        } else {
-          setProfile(null);
-          setOrganization(null);
-          setActivities([]);
-          setNeedsOnboarding(false);
-          setLoading(false);
-        }
-      }
-    );
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(async (event, nextSession) => {
+      await handleSupabaseAuthStateChange(event, nextSession, {
+        activeUserIdRef,
+        isMounted: () => isMounted,
+        setSession,
+        setUser,
+        setProfile,
+        setOrganization,
+        setActivities,
+        setNeedsOnboarding,
+        setLoading,
+        loadTenantData,
+      });
+    });
 
     return () => {
       isMounted = false;
@@ -175,6 +253,7 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [loadTenantData]);
 
   const signOut = async () => {
+    activeUserIdRef.current = null;
     if (isSupabaseConfigured) {
       await supabase.auth.signOut();
     }

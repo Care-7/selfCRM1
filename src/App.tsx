@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Menu, CheckCircle2 } from 'lucide-react';
 import type {
   ActivityFilter,
@@ -106,6 +106,12 @@ import {
 import type { CreateManualJournalEntryInput } from './types/database';
 import { supabase } from './lib/supabase';
 import { isValidUuid, normalizeTaxId } from './services/databaseErrors';
+import {
+  readPersistedNavigationState,
+  writePersistedNavigationState,
+  clearPersistedNavigationState,
+  type PersistedNavigationState,
+} from './utils/navigationPersistence';
 
 function MainApp() {
   const {
@@ -120,10 +126,16 @@ function MainApp() {
     refreshTenant,
   } = useTenant();
 
-  const [activeSection, setActiveSection] = useState<NavSection>('inicio');
-  const [activityFilter, setActivityFilter] = useState<ActivityFilter>('Todas las actividades');
-  const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('quarter');
-  const [invoicesTab, setInvoicesTab] = useState<InvoicesTab>('emitidas');
+  const initialNavRef = useRef<PersistedNavigationState | null>(null);
+  if (initialNavRef.current === null) {
+    initialNavRef.current = readPersistedNavigationState();
+  }
+  const initialNav = initialNavRef.current;
+
+  const [activeSection, setActiveSection] = useState<NavSection>(initialNav.activeSection);
+  const [activityFilter, setActivityFilter] = useState<ActivityFilter>(initialNav.activityFilter);
+  const [periodFilter, setPeriodFilter] = useState<PeriodFilter>(initialNav.periodFilter);
+  const [invoicesTab, setInvoicesTab] = useState<InvoicesTab>(initialNav.invoicesTab);
   const [taxRegime, setTaxRegime] = useState<TaxRegime>('autonomo');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -171,7 +183,9 @@ function MainApp() {
     expense: ReceivedInvoice | null;
   }>({ open: false, expense: null });
 
-  const [selectedClientDashboardId, setSelectedClientDashboardId] = useState<string | null>(null);
+  const [selectedClientDashboardId, setSelectedClientDashboardId] = useState<string | null>(
+    initialNav.selectedClientDashboardId
+  );
   const [clientDashboardReturnSection, setClientDashboardReturnSection] =
     useState<NavSection>('clientes');
   const [editingManualEntryFromClient, setEditingManualEntryFromClient] =
@@ -181,7 +195,37 @@ function MainApp() {
     subView: AccountingSubView;
     accountFilter?: string;
     searchFilter?: string;
-  }>({ subView: 'balance' });
+  }>({
+    subView: initialNav.accountingSubView,
+    accountFilter: initialNav.accountingAccountFilter,
+    searchFilter: initialNav.accountingSearchFilter,
+  });
+
+  // Persist navigation state to URL hash + sessionStorage whenever section/subtabs/filters change
+  useEffect(() => {
+    if (isConfigured && !session) return;
+    writePersistedNavigationState({
+      activeSection,
+      accountingSubView: accountingNav.subView,
+      accountingAccountFilter: accountingNav.accountFilter,
+      accountingSearchFilter: accountingNav.searchFilter,
+      invoicesTab,
+      selectedClientDashboardId,
+      activityFilter,
+      periodFilter,
+    });
+  }, [
+    isConfigured,
+    session,
+    activeSection,
+    accountingNav.subView,
+    accountingNav.accountFilter,
+    accountingNav.searchFilter,
+    invoicesTab,
+    selectedClientDashboardId,
+    activityFilter,
+    periodFilter,
+  ]);
 
   const handleSelectSection = (section: NavSection) => {
     setSelectedClientDashboardId(null);
@@ -228,26 +272,36 @@ function MainApp() {
     }, 3400);
   };
 
-  // Load real clients, suppliers, issued invoices, and received expenses from Supabase
+  // Keep latest activities in a ref so silent token refreshes never re-trigger full data reloads
+  const activitiesRef = useRef(activities);
   useEffect(() => {
-    if (isConfigured && !loading && session && organization?.id) {
+    activitiesRef.current = activities;
+  }, [activities]);
+
+  // Load real clients, suppliers, issued invoices, and received expenses from Supabase
+  const activeUserId = session?.user?.id ?? null;
+  const activeOrgId = organization?.id ?? null;
+
+  useEffect(() => {
+    if (isConfigured && activeUserId && activeOrgId) {
       let isMounted = true;
       setIsContactsLoading(true);
       setIsInvoicesLoading(true);
 
       Promise.all([
-        listClients(organization.id),
-        listSuppliers(organization.id),
-        listIssuedInvoices(organization.id),
-        listReceivedInvoices(organization.id),
-        fetchManualJournalEntries(organization.id).catch(() => []),
+        listClients(activeOrgId),
+        listSuppliers(activeOrgId),
+        listIssuedInvoices(activeOrgId),
+        listReceivedInvoices(activeOrgId),
+        fetchManualJournalEntries(activeOrgId).catch(() => []),
       ])
         .then(([clientsRows, suppliersRows, invoicesRows, receivedRows, manualRows]) => {
           if (!isMounted) return;
-          setClients(clientsRows.map((r) => clientRowToContact(r, activities)));
-          setSuppliers(suppliersRows.map((r) => supplierRowToContact(r, activities)));
-          setIssuedInvoices(invoicesRows.map((r) => invoiceRowToIssuedInvoice(r, activities)));
-          setReceivedInvoices(receivedRows.map((r) => receivedInvoiceRowToReceivedInvoice(r, activities)));
+          const currentActivities = activitiesRef.current;
+          setClients(clientsRows.map((r) => clientRowToContact(r, currentActivities)));
+          setSuppliers(suppliersRows.map((r) => supplierRowToContact(r, currentActivities)));
+          setIssuedInvoices(invoicesRows.map((r) => invoiceRowToIssuedInvoice(r, currentActivities)));
+          setReceivedInvoices(receivedRows.map((r) => receivedInvoiceRowToReceivedInvoice(r, currentActivities)));
           setManualEntries(manualRows);
         })
         .catch((err) => {
@@ -269,7 +323,7 @@ function MainApp() {
         isMounted = false;
       };
     }
-  }, [isConfigured, loading, session, organization?.id, activities]);
+  }, [isConfigured, activeUserId, activeOrgId]);
 
   const defaultActivity: ActivityType =
     activityFilter === 'Todas las actividades'
@@ -1429,7 +1483,15 @@ function MainApp() {
     setSuppliers([]);
     setIssuedInvoices([]);
     setReceivedInvoices([]);
+    setManualEntries([]);
+    setActiveSection('inicio');
+    setSelectedClientDashboardId(null);
+    setAccountingNav({ subView: 'balance' });
+    setInvoicesTab('emitidas');
+    setActivityFilter('Todas las actividades');
+    setPeriodFilter('quarter');
     await signOut();
+    clearPersistedNavigationState();
   };
 
   const effectiveUserProfile: UserProfile = {
@@ -1620,6 +1682,11 @@ function MainApp() {
                 initialSubView={accountingNav.subView}
                 initialAccountFilter={accountingNav.accountFilter}
                 initialSearchFilter={accountingNav.searchFilter}
+                onSubViewChange={(nextSubView) =>
+                  setAccountingNav((prev) =>
+                    prev.subView === nextSubView ? prev : { ...prev, subView: nextSubView }
+                  )
+                }
                 onCreateManualEntry={handleCreateManualEntry}
                 onUpdateManualEntry={handleUpdateManualEntry}
                 onDeleteManualEntry={handleDeleteManualEntry}

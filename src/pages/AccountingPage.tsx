@@ -141,6 +141,7 @@ interface AccountingPageProps {
   initialSubView?: AccountingSubView;
   initialAccountFilter?: string;
   initialSearchFilter?: string;
+  onSubViewChange?: (subView: AccountingSubView) => void;
   onCreateManualEntry?: (entry: {
     date: string;
     documentNumber?: string;
@@ -197,6 +198,7 @@ export function AccountingPage({
   initialSubView,
   initialAccountFilter,
   initialSearchFilter,
+  onSubViewChange,
   onCreateManualEntry,
   onUpdateManualEntry,
   onDeleteManualEntry,
@@ -221,6 +223,11 @@ export function AccountingPage({
   const [subView, setSubView] = useState<AccountingSubView>(
     () => initialSubView || queryTab || 'balance'
   );
+
+  const handleSubViewChange = (nextSubView: AccountingSubView) => {
+    setSubView(nextSubView);
+    onSubViewChange?.(nextSubView);
+  };
   const [journalSearch, setJournalSearch] = useState('');
   const [journalAccountFilter, setJournalAccountFilter] = useState('');
   const [trialAccountFilter, setTrialAccountFilter] = useState('');
@@ -524,7 +531,7 @@ export function AccountingPage({
             <SegmentedControl
               options={SUBVIEW_OPTIONS}
               value={subView}
-              onChange={setSubView}
+              onChange={handleSubViewChange}
               ariaLabel="Subvistas de contabilidad"
             />
           </div>
@@ -919,7 +926,7 @@ export function AccountingPage({
                           onClick={() => {
                             setSelectedAccountCodeState(row.accountCode);
                             setLedgerAccountFilter(row.accountCode);
-                            setSubView('mayor');
+                            handleSubViewChange('mayor');
                           }}
                           title="Abrir extracto en Libro Mayor"
                           className="hover:bg-black/[0.015] transition-colors cursor-pointer"
