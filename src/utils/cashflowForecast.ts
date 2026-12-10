@@ -81,12 +81,15 @@ export function calculateCashflowTaxForecast(params: CashflowForecastParams): Ca
 
   const isCompany = legalForm === 'sl';
 
-  // 1. Filter issued invoices: ONLY fiscal (normal & rectificativa), excluding proforma and albaran
+  // 1. Filter issued invoices: ONLY emitted fiscal (normal & rectificativa), excluding proforma, albaran & Borrador
   const quarterIssued = issuedInvoices.filter((inv) => {
     if (inv.documentType === 'proforma' || inv.documentType === 'albaran') {
       return false;
     }
     if (inv.documentType !== 'normal' && inv.documentType !== 'rectificativa') {
+      return false;
+    }
+    if (inv.status === 'Borrador') {
       return false;
     }
 

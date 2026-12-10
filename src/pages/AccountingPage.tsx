@@ -1608,6 +1608,7 @@ export function AccountingPage({
             suppliers={suppliers || []}
             existingIssuedInvoices={issuedInvoices}
             existingReceivedInvoices={receivedInvoices}
+            existingJournalEntries={snapshot.journalEntries}
             defaultActivity={activityFilter === 'Todas las actividades' ? 'Actividad Principal' : activityFilter}
             onClose={() => setIsHistoricalImportModalOpen(false)}
             onImportIssuedInvoices={async (invoices) => {

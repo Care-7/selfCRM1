@@ -1,8 +1,8 @@
-import type { ActivityType, Contact, IssuedInvoice, ReceivedInvoice } from '../types';
+import type { ActivityType, Contact, IssuedInvoice, ManualJournalEntry, ReceivedInvoice } from '../types';
 import type { CreateManualJournalEntryInput, ManualJournalLineDb } from '../types/database';
 import { parseCsvText, stripBom } from './csvImport';
 import { formatCurrency, round2 } from './finance';
-import { PGC_ACCOUNT_NAMES } from './pgcAccounting';
+import { PGC_ACCOUNT_NAMES, type PgcJournalEntry } from './pgcAccounting';
 import {
   findDuplicateIssuedInvoice,
   findDuplicateReceivedInvoice,
@@ -450,6 +450,7 @@ export function parseContaSolJournalCsv(
   options: {
     omitCommercialAccounts?: boolean;
     organizationId?: string;
+    existingEntries?: Array<PgcJournalEntry | ManualJournalEntry>;
   } = {}
 ): ParsedContaSolJournalResult {
   const { headers, rows } = parseCsvText(csvText);
@@ -545,6 +546,8 @@ export function parseContaSolJournalCsv(
 
   const validEntries: CreateManualJournalEntryInput[] = [];
   const invalidEntries: ParsedContaSolJournalResult['invalidEntries'] = [];
+  const duplicateWarnings: ParsedContaSolJournalResult['duplicateWarnings'] = [];
+  const existingEntries = Array.isArray(options.existingEntries) ? options.existingEntries : [];
 
   groupedEntries.forEach((rawLines, groupKey) => {
     if (rawLines.length === 0) return;
@@ -606,6 +609,26 @@ export function parseContaSolJournalCsv(
       }
     }
 
+    // Preventive duplicate detection against existing journal entries
+    if (existingEntries.length > 0) {
+      const dupMatches = findDuplicateJournalEntries(
+        {
+          date,
+          concept,
+          documentNumber: docNumber,
+          lines,
+        },
+        existingEntries
+      );
+      if (Array.isArray(dupMatches) && dupMatches.length > 0) {
+        duplicateWarnings.push({
+          entryNumber: entryNum,
+          date,
+          reason: dupMatches[0].reason,
+        });
+      }
+    }
+
     validEntries.push({
       organization_id: options.organizationId || '00000000-0000-0000-0000-000000000000',
       entry_number: entryNum,
@@ -622,12 +645,12 @@ export function parseContaSolJournalCsv(
     validEntries,
     invalidEntries,
     skippedCommercialLinesCount,
-    duplicateWarnings: [],
+    duplicateWarnings,
     summary: {
       totalEntries: groupedEntries.size,
       validEntries: validEntries.length,
       invalidEntries: invalidEntries.length,
-      duplicates: 0,
+      duplicates: duplicateWarnings.length,
     },
   };
 }

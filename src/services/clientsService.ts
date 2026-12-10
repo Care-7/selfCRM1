@@ -134,9 +134,27 @@ export async function updateClient(
 
 /**
  * Permanently deletes a client record in Supabase.
+ * Protects accounting referential integrity by blocking deletion when linked invoices exist.
  */
 export async function deleteClient(id: string, organizationId: string): Promise<void> {
   if (!id || !organizationId) throw new Error('Identificadores no válidos para eliminar cliente.');
+
+  const { data: linkedInvoices, error: checkError } = await (supabase
+    .from('issued_invoices') as any)
+    .select('id')
+    .eq('client_id', id)
+    .eq('organization_id', organizationId)
+    .limit(1);
+
+  if (checkError) {
+    throw new Error(mapDatabaseError(checkError, 'cliente'));
+  }
+
+  if (Array.isArray(linkedInvoices) && linkedInvoices.length > 0) {
+    throw new Error(
+      'No se puede eliminar este cliente porque tiene facturas asociadas. Puedes archivarlo o desactivarlo para conservar su historial contable.'
+    );
+  }
 
   const { error } = await (supabase
     .from('clients') as any)

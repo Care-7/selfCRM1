@@ -46,6 +46,22 @@ export function mapDatabaseError(
     return `Ya existe un ${entity} con este NIF/CIF en tu organización.`;
   }
   if (code === '23503') {
+    const details = err.details || '';
+    const isDeleteReferenceConflict =
+      message.toLowerCase().includes('is still referenced') ||
+      details.toLowerCase().includes('is still referenced') ||
+      message.toLowerCase().includes('update or delete on table');
+
+    if (isDeleteReferenceConflict) {
+      if (entity === 'cliente') {
+        return 'No se puede eliminar este cliente porque tiene facturas asociadas. Puedes archivarlo o desactivarlo para conservar su historial contable.';
+      }
+      if (entity === 'proveedor') {
+        return 'No se puede eliminar este proveedor porque tiene gastos o facturas asociadas. Puedes archivarlo o desactivarlo para conservar su historial contable.';
+      }
+      return 'No se puede eliminar este registro porque tiene documentos o movimientos contables vinculados.';
+    }
+
     return 'Referencia no válida a una actividad económica u organización.';
   }
   if (code === '42501') {

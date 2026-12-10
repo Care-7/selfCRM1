@@ -1226,7 +1226,7 @@ function MainApp() {
 
   const handleDeleteManualEntry = async (id: string) => {
     if (isConfigured && organization) {
-      await deleteManualJournalEntry(id);
+      await deleteManualJournalEntry(id, organization.id);
       setManualEntries((prev) => prev.filter((m) => m.id !== id));
       showToast('Asiento contable eliminado.');
     } else {
@@ -1237,14 +1237,36 @@ function MainApp() {
 
   const handleHistoricalImportIssued = async (invoices: IssuedInvoice[]) => {
     if (isConfigured && organization) {
+      // Pre-compute max existing sequence_number per series to avoid unique index collisions
+      const maxSeqBySeries = new Map<string, number>();
+      for (const existing of issuedInvoices) {
+        const seriesKey = (existing.series || 'HIST').trim().toUpperCase();
+        const existingSeq =
+          typeof existing.sequenceNumber === 'number' && Number.isFinite(existing.sequenceNumber)
+            ? existing.sequenceNumber
+            : extractTrailingInvoiceNumber(existing.number) ?? 0;
+        const prevMax = maxSeqBySeries.get(seriesKey) ?? 0;
+        if (existingSeq > prevMax) {
+          maxSeqBySeries.set(seriesKey, existingSeq);
+        }
+      }
+
+      let importedCount = 0;
+      let failedCount = 0;
+
       for (const inv of invoices) {
         try {
-          await (supabase.from('issued_invoices') as any).insert({
+          const seriesKey = (inv.series || 'HIST').trim().toUpperCase();
+          const nextSeq = (maxSeqBySeries.get(seriesKey) ?? 0) + 1;
+          maxSeqBySeries.set(seriesKey, nextSeq);
+
+          const { error } = await (supabase.from('issued_invoices') as any).insert({
             organization_id: organization.id,
-            series: inv.series || 'HIST',
-            sequence_number: inv.sequenceNumber || 1,
+            client_id: isValidUuid(inv.clientId) ? inv.clientId : null,
+            series: seriesKey,
+            sequence_number: nextSeq,
             invoice_number: inv.number,
-            document_type: 'normal',
+            document_type: inv.documentType === 'rectificativa' ? 'rectificativa' : 'normal',
             issuer_snapshot: createIssuerSnapshot(organization, userProfile as any),
             client_snapshot: createClientSnapshot(
               clients.find((c) => c.id === inv.clientId) || ({
@@ -1255,7 +1277,7 @@ function MainApp() {
                 email: '',
               } as any)
             ),
-            lines: convertInvoiceLinesToDbItems(inv.lines, inv.ivaRate || 21, inv.irpfRate || 0),
+            lines: convertInvoiceLinesToDbItems(inv.lines, inv.ivaRate ?? 21, inv.irpfRate ?? 0),
             tax_base: inv.taxBase ?? inv.lines.reduce((s, l) => s + (l.taxBase || 0), 0),
             vat_total: inv.vatTotal ?? inv.lines.reduce((s, l) => s + (l.ivaAmount || 0), 0),
             irpf_total: inv.irpfTotal ?? inv.lines.reduce((s, l) => s + (l.irpfAmount || 0), 0),
@@ -1268,13 +1290,29 @@ function MainApp() {
             verifactu_hash: inv.veriFactuHash || `HIST-${inv.number}`,
             verifactu_status: 'accepted',
           });
+
+          if (error) {
+            failedCount += 1;
+            console.warn(`Factura histórica omitida (${inv.number}):`, error.message);
+          } else {
+            importedCount += 1;
+          }
         } catch (err: any) {
+          failedCount += 1;
           console.warn(`Error al insertar factura histórica ${inv.number}:`, err);
         }
       }
+
       const fresh = await listIssuedInvoices(organization.id);
       setIssuedInvoices(fresh.map((r) => invoiceRowToIssuedInvoice(r, activities)));
-      showToast(`Se han importado ${invoices.length} facturas emitidas históricas.`);
+
+      if (failedCount > 0) {
+        showToast(
+          `Importadas ${importedCount} facturas históricas (${failedCount} omitidas por duplicado o error).`
+        );
+      } else {
+        showToast(`Se han importado ${importedCount} facturas emitidas históricas.`);
+      }
     } else {
       setIssuedInvoices((prev) => [...invoices, ...prev]);
       showToast(`Se han importado ${invoices.length} facturas emitidas históricas.`);

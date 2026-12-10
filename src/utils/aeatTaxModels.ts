@@ -229,6 +229,7 @@ function filterFiscalIssued(
   return invoices.filter((inv) => {
     if (inv.documentType === 'proforma' || inv.documentType === 'albaran') return false;
     if (inv.documentType !== 'normal' && inv.documentType !== 'rectificativa') return false;
+    if (inv.status === 'Borrador') return false;
 
     const date = inv.issueDate || '';
     if (date.slice(0, 4) !== String(year)) return false;

@@ -225,10 +225,11 @@ export function generatePgcJournalEntries(
 ): PgcJournalEntry[] {
   const rawEntries: Omit<PgcJournalEntry, 'entryNumber'>[] = [];
 
-  // 1. Process Issued Invoices (only normal and rectificativa)
+  // 1. Process Issued Invoices (only normal and rectificativa, strictly excluding drafts/Borrador)
   const fiscalIssued = issuedInvoices.filter((inv) => {
     if (inv.documentType === 'proforma' || inv.documentType === 'albaran') return false;
     if (inv.documentType !== 'normal' && inv.documentType !== 'rectificativa') return false;
+    if (inv.status === 'Borrador') return false;
     if (activityFilter !== 'Todas las actividades' && inv.activity !== activityFilter && inv.activityId !== activityFilter) {
       return false;
     }
@@ -605,10 +606,11 @@ export function generateAccountingSnapshot(params: GenerateAccountingParams): Pg
     manualEntries = [],
   } = params;
 
-  // Filter input invoices by period before building snapshot
+  // Filter input invoices by period before building snapshot (strictly excluding drafts/Borrador)
   const filteredIssued = issuedInvoices.filter((inv) => {
     if (inv.documentType === 'proforma' || inv.documentType === 'albaran') return false;
     if (inv.documentType !== 'normal' && inv.documentType !== 'rectificativa') return false;
+    if (inv.status === 'Borrador') return false;
 
     const invYear = parseInt((inv.issueDate || '').slice(0, 4), 10);
     if (year !== undefined && invYear !== year) return false;

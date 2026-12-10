@@ -76,7 +76,27 @@ export function calculateInvoiceTotals(
 }
 
 export function getIssuedInvoiceTotals(invoice: IssuedInvoice): InvoiceTotals {
-  return calculateInvoiceTotals(invoice.lines, invoice.ivaRate, invoice.irpfRate);
+  if (
+    invoice.taxBase != null &&
+    invoice.vatTotal != null &&
+    invoice.totalAmount != null
+  ) {
+    const baseImponible = round2(Number(invoice.taxBase));
+    const ivaAmount = round2(Number(invoice.vatTotal));
+    const irpfAmount = round2(Number(invoice.irpfTotal ?? 0));
+    const total = round2(Number(invoice.totalAmount));
+    const expectedTotal = round2(baseImponible + ivaAmount - irpfAmount);
+    if (
+      Number.isFinite(baseImponible) &&
+      Number.isFinite(ivaAmount) &&
+      Number.isFinite(irpfAmount) &&
+      Number.isFinite(total) &&
+      Math.abs(expectedTotal - total) <= 0.02
+    ) {
+      return { baseImponible, ivaAmount, irpfAmount, total };
+    }
+  }
+  return calculateInvoiceTotals(invoice.lines || [], invoice.ivaRate, invoice.irpfRate);
 }
 
 export function getReceivedInvoiceTotals(invoice: ReceivedInvoice): {

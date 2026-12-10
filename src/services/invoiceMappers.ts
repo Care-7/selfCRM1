@@ -85,7 +85,7 @@ export function invoiceRowToIssuedInvoice(
       : taxBase > 0
       ? Math.round((vatTotal / taxBase) * 100)
       : 21
-  ) as 21 | 10 | 0;
+  ) as 21 | 10 | 4 | 0;
 
   const irpfRate = (
     firstLine?.irpf_rate != null
@@ -122,7 +122,7 @@ export function invoiceRowToIssuedInvoice(
     issueDate: row.issue_date,
     dueDate: row.due_date || row.issue_date,
     lines,
-    ivaRate: ivaRate === 10 || ivaRate === 0 ? ivaRate : 21,
+    ivaRate: ivaRate === 10 || ivaRate === 4 || ivaRate === 0 ? ivaRate : 21,
     irpfRate: irpfRate === 7 || irpfRate === 0 ? irpfRate : 15,
     status,
     veriFactuLocked: Boolean(row.verifactu_locked),

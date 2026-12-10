@@ -123,9 +123,27 @@ export async function updateSupplier(
 
 /**
  * Permanently deletes a supplier record in Supabase.
+ * Protects accounting referential integrity by blocking deletion when linked expenses exist.
  */
 export async function deleteSupplier(id: string, organizationId: string): Promise<void> {
   if (!id || !organizationId) throw new Error('Identificadores no válidos para eliminar proveedor.');
+
+  const { data: linkedExpenses, error: checkError } = await (supabase
+    .from('received_invoices') as any)
+    .select('id')
+    .eq('supplier_id', id)
+    .eq('organization_id', organizationId)
+    .limit(1);
+
+  if (checkError) {
+    throw new Error(mapDatabaseError(checkError, 'proveedor'));
+  }
+
+  if (Array.isArray(linkedExpenses) && linkedExpenses.length > 0) {
+    throw new Error(
+      'No se puede eliminar este proveedor porque tiene gastos o facturas asociadas. Puedes archivarlo o desactivarlo para conservar su historial contable.'
+    );
+  }
 
   const { error } = await (supabase
     .from('suppliers') as any)

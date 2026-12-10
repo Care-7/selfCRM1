@@ -35,10 +35,23 @@ export function formatAeatAmount(val: number | null | undefined): string {
 
 /**
  * Safely escapes a string for standard CSV format with semicolon delimiter.
+ * Neutralizes CSV Formula Injection (Excel / LibreOffice) for non-numeric strings starting with =, +, -, @, tab or CR.
  */
 export function escapeCsvCell(val: string | null | undefined): string {
   if (val == null) return '';
-  const str = String(val).trim();
+  const raw = String(val);
+  const str = raw.trim();
+  if (!str) return '';
+
+  const isPureNumeric = /^-?\d+([.,]\d+)?$/.test(str);
+  const startsWithFormulaChar =
+    /^[=+\-@\t\r]/.test(raw) || /^[=+\-@]/.test(str);
+
+  if (startsWithFormulaChar && !isPureNumeric) {
+    const safeFormula = `'${str}`;
+    return `"${safeFormula.replace(/"/g, '""')}"`;
+  }
+
   if (str.includes(';') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -59,8 +72,8 @@ export function getQuarterFromIsoDate(isoDate: string): '1T' | '2T' | '3T' | '4T
 
 /**
  * Generates official Libro Registro de Facturas Expedidas CSV conforming to AEAT specifications.
- * CRITICAL RULE: Strictly excludes 'proforma' and 'albaran'.
- * Includes ONLY 'normal' and 'rectificativa' (including historical is_migrated).
+ * CRITICAL RULE: Strictly excludes 'proforma', 'albaran', and unissued 'Borrador' invoices.
+ * Includes ONLY emitted 'normal' and 'rectificativa' (including historical is_migrated).
  */
 export function generateIssuedBookCsv(
   invoices: IssuedInvoice[],
@@ -88,14 +101,16 @@ export function generateIssuedBookCsv(
     'Huella_SHA256',
   ];
 
-  // 1. Filter: strictly fiscal invoices only
+  // 1. Filter: strictly fiscal emitted invoices only
   const fiscalInvoices = invoices.filter((inv) => {
-    // Strictly exclude proformas and albaranes
+    // Strictly exclude proformas, albaranes, and unissued drafts (Borrador)
     if (inv.documentType === 'proforma' || inv.documentType === 'albaran') {
       return false;
     }
-    // Only normal and rectificativa
     if (inv.documentType !== 'normal' && inv.documentType !== 'rectificativa') {
+      return false;
+    }
+    if (inv.status === 'Borrador') {
       return false;
     }
 

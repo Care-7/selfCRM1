@@ -845,18 +845,22 @@ export function AiExpenseModal({
                               name: newSupName.trim(),
                               nif: newSupNif.trim().toUpperCase(),
                               accountCode: newSupAccountCode.trim() || undefined,
-                              email: newSupEmail.trim() || `contacto@${newSupName.trim().toLowerCase().replace(/[^a-z0-9]/g, '') || 'proveedor'}.es`,
-                              address: 'Dirección no especificada',
+                              email: newSupEmail.trim(),
+                              address: '',
                               activity,
                               defaultIva: ivaRate,
                               defaultIrpf: irpfRate,
                               status: 'Activo',
                               historicalVolume: 0,
                             };
+                            let persistedId = newContact.id;
                             if (onQuickCreateSupplier) {
-                              await onQuickCreateSupplier(newContact);
+                              const created = await onQuickCreateSupplier(newContact);
+                              if (created && created.id) {
+                                persistedId = created.id;
+                              }
                             }
-                            setSelectedSupplierId(newContact.id);
+                            setSelectedSupplierId(persistedId);
                             setSupplierName(newContact.name);
                             setSupplierNif(newContact.nif);
                             setShowInlineNewSupplier(false);

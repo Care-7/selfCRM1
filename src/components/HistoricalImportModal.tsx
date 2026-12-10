@@ -10,8 +10,9 @@ import {
   FileText,
   Filter,
 } from 'lucide-react';
-import type { ActivityType, Contact, IssuedInvoice, ReceivedInvoice } from '../types';
+import type { ActivityType, Contact, IssuedInvoice, ManualJournalEntry, ReceivedInvoice } from '../types';
 import type { CreateManualJournalEntryInput } from '../types/database';
+import type { PgcJournalEntry } from '../utils/pgcAccounting';
 import {
   parseHistoricalIssuedInvoicesCsv,
   parseHistoricalReceivedInvoicesCsv,
@@ -30,6 +31,7 @@ interface HistoricalImportModalProps {
   suppliers: Contact[];
   existingIssuedInvoices: IssuedInvoice[];
   existingReceivedInvoices: ReceivedInvoice[];
+  existingJournalEntries?: Array<PgcJournalEntry | ManualJournalEntry>;
   defaultActivity?: ActivityType;
   onClose: () => void;
   onImportIssuedInvoices: (invoices: IssuedInvoice[]) => Promise<void>;
@@ -43,6 +45,7 @@ export function HistoricalImportModal({
   suppliers,
   existingIssuedInvoices,
   existingReceivedInvoices,
+  existingJournalEntries = [],
   defaultActivity = 'Actividad Principal',
   onClose,
   onImportIssuedInvoices,
@@ -123,6 +126,7 @@ export function HistoricalImportModal({
       setJournalRawText(text);
       const parsed = parseContaSolJournalCsv(text, {
         omitCommercialAccounts,
+        existingEntries: existingJournalEntries,
       });
       setJournalResult(parsed);
     };
@@ -135,6 +139,7 @@ export function HistoricalImportModal({
     if (journalRawText) {
       const parsed = parseContaSolJournalCsv(journalRawText, {
         omitCommercialAccounts: checked,
+        existingEntries: existingJournalEntries,
       });
       setJournalResult(parsed);
     }
@@ -578,6 +583,24 @@ export function HistoricalImportModal({
                       <span>
                         Se han omitido <strong>{journalResult.skippedCommercialLinesCount}</strong> líneas de cuentas comerciales (430/400/410) para evitar duplicidad.
                       </span>
+                    </div>
+                  )}
+
+                  {journalResult.duplicateWarnings.length > 0 && (
+                    <div className="rounded-xl bg-[#FFF8E6] p-3 text-[12px] text-[#8A4800] border border-[#FFE0B2] space-y-1">
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <AlertTriangle className="h-4 w-4 shrink-0 text-[#B25E00]" />
+                        <span>
+                          Aviso preventivo: {journalResult.summary.duplicates} posible(s) asiento(s) duplicado(s) detectado(s) en contabilidad
+                        </span>
+                      </div>
+                      <ul className="list-disc list-inside space-y-0.5">
+                        {journalResult.duplicateWarnings.slice(0, 4).map((dup, i) => (
+                          <li key={i}>
+                            Asiento #{dup.entryNumber} ({formatDateES(dup.date)}): {dup.reason}
+                          </li>
+                        ))}
+                      </ul>
                     </div>
                   )}
 

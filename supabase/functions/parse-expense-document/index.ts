@@ -289,6 +289,7 @@ REGLAS FISCALES OBLIGATORIAS:
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(geminiPayload),
+          signal: AbortSignal.timeout(25000),
         });
 
         lastGeminiRes = geminiRes;

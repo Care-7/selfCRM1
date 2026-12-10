@@ -250,15 +250,24 @@ export async function updateManualJournalEntry(
 }
 
 /**
- * Deletes a manual or imported journal entry.
+ * Deletes a manual or imported journal entry with strict multi-tenant organization isolation.
  */
-export async function deleteManualJournalEntry(id: string): Promise<void> {
-  if (!id) return;
+export async function deleteManualJournalEntry(
+  id: string,
+  organizationId: string
+): Promise<void> {
+  if (!isValidUuid(id)) {
+    throw new Error('Identificador de asiento contable no válido.');
+  }
+  if (!isValidUuid(organizationId)) {
+    throw new Error('Identificador de organización no válido para eliminar el asiento.');
+  }
 
   const { error } = await (supabase
     .from('manual_journal_entries') as any)
     .delete()
-    .eq('id', id);
+    .eq('id', id)
+    .eq('organization_id', organizationId);
 
   if (error) {
     throw new Error(mapDatabaseError(error, 'asiento contable'));
