@@ -141,6 +141,7 @@ export function invoiceRowToIssuedInvoice(
     vatTotal,
     irpfTotal,
     totalAmount,
+    notes: row.notes || undefined,
   };
 }
 

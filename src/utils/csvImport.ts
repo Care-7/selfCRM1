@@ -1,4 +1,4 @@
-import { validateSpanishTaxId } from './validators';
+import { validateSpanishTaxId, validateOptionalEmail } from './validators';
 
 /**
  * Parsed representation of a contact (client or supplier) ready for database insertion or UI display.
@@ -450,7 +450,17 @@ export function parseAndValidateContactsCsv(
 
     // Parse additional fields
     const accountCode = fieldIndexMap.accountCode !== undefined ? row[fieldIndexMap.accountCode]?.trim() : undefined;
-    const email = fieldIndexMap.email !== undefined ? row[fieldIndexMap.email]?.trim() : undefined;
+    const rawEmail = fieldIndexMap.email !== undefined ? row[fieldIndexMap.email]?.trim() : undefined;
+    const emailValidation = validateOptionalEmail(rawEmail);
+    if (!emailValidation.isValid) {
+      invalidRows.push({
+        rowNumber,
+        raw: rawRecord,
+        reason: `Correo electrónico no válido (${rawEmail}): ${emailValidation.errorMessage || 'Formato incorrecto'}`,
+      });
+      return;
+    }
+    const email = emailValidation.formatted || undefined;
     const phone = fieldIndexMap.phone !== undefined ? row[fieldIndexMap.phone]?.trim() : undefined;
     const address = fieldIndexMap.address !== undefined ? row[fieldIndexMap.address]?.trim() : undefined;
     const city = fieldIndexMap.city !== undefined ? row[fieldIndexMap.city]?.trim() : undefined;
@@ -472,7 +482,7 @@ export function parseAndValidateContactsCsv(
       name: rawName,
       tax_id: normalizedTaxId,
       account_code: accountCode || undefined,
-      email: email || undefined,
+      email,
       phone: phone || undefined,
       address: address || undefined,
       city: city || undefined,

@@ -284,26 +284,53 @@ export function SettingsModal({
                 />
               </div>
 
-              <div className="rounded-2xl bg-[#F5F5F7] p-4 flex items-start justify-between gap-4">
-                <div className="flex items-start gap-3">
-                  <ShieldCheck className="h-5 w-5 text-[#0071E3] shrink-0 mt-0.5" aria-hidden="true" />
-                  <div>
-                    <p className="text-[14px] font-semibold text-[#1D1D1F]">
-                      Sistema VeriFactu (AEAT)
-                    </p>
-                    <p className="text-[12px] text-[#6E6E73] mt-0.5 leading-relaxed">
-                      Bloquea las facturas emitidas con huella encadenada SHA-256 y código QR verificable.
-                    </p>
+              <div className="rounded-2xl bg-[#F5F5F7] p-4 border border-black/[0.04]">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <ShieldCheck
+                      className={`h-5 w-5 shrink-0 mt-0.5 ${
+                        veriFactuEnabled ? 'text-[#0071E3]' : 'text-[#86868B]'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-[14px] font-semibold text-[#1D1D1F]">
+                          Modo VeriFactu (inmutabilidad y QR AEAT)
+                        </p>
+                        <span
+                          className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                            veriFactuEnabled
+                              ? 'bg-[#E8F8EE] text-[#1D7A3F]'
+                              : 'bg-black/[0.06] text-[#6E6E73]'
+                          }`}
+                        >
+                          {veriFactuEnabled ? 'Activo' : 'En pausa (On-Hold)'}
+                        </span>
+                      </div>
+                      <p className="text-[12px] text-[#6E6E73] mt-1 leading-relaxed">
+                        Mientras esté desactivado, podrás editar libremente cualquier factura emitida sin bloqueo criptográfico.
+                      </p>
+                    </div>
                   </div>
+                  <button
+                    id="set-verifactu"
+                    type="button"
+                    role="switch"
+                    aria-checked={veriFactuEnabled}
+                    aria-label="Modo VeriFactu (inmutabilidad y QR AEAT)"
+                    onClick={() => setVeriFactuEnabled((prev) => !prev)}
+                    className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]/40 ${
+                      veriFactuEnabled ? 'bg-[#0071E3]' : 'bg-black/15'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out mt-0.5 ${
+                        veriFactuEnabled ? 'translate-x-5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
                 </div>
-                <input
-                  id="set-verifactu"
-                  type="checkbox"
-                  aria-label="Activar sellado VeriFactu"
-                  checked={veriFactuEnabled}
-                  onChange={(e) => setVeriFactuEnabled(e.target.checked)}
-                  className="mt-1 h-4 w-4 accent-[#0071E3]"
-                />
               </div>
 
               {onOpenMigration && (

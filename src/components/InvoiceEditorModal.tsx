@@ -9,7 +9,6 @@ import {
   CheckCircle2,
   Clock,
   FileText,
-  AlertCircle,
   Loader2,
   Download,
   Copy,
@@ -18,6 +17,7 @@ import {
 } from 'lucide-react';
 import { findDuplicateIssuedInvoice, type DuplicateInvoiceResult } from '../utils/duplicateDetector';
 import { downloadInvoicePdf } from '../services/invoicePdfService';
+import { validateOptionalEmail } from '../utils/validators';
 import type {
   ActivityType,
   Contact,
@@ -26,7 +26,9 @@ import type {
   IrpfRate,
   IvaRate,
   IssuedInvoice,
+  IssuedInvoiceStatus,
 } from '../types';
+import type { BusinessActivity } from '../types/database';
 import {
   calculateInvoiceTotals,
   formatCurrency,
@@ -44,7 +46,9 @@ interface InvoiceEditorModalProps {
   invoice: IssuedInvoice | null; // null = create new
   clients: Contact[];
   allIssuedInvoices: IssuedInvoice[];
+  activities?: BusinessActivity[];
   defaultActivity: ActivityType;
+  veriFactuEnabled?: boolean;
   initialRectifiedInvoice?: IssuedInvoice | null;
   onClose: () => void;
   onSaveInvoice: (
@@ -73,7 +77,9 @@ export function InvoiceEditorModal({
   invoice,
   clients,
   allIssuedInvoices,
+  activities = [],
   defaultActivity,
+  veriFactuEnabled = false,
   initialRectifiedInvoice,
   onClose,
   onSaveInvoice,
@@ -84,19 +90,23 @@ export function InvoiceEditorModal({
   onDuplicateInvoice,
   onQuickCreateClient,
 }: InvoiceEditorModalProps) {
-  const isLocked = Boolean(invoice?.veriFactuLocked);
-  const isNew = !invoice;
+  // When VeriFactu is on-hold (false), ALL invoices can be edited freely
+  const isLocked = Boolean(veriFactuEnabled && invoice?.veriFactuLocked);
+  const isNew = !invoice || invoice.id.startsWith('inv-dup-');
 
   const [documentType, setDocumentType] = useState<DocumentType>('normal');
   const [isValued, setIsValued] = useState<boolean>(true);
   const [clientId, setClientId] = useState('');
   const [clientSearch, setClientSearch] = useState('');
   const [customInvoiceNumber, setCustomInvoiceNumber] = useState<string>('');
+  const [isCustomNumberDirty, setIsCustomNumberDirty] = useState<boolean>(false);
   const [activity, setActivity] = useState<ActivityType>(defaultActivity);
   const [issueDate, setIssueDate] = useState(REFERENCE_DATE);
   const [dueDate, setDueDate] = useState('2026-12-24');
   const [ivaRate, setIvaRate] = useState<IvaRate>(21);
   const [irpfRate, setIrpfRate] = useState<IrpfRate>(15);
+  const [statusValue, setStatusValue] = useState<IssuedInvoiceStatus>('Pendiente');
+  const [notes, setNotes] = useState<string>('');
   const [lines, setLines] = useState<InvoiceLine[]>([]);
   const [rectifiedInvoiceId, setRectifiedInvoiceId] = useState<string>('');
   const [rectificationReason, setRectificationReason] = useState<string>('');
@@ -116,6 +126,40 @@ export function InvoiceEditorModal({
   const [newCliEmail, setNewCliEmail] = useState('');
   const [isSavingQuickClient, setIsSavingQuickClient] = useState(false);
 
+  const activityOptions = useMemo(() => {
+    const names = new Set<string>();
+    if (activities.length > 0) {
+      activities.forEach((a) => names.add(a.name));
+    } else {
+      names.add('Contabilidad Comunidades');
+      names.add('Actividad Artística');
+    }
+    if (activity) names.add(activity);
+    return Array.from(names);
+  }, [activities, activity]);
+
+  const matchedActivity = useMemo(
+    () => activities.find((a) => a.name === activity || a.id === invoice?.activityId),
+    [activities, activity, invoice?.activityId]
+  );
+
+  const invoiceNumberInfo = useMemo(() => {
+    const act = activities.find((a) => a.name === activity);
+    if (invoice && !invoice.id.startsWith('inv-dup-')) {
+      return {
+        series: act?.invoice_series_prefix?.trim().toUpperCase() || invoice.series,
+        number: invoice.number,
+      };
+    }
+    return getNextInvoiceNumber(
+      allIssuedInvoices,
+      activity,
+      documentType,
+      documentType === 'normal' ? act?.next_invoice_number : undefined,
+      documentType === 'normal' ? act?.invoice_series_prefix : undefined
+    );
+  }, [invoice, allIssuedInvoices, activity, documentType, activities]);
+
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg('');
@@ -126,6 +170,7 @@ export function InvoiceEditorModal({
 
     if (invoice) {
       setCustomInvoiceNumber(invoice.number);
+      setIsCustomNumberDirty(true);
       setDocumentType(invoice.documentType ?? 'normal');
       setIsValued(invoice.isValued !== false);
       setClientId(invoice.clientId);
@@ -134,12 +179,19 @@ export function InvoiceEditorModal({
       setDueDate(invoice.dueDate);
       setIvaRate(invoice.ivaRate);
       setIrpfRate(invoice.irpfRate);
+      setStatusValue(invoice.status);
+      setNotes(invoice.notes || '');
       setLines(invoice.lines.map((l) => ({ ...l })));
       setRectifiedInvoiceId(invoice.rectifiedInvoiceId || '');
       setRectificationReason(invoice.rectificationReason || '');
     } else if (initialRectifiedInvoice) {
-      // Opening in rectification mode for a specific invoice
-      setCustomInvoiceNumber('');
+      const nextRect = getNextInvoiceNumber(
+        allIssuedInvoices,
+        initialRectifiedInvoice.activity,
+        'rectificativa'
+      );
+      setCustomInvoiceNumber(nextRect.number);
+      setIsCustomNumberDirty(false);
       setDocumentType('rectificativa');
       setIsValued(true);
       setClientId(initialRectifiedInvoice.clientId);
@@ -148,9 +200,10 @@ export function InvoiceEditorModal({
       setDueDate(REFERENCE_DATE);
       setIvaRate(initialRectifiedInvoice.ivaRate);
       setIrpfRate(initialRectifiedInvoice.irpfRate);
+      setStatusValue('Pendiente');
+      setNotes('');
       setRectifiedInvoiceId(initialRectifiedInvoice.id);
       setRectificationReason(`Rectificación de la factura ${initialRectifiedInvoice.number}`);
-      // Default negative quantities to represent an abono
       setLines(
         initialRectifiedInvoice.lines.map((l, idx) => ({
           id: `line-rect-${Date.now()}-${idx}`,
@@ -160,20 +213,33 @@ export function InvoiceEditorModal({
         }))
       );
     } else {
-      setDocumentType('normal');
-      setIsValued(true);
-      setRectifiedInvoiceId('');
-      setRectificationReason('');
       const initialClient =
         clients.find((c) => c.activity === defaultActivity && c.status === 'Activo') ??
         clients[0];
       const act = initialClient ? initialClient.activity : defaultActivity;
+      const actObj = activities.find((a) => a.name === act);
+      const nextNum = getNextInvoiceNumber(
+        allIssuedInvoices,
+        act,
+        'normal',
+        actObj?.next_invoice_number,
+        actObj?.invoice_series_prefix
+      );
+
+      setDocumentType('normal');
+      setIsValued(true);
+      setRectifiedInvoiceId('');
+      setRectificationReason('');
       setClientId(initialClient?.id ?? '');
       setActivity(act);
+      setCustomInvoiceNumber(nextNum.number);
+      setIsCustomNumberDirty(false);
       setIssueDate(REFERENCE_DATE);
       setDueDate('2026-12-24');
+      setStatusValue('Pendiente');
+      setNotes('');
       setIvaRate(
-        initialClient && (initialClient.defaultIva === 21 || initialClient.defaultIva === 10 || initialClient.defaultIva === 0)
+        initialClient && (initialClient.defaultIva === 21 || initialClient.defaultIva === 10 || initialClient.defaultIva === 4 || initialClient.defaultIva === 0)
           ? initialClient.defaultIva
           : act === 'Actividad Artística'
           ? 10
@@ -189,7 +255,14 @@ export function InvoiceEditorModal({
         },
       ]);
     }
-  }, [isOpen, invoice, initialRectifiedInvoice, clients, defaultActivity]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, invoice, initialRectifiedInvoice, defaultActivity]);
+
+  // Keep preloaded next number synced with activity/documentType ONLY while user hasn't typed a manual number
+  useEffect(() => {
+    if (!isOpen || isCustomNumberDirty || !isNew) return;
+    setCustomInvoiceNumber(invoiceNumberInfo.number);
+  }, [isOpen, isCustomNumberDirty, isNew, invoiceNumberInfo.number]);
 
   const selectedClient = useMemo(
     () => clients.find((c) => c.id === clientId),
@@ -207,13 +280,6 @@ export function InvoiceEditorModal({
     );
   }, [clients, clientSearch]);
 
-  const invoiceNumberInfo = useMemo(() => {
-    if (invoice) {
-      return { series: invoice.series, number: invoice.number };
-    }
-    return getNextInvoiceNumber(allIssuedInvoices, activity, documentType);
-  }, [invoice, allIssuedInvoices, activity, documentType]);
-
   const totals = useMemo(
     () => calculateInvoiceTotals(lines, ivaRate, irpfRate),
     [lines, ivaRate, irpfRate]
@@ -226,7 +292,7 @@ export function InvoiceEditorModal({
     const found = clients.find((c) => c.id === nextClientId);
     if (found) {
       setActivity(found.activity);
-      if (found.defaultIva === 21 || found.defaultIva === 10 || found.defaultIva === 0) {
+      if (found.defaultIva === 21 || found.defaultIva === 10 || found.defaultIva === 4 || found.defaultIva === 0) {
         setIvaRate(found.defaultIva);
       }
       setIrpfRate(found.defaultIrpf);
@@ -251,7 +317,7 @@ export function InvoiceEditorModal({
     setLines((prev) => prev.filter((l) => l.id !== id));
   };
 
-  const validateAndBuild = (emitVeriFactu: boolean): IssuedInvoice | null => {
+  const validateAndBuild = (emitAction: boolean): IssuedInvoice | null => {
     if (!selectedClient) {
       setErrorMsg('Selecciona un cliente antes de guardar el documento.');
       return null;
@@ -271,13 +337,23 @@ export function InvoiceEditorModal({
         return null;
       }
       if (!rectificationReason.trim()) {
-        setErrorMsg('Especifica el motivo de la rectificación (obligatorio según VeriFactu).');
+        setErrorMsg('Especifica el motivo de la rectificación.');
         return null;
       }
     }
 
-    const finalNumber = (customInvoiceNumber || invoiceNumberInfo.number).trim();
-    const shouldLock = emitVeriFactu && (documentType === 'normal' || documentType === 'rectificativa');
+    const finalNumber = customInvoiceNumber.trim() || invoiceNumberInfo.number;
+    if (!finalNumber) {
+      setErrorMsg('El número de factura es obligatorio.');
+      return null;
+    }
+
+    // Lock with VeriFactu ONLY when VeriFactu mode is enabled AND user triggers emit
+    const shouldLock =
+      Boolean(veriFactuEnabled) &&
+      emitAction &&
+      (documentType === 'normal' || documentType === 'rectificativa');
+
     const hash = shouldLock
       ? generateVeriFactuHash(
           finalNumber,
@@ -285,7 +361,21 @@ export function InvoiceEditorModal({
           issueDate,
           totals.total
         )
+      : veriFactuEnabled
+      ? invoice?.veriFactuHash
       : undefined;
+
+    let resolvedStatus: IssuedInvoiceStatus;
+    if (emitAction) {
+      resolvedStatus = statusValue === 'Cobrada' ? 'Cobrada' : 'Pendiente';
+    } else if (!isNew && invoice) {
+      resolvedStatus = statusValue;
+    } else {
+      resolvedStatus =
+        documentType === 'normal' || documentType === 'rectificativa'
+          ? 'Borrador'
+          : 'Pendiente';
+    }
 
     return {
       id: invoice ? invoice.id : `inv-${Date.now()}`,
@@ -297,18 +387,18 @@ export function InvoiceEditorModal({
       clientName: selectedClient.name,
       clientNif: selectedClient.nif,
       activity,
+      activityId: matchedActivity?.id || invoice?.activityId,
       issueDate,
       dueDate,
       lines: cleanLines,
       ivaRate,
       irpfRate,
-      status: shouldLock
-        ? 'Pendiente'
-        : invoice
-        ? invoice.status
-        : (documentType === 'normal' || documentType === 'rectificativa')
-        ? 'Borrador'
-        : 'Pendiente',
+      taxBase: totals.baseImponible,
+      vatTotal: totals.ivaAmount,
+      irpfTotal: totals.irpfAmount,
+      totalAmount: totals.total,
+      notes: notes.trim() || undefined,
+      status: resolvedStatus,
       veriFactuLocked: shouldLock,
       veriFactuHash: hash,
       veriFactuTimestamp: shouldLock ? new Date().toISOString() : undefined,
@@ -341,9 +431,9 @@ export function InvoiceEditorModal({
         invoiceNumber: built.number,
         clientName: built.clientName,
         issueDate: built.issueDate,
-        total: built.totalAmount || totals.total,
+        total: built.totalAmount ?? totals.total,
         existingInvoices: allIssuedInvoices,
-        currentInvoiceId: invoice?.id,
+        currentInvoiceId: !isNew ? invoice?.id : undefined,
       });
       if (dup) {
         setDuplicateWarning({ result: dup, pendingEmit: false });
@@ -353,7 +443,7 @@ export function InvoiceEditorModal({
     await doSaveInvoice(false);
   };
 
-  const handleEmitVeriFactu = async () => {
+  const handleEmitInvoice = async () => {
     const built = validateAndBuild(true);
     if (!built) return;
     if (!duplicateWarning) {
@@ -361,9 +451,9 @@ export function InvoiceEditorModal({
         invoiceNumber: built.number,
         clientName: built.clientName,
         issueDate: built.issueDate,
-        total: built.totalAmount || totals.total,
+        total: built.totalAmount ?? totals.total,
         existingInvoices: allIssuedInvoices,
-        currentInvoiceId: invoice?.id,
+        currentInvoiceId: !isNew ? invoice?.id : undefined,
       });
       if (dup) {
         setDuplicateWarning({ result: dup, pendingEmit: true });
@@ -377,12 +467,11 @@ export function InvoiceEditorModal({
     try {
       setIsGeneratingPdf(true);
       setErrorMsg('');
-      const targetInvoice = invoice || validateAndBuild(false);
+      const targetInvoice = validateAndBuild(Boolean(invoice && invoice.status !== 'Borrador')) || invoice;
       if (!targetInvoice) return;
 
-      // Brief visual feedback for smooth UX
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      downloadInvoicePdf(targetInvoice);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      downloadInvoicePdf(targetInvoice, { verifactuEnabled: veriFactuEnabled });
     } catch (err: any) {
       setErrorMsg(err.message || 'Error al generar o descargar el PDF de la factura.');
     } finally {
@@ -730,26 +819,36 @@ export function InvoiceEditorModal({
                         disabled={isSavingQuickClient || !newCliName.trim()}
                         onClick={async () => {
                           if (!newCliName.trim()) return;
+                          const emailCheck = validateOptionalEmail(newCliEmail);
+                          if (!emailCheck.isValid) {
+                            setErrorMsg(emailCheck.errorMessage || 'Introduce un correo electrónico válido.');
+                            return;
+                          }
                           try {
                             setIsSavingQuickClient(true);
+                            setErrorMsg('');
                             const newContact: Contact = {
                               id: `cli-${Date.now()}`,
                               kind: 'cliente',
                               name: newCliName.trim(),
                               nif: newCliNif.trim().toUpperCase(),
                               accountCode: newCliAccountCode.trim() || undefined,
-                              email: newCliEmail.trim() || `cliente.${Date.now()}@facturacion.es`,
-                              address: 'Dirección no especificada',
+                              email: emailCheck.formatted || '',
+                              address: '',
                               activity,
                               defaultIva: ivaRate,
                               defaultIrpf: irpfRate,
                               status: 'Activo',
                               historicalVolume: 0,
                             };
+                            let persistedId = newContact.id;
                             if (onQuickCreateClient) {
-                              await onQuickCreateClient(newContact);
+                              const created = await onQuickCreateClient(newContact);
+                              if (created && created.id) {
+                                persistedId = created.id;
+                              }
                             }
-                            setClientId(newContact.id);
+                            setClientId(persistedId);
                             setShowInlineNewClient(false);
                             setNewCliName('');
                             setNewCliNif('');
@@ -816,8 +915,12 @@ export function InvoiceEditorModal({
                     id="inv-number-preview"
                     type="text"
                     disabled={isLocked}
-                    value={customInvoiceNumber !== '' ? customInvoiceNumber : invoiceNumberInfo.number}
-                    onChange={(e) => setCustomInvoiceNumber(e.target.value)}
+                    value={customInvoiceNumber}
+                    onChange={(e) => {
+                      setIsCustomNumberDirty(true);
+                      setCustomInvoiceNumber(e.target.value);
+                    }}
+                    placeholder={invoiceNumberInfo.number}
                     className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2.5 font-mono text-[14px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-85"
                   />
                   {isLocked && (
@@ -825,9 +928,55 @@ export function InvoiceEditorModal({
                   )}
                 </div>
                 <p className="mt-1.5 text-[12px] text-[#6E6E73]">
-                  Serie: <span className="font-mono font-medium text-[#1D1D1F]">{invoiceNumberInfo.series}</span> · {isLocked ? 'Sellado legal e inmutable' : 'Modificable antes de sellar'}
+                  Serie: <span className="font-mono font-medium text-[#1D1D1F]">{invoiceNumberInfo.series}</span> ·{' '}
+                  {isLocked
+                    ? 'Sellado legal e inmutable'
+                    : veriFactuEnabled
+                    ? 'Modificable antes de sellar'
+                    : 'Se conservará exactamente este número'}
                 </p>
               </div>
+            </div>
+
+            {/* Activity / Series + Payment Status */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label htmlFor="inv-activity" className="block text-[12px] font-medium text-[#6E6E73] mb-1">
+                  Actividad / Serie
+                </label>
+                <select
+                  id="inv-activity"
+                  disabled={isLocked}
+                  value={activity}
+                  onChange={(e) => setActivity(e.target.value as ActivityType)}
+                  className="w-full rounded-xl bg-[#F5F5F7] px-3 py-2 text-[13px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-65"
+                >
+                  {activityOptions.map((actName) => (
+                    <option key={actName} value={actName}>
+                      {actName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {(documentType === 'normal' || documentType === 'rectificativa') && (
+                <div>
+                  <label htmlFor="inv-status-select" className="block text-[12px] font-medium text-[#6E6E73] mb-1">
+                    Estado de cobro
+                  </label>
+                  <select
+                    id="inv-status-select"
+                    disabled={isLocked}
+                    value={statusValue}
+                    onChange={(e) => setStatusValue(e.target.value as IssuedInvoiceStatus)}
+                    className="w-full rounded-xl bg-[#F5F5F7] px-3 py-2 text-[13px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-65"
+                  >
+                    <option value="Pendiente">Pendiente de cobro</option>
+                    <option value="Cobrada">Cobrada</option>
+                    <option value="Borrador">Borrador</option>
+                  </select>
+                </div>
+              )}
             </div>
 
             {/* Dates + Taxes */}
@@ -870,11 +1019,12 @@ export function InvoiceEditorModal({
                       id="inv-iva"
                       disabled={isLocked}
                       value={ivaRate}
-                      onChange={(e) => setIvaRate(Number(e.target.value) as 21 | 10 | 0)}
+                      onChange={(e) => setIvaRate(Number(e.target.value) as IvaRate)}
                       className="w-full rounded-xl bg-[#F5F5F7] px-3 py-2 text-[13px] tabular-nums text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-65"
                     >
                       <option value={21}>21% General</option>
                       <option value={10}>10% Reducido (Arte)</option>
+                      <option value={4}>4% Superreducido</option>
                       <option value={0}>0% Exento</option>
                     </select>
                   </div>
@@ -1081,6 +1231,22 @@ export function InvoiceEditorModal({
               </div>
             </div>
 
+            {/* Editable Notes */}
+            <div>
+              <label htmlFor="inv-notes" className="block text-[12px] font-medium text-[#6E6E73] mb-1">
+                Notas u observaciones <span className="font-normal text-[#86868B]">(opcional)</span>
+              </label>
+              <textarea
+                id="inv-notes"
+                rows={2}
+                disabled={isLocked}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Condiciones de pago, cuenta bancaria o aclaraciones…"
+                className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2 text-[13px] text-[#1D1D1F] placeholder:text-[#86868B] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-65 resize-none"
+              />
+            </div>
+
             {/* Real-time Totals Breakdown */}
             <div className="flex justify-end pt-2">
               {documentType === 'albaran' && !isValued ? (
@@ -1134,6 +1300,13 @@ export function InvoiceEditorModal({
                           Emitida y sellada
                         </span>
                       </>
+                    ) : !veriFactuEnabled ? (
+                      <>
+                        <FileEdit className="h-5 w-5 text-[#0071E3]" aria-hidden="true" />
+                        <span className="text-[15px] font-semibold text-[#1D1D1F]">
+                          Edición libre (VeriFactu en pausa)
+                        </span>
+                      </>
                     ) : (
                       <>
                         <FileEdit className="h-5 w-5 text-[#6E6E73]" aria-hidden="true" />
@@ -1146,12 +1319,14 @@ export function InvoiceEditorModal({
                   <p className="mt-1.5 text-[13px] leading-relaxed text-[#6E6E73]">
                     {isLocked
                       ? 'Registro encadenado inmutable listo para verificación tributaria mediante código QR.'
+                      : !veriFactuEnabled
+                      ? 'Modo VeriFactu desactivado en Ajustes. Puedes editar número, fechas, importes y estado libremente con sincronización contable inmediata.'
                       : 'Al emitir, SelfSME generará la huella encadenada SHA-256, bloqueará la factura y creará el asiento contable.'}
                   </p>
                 </div>
 
-                {/* VeriFactu Badge Card or Pending Placeholder */}
-                {isLocked && invoice?.veriFactuHash ? (
+                {/* VeriFactu Badge Card or On-Hold / Pending Placeholder */}
+                {veriFactuEnabled && isLocked && invoice?.veriFactuHash ? (
                   <VerifactuBadgeCard
                     invoiceNumber={invoice.number}
                     hash={invoice.veriFactuHash}
@@ -1159,6 +1334,20 @@ export function InvoiceEditorModal({
                     timestamp={invoice.veriFactuTimestamp}
                     qrUrl={invoice.verifactuQrUrl}
                   />
+                ) : !veriFactuEnabled ? (
+                  <div className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] flex flex-col items-center text-center">
+                    <div className="py-4 px-2 flex flex-col items-center">
+                      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#0071E3]/[0.08] text-[#0071E3]">
+                        <FileEdit className="h-7 w-7" aria-hidden="true" />
+                      </div>
+                      <p className="mt-3 text-[13px] font-semibold text-[#1D1D1F]">
+                        VeriFactu en pausa (On-Hold)
+                      </p>
+                      <p className="mt-1 text-[12px] text-[#6E6E73] leading-relaxed">
+                        Sin bloqueo criptográfico ni código QR en PDF. Actívalo en Ajustes cuando desees habilitar el sellado AEAT.
+                      </p>
+                    </div>
+                  </div>
                 ) : (
                   <div className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] flex flex-col items-center text-center">
                     <div className="py-5 px-2 flex flex-col items-center">
@@ -1178,15 +1367,15 @@ export function InvoiceEditorModal({
                 {/* Summary metadata */}
                 <div className="space-y-2 text-[12px] text-[#6E6E73]">
                   <div className="flex justify-between">
-                    <span>Serie documental</span>
+                    <span>Número de factura</span>
                     <span className="font-mono font-medium text-[#1D1D1F]">
-                      {invoiceNumberInfo.number}
+                      {customInvoiceNumber.trim() || invoiceNumberInfo.number}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span>Asiento automático PGC</span>
                     <span className="font-medium text-[#1D1D1F]">
-                      {activity === 'Contabilidad Comunidades' ? '430 → 705 / 477' : '430 → 701 / 477'}
+                      {activity === 'Contabilidad Comunidades' ? '430 → 705 / 477' : '430 → 705 / 477'}
                     </span>
                   </div>
                 </div>
@@ -1361,20 +1550,46 @@ export function InvoiceEditorModal({
                     <button
                       type="button"
                       disabled={isSubmitting}
-                      onClick={handleEmitVeriFactu}
+                      onClick={!isNew && !veriFactuEnabled ? handleSaveDraft : handleEmitInvoice}
                       className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0071E3] px-4 py-2.5 text-[14px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.25)] transition-colors hover:bg-[#0077ED] disabled:opacity-50"
                     >
-                      {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Lock className="h-4 w-4" />}
-                      Emitir y bloquear (VeriFactu)
+                      {isSubmitting ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : veriFactuEnabled ? (
+                        <Lock className="h-4 w-4" />
+                      ) : (
+                        <CheckCircle2 className="h-4 w-4" />
+                      )}
+                      {veriFactuEnabled
+                        ? 'Emitir y bloquear (VeriFactu)'
+                        : !isNew
+                        ? 'Guardar cambios'
+                        : 'Emitir factura'}
                     </button>
-                    <button
-                      type="button"
-                      disabled={isSubmitting}
-                      onClick={handleSaveDraft}
-                      className="w-full rounded-xl bg-white px-4 py-2.5 text-[14px] font-medium text-[#1D1D1F] shadow-[0_1px_3px_rgba(0,0,0,0.04)] transition-colors hover:bg-black/[0.04] disabled:opacity-50"
-                    >
-                      Guardar como borrador
-                    </button>
+                    {(isNew || veriFactuEnabled) && (
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={handleSaveDraft}
+                        className="w-full rounded-xl bg-white px-4 py-2.5 text-[14px] font-medium text-[#1D1D1F] shadow-[0_1px_3px_rgba(0,0,0,0.04)] transition-colors hover:bg-black/[0.04] disabled:opacity-50"
+                      >
+                        Guardar como borrador
+                      </button>
+                    )}
+                    {!isNew && documentType === 'normal' && onEmitRectificativa && invoice && (
+                      <button
+                        type="button"
+                        disabled={isSubmitting || isGeneratingPdf}
+                        onClick={() => {
+                          onEmitRectificativa(invoice);
+                          onClose();
+                        }}
+                        className="flex w-full items-center justify-center gap-2 rounded-xl bg-white border border-black/[0.06] px-4 py-2.5 text-[14px] font-medium text-[#D32F2F] shadow-[0_1px_3px_rgba(0,0,0,0.04)] transition-colors hover:bg-[#FFF0F0] disabled:opacity-50"
+                      >
+                        <FileEdit className="h-4 w-4" />
+                        Crear Rectificativa
+                      </button>
+                    )}
                     {invoice && onDuplicateInvoice && (
                       <button
                         type="button"

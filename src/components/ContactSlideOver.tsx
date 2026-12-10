@@ -11,7 +11,7 @@ import type {
   ReceivedInvoice,
 } from '../types';
 import { formatCurrency, formatDateES, getIssuedInvoiceTotals, getReceivedInvoiceTotals } from '../utils/finance';
-import { validateSpanishTaxId } from '../utils/validators';
+import { validateSpanishTaxId, validateOptionalEmail } from '../utils/validators';
 import { StatusBadge } from './StatusBadge';
 
 interface ContactSlideOverProps {
@@ -154,8 +154,9 @@ export function ContactSlideOver({
       }
     }
 
-    if (!email.trim() || !email.includes('@')) {
-      nextErrors.email = 'Introduce un correo electrónico válido.';
+    const emailValidation = validateOptionalEmail(email);
+    if (!emailValidation.isValid) {
+      nextErrors.email = emailValidation.errorMessage || 'Introduce un correo electrónico válido.';
     }
     if (!address.trim()) {
       nextErrors.address = 'Introduce la dirección fiscal.';
@@ -172,7 +173,7 @@ export function ContactSlideOver({
       name: name.trim(),
       nif: cleanedNif,
       accountCode: accountCode.trim() || undefined,
-      email: email.trim(),
+      email: emailValidation.formatted || '',
       phone: phone.trim() || undefined,
       address: address.trim(),
       activity,
@@ -262,7 +263,7 @@ export function ContactSlideOver({
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="flex flex-1 flex-col overflow-hidden">
+        <form onSubmit={handleSubmit} noValidate className="flex flex-1 flex-col overflow-hidden">
           <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
             {errors.form && (
               <div className="rounded-xl bg-[#FFF5F5] border border-[#FFE3E3] p-3 text-[13px] text-[#C92A2A]">
@@ -333,7 +334,7 @@ export function ContactSlideOver({
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <label htmlFor="contact-email" className="block text-[13px] font-medium text-[#1D1D1F] mb-1.5">
-                  Correo electrónico <span className="text-[#0071E3]">*</span>
+                  Correo electrónico <span className="text-[12px] font-normal text-[#86868B]">(opcional)</span>
                 </label>
                 <div className="relative">
                   <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#86868B]" />

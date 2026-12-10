@@ -21,6 +21,7 @@ export interface Organization {
   tax_id: string | null;
   legal_form: LegalForm;
   tax_periodicity: TaxPeriodicity;
+  verifactu_enabled?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -363,6 +364,34 @@ export interface IssueInvoiceAtomicInput {
   rectification_reason?: string | null;
   converted_from_id?: string | null;
   is_migrated?: boolean;
+  invoice_number?: string | null;
+  sequence_number?: number | null;
+  verifactu_enabled?: boolean;
+}
+
+export interface UpdateIssuedInvoiceInput {
+  series?: string;
+  sequence_number?: number;
+  invoice_number?: string;
+  document_type?: IssuedInvoiceDocumentType;
+  activity_id?: string | null;
+  client_id?: string | null;
+  issuer_snapshot?: IssuerSnapshot;
+  client_snapshot?: ClientSnapshot;
+  lines?: InvoiceLineItem[];
+  tax_base?: number;
+  vat_total?: number;
+  irpf_total?: number;
+  total_amount?: number;
+  issue_date?: string;
+  due_date?: string | null;
+  payment_status?: IssuedInvoicePaymentStatus;
+  paid_at?: string | null;
+  payment_method?: string | null;
+  notes?: string | null;
+  rectified_invoice_id?: string | null;
+  rectification_reason?: string | null;
+  verifactu_locked?: boolean;
 }
 
 export type ReceivedInvoicePaymentStatus = 'pending' | 'paid' | 'overdue';

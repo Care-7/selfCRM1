@@ -31,7 +31,8 @@ export function validateManualJournalLines(lines: ManualJournalLine[]): {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (!line.accountCode?.trim()) {
+    const code = (line.accountCode || line.account_code || '').trim();
+    if (!code) {
       return {
         isValid: false,
         totalDebit: 0,
@@ -42,8 +43,8 @@ export function validateManualJournalLines(lines: ManualJournalLine[]): {
     }
   }
 
-  const totalDebit = round2(lines.reduce((s, l) => s + (Number(l.debit) || 0), 0));
-  const totalCredit = round2(lines.reduce((s, l) => s + (Number(l.credit) || 0), 0));
+  const totalDebit = round2(lines.reduce((s, l) => s + (Number(l.debit ?? l.debe) || 0), 0));
+  const totalCredit = round2(lines.reduce((s, l) => s + (Number(l.credit ?? l.haber) || 0), 0));
   const difference = round2(Math.abs(totalDebit - totalCredit));
 
   if (difference >= 0.005) {
@@ -150,10 +151,10 @@ export async function createManualJournalEntry(
     concept: input.concept.trim(),
     source: input.source || 'manual',
     lines: input.lines.map((l) => ({
-      accountCode: l.accountCode.trim(),
-      accountName: l.accountName.trim(),
-      debit: round2(Number(l.debit) || 0),
-      credit: round2(Number(l.credit) || 0),
+      accountCode: (l.accountCode || l.account_code || '').trim(),
+      accountName: (l.accountName || l.account_name || '').trim(),
+      debit: round2(Number(l.debit ?? l.debe) || 0),
+      credit: round2(Number(l.credit ?? l.haber) || 0),
       concept: l.concept?.trim() || null,
     })),
   };
@@ -163,6 +164,72 @@ export async function createManualJournalEntry(
     .insert(payload)
     .select('*')
     .single();
+
+  if (error) {
+    throw new Error(mapDatabaseError(error, 'asiento contable'));
+  }
+
+  return mapRowToManualJournalEntry(data as ManualJournalEntryRow);
+}
+
+export interface UpdateManualJournalEntryInput {
+  organization_id?: string;
+  activity_id?: string | null;
+  entry_date: string;
+  document_number?: string | null;
+  concept: string;
+  lines: ManualJournalLineDb[];
+}
+
+/**
+ * Updates an existing manual or imported journal entry after strict double-entry validation.
+ */
+export async function updateManualJournalEntry(
+  id: string,
+  input: UpdateManualJournalEntryInput
+): Promise<ManualJournalEntry> {
+  if (!id?.trim()) {
+    throw new Error('Identificador de asiento contable no válido.');
+  }
+
+  const validation = validateManualJournalLines(input.lines);
+  if (!validation.isValid) {
+    throw new Error(validation.errorMessage);
+  }
+
+  if (!input.concept?.trim()) {
+    throw new Error('El concepto del asiento es obligatorio.');
+  }
+
+  if (!input.entry_date?.trim()) {
+    throw new Error('La fecha del asiento es obligatoria.');
+  }
+
+  const sanitizedActivityId = isValidUuid(input.activity_id) ? input.activity_id : null;
+
+  const payload = {
+    activity_id: sanitizedActivityId,
+    entry_date: input.entry_date,
+    document_number: input.document_number?.trim() || null,
+    concept: input.concept.trim(),
+    lines: input.lines.map((l) => ({
+      accountCode: (l.accountCode || l.account_code || '').trim(),
+      accountName: (l.accountName || l.account_name || '').trim(),
+      debit: round2(Number(l.debit ?? l.debe) || 0),
+      credit: round2(Number(l.credit ?? l.haber) || 0),
+      concept: l.concept?.trim() || null,
+    })),
+  };
+
+  let query = (supabase.from('manual_journal_entries') as any)
+    .update(payload)
+    .eq('id', id);
+
+  if (input.organization_id && isValidUuid(input.organization_id)) {
+    query = query.eq('organization_id', input.organization_id);
+  }
+
+  const { data, error } = await query.select('*').single();
 
   if (error) {
     throw new Error(mapDatabaseError(error, 'asiento contable'));

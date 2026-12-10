@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   validateSpanishTaxId,
+  validateOptionalEmail,
   prepareOnboardingActivitiesPayload,
   type ActivityFormInput,
 } from './validators';
@@ -103,3 +104,22 @@ test('prepareOnboardingActivitiesPayload validates and structures activity paylo
   assert.equal(duplicate.isValid, false);
   assert.match(duplicate.error || '', /duplicado/);
 });
+
+test('validateOptionalEmail accepts empty/whitespace emails and rejects malformed addresses', () => {
+  assert.deepEqual(validateOptionalEmail(''), { isValid: true, formatted: null });
+  assert.deepEqual(validateOptionalEmail('   '), { isValid: true, formatted: null });
+  assert.deepEqual(validateOptionalEmail(null), { isValid: true, formatted: null });
+  assert.deepEqual(validateOptionalEmail(undefined), { isValid: true, formatted: null });
+
+  const valid = validateOptionalEmail('  Administracion@Empresa.ES ');
+  assert.equal(valid.isValid, true);
+  assert.equal(valid.formatted, 'Administracion@Empresa.ES');
+
+  const invalidNoAt = validateOptionalEmail('cliente-sin-arroba.es');
+  assert.equal(invalidNoAt.isValid, false);
+  assert.match(invalidNoAt.errorMessage || '', /correo electrónico válido/i);
+
+  const invalidNoDomain = validateOptionalEmail('usuario@');
+  assert.equal(invalidNoDomain.isValid, false);
+});
+

@@ -14,6 +14,7 @@ import {
   Download,
   Loader2,
   Copy,
+  Pencil,
 } from 'lucide-react';
 import { downloadInvoicePdf } from '../services/invoicePdfService';
 import type {
@@ -47,6 +48,7 @@ interface InvoicesPageProps {
   issuedInvoices: IssuedInvoice[];
   receivedInvoices: ReceivedInvoice[];
   activityFilter: ActivityFilter;
+  veriFactuEnabled?: boolean;
   onOpenNewInvoice: () => void;
   onSelectIssuedInvoice: (invoice: IssuedInvoice) => void;
   onOpenAiExpenseModal: () => void;
@@ -74,6 +76,7 @@ export function InvoicesPage({
   issuedInvoices,
   receivedInvoices,
   activityFilter,
+  veriFactuEnabled = false,
   onOpenNewInvoice,
   onSelectIssuedInvoice,
   onOpenAiExpenseModal,
@@ -91,7 +94,7 @@ export function InvoicesPage({
     try {
       setDownloadingInvoiceId(inv.id);
       await new Promise((resolve) => setTimeout(resolve, 150));
-      downloadInvoicePdf(inv);
+      downloadInvoicePdf(inv, { verifactuEnabled: veriFactuEnabled });
     } finally {
       setDownloadingInvoiceId(null);
     }
@@ -197,9 +200,14 @@ export function InvoicesPage({
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
             <p className="text-[13px] font-medium text-[#6E6E73]">
-              {activityFilter} · Registro conforme a VeriFactu
+              {activityFilter} · {veriFactuEnabled ? 'Registro conforme a VeriFactu' : 'Edición libre activada'}
             </p>
-            {chainStatus && chainStatus.verifiedCount > 0 && (
+            {!veriFactuEnabled ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-black/[0.05] px-2.5 py-0.5 text-[11px] font-medium text-[#6E6E73]">
+                <Pencil className="h-3 w-3 shrink-0" />
+                <span>VeriFactu en pausa (On-Hold)</span>
+              </span>
+            ) : chainStatus && chainStatus.verifiedCount > 0 ? (
               chainStatus.isValid ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E8F8EE] px-2.5 py-0.5 text-[11px] font-medium text-[#1D7A3F]">
                   <ShieldCheck className="h-3 w-3 shrink-0" />
@@ -211,7 +219,7 @@ export function InvoicesPage({
                   <span>Alteración de cadena ({chainStatus.brokenInvoiceNumber || 'error'})</span>
                 </span>
               )
-            )}
+            ) : null}
           </div>
           <h1 className="mt-1 text-[28px] font-semibold tracking-[-0.03em] text-[#1D1D1F] leading-tight">
             Facturas y Documentos
@@ -483,15 +491,37 @@ export function InvoicesPage({
                         {/* VeriFactu seal: Shown for Normal and Rectificativa */}
                         <td className="py-4 px-4 whitespace-nowrap">
                           {docType === 'normal' || docType === 'rectificativa' ? (
-                            <VeriFactuBadge locked={inv.veriFactuLocked} />
+                            veriFactuEnabled ? (
+                              <VeriFactuBadge locked={inv.veriFactuLocked} />
+                            ) : (
+                              <span className="inline-flex items-center rounded-lg bg-black/[0.04] px-2 py-1 text-[11px] font-medium text-[#6E6E73]">
+                                En pausa
+                              </span>
+                            )
                           ) : (
                             <span className="text-[12px] text-[#86868B] font-medium pl-2">—</span>
                           )}
                         </td>
 
-                        {/* Quick 1-Click Conversion Actions & Download PDF */}
+                        {/* Quick 1-Click Conversion Actions, Edit & Download PDF */}
                         <td className="py-4 px-4 whitespace-nowrap text-center">
                           <div className="flex items-center justify-center gap-1.5">
+                            {(!veriFactuEnabled || !inv.veriFactuLocked) && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectIssuedInvoice(inv);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#F5F5F7] px-2 py-1 text-[11px] font-medium text-[#1D1D1F] hover:bg-black/[0.08] transition-colors"
+                                title="Editar documento"
+                                aria-label={`Editar documento ${inv.number}`}
+                              >
+                                <Pencil className="h-3 w-3 text-[#0071E3]" />
+                                Editar
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               onClick={(e) => {

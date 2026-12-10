@@ -5,7 +5,7 @@ import type {
   ManualJournalEntry,
   ReceivedInvoice,
 } from '../types';
-import { round2 } from './finance';
+import { round2, getIssuedInvoiceTotals } from './finance';
 import { getQuarterFromIsoDate, formatAeatDate, formatAeatAmount, escapeCsvCell } from '../services/aeatBooksExportService';
 
 export const PGC_ACCOUNT_NAMES: Record<string, string> = {
@@ -84,6 +84,7 @@ export interface PgcJournalEntry {
   concept: string;
   documentNumber: string;
   sourceType: 'emitida' | 'cobro' | 'recibida' | 'pago' | 'manual' | 'imported';
+  sourceRecordId?: string;
   activity: string;
   activityId?: string;
   lines: PgcJournalLine[];
@@ -172,11 +173,14 @@ export interface GenerateAccountingParams {
 
 export interface PgcLedgerMovement {
   id: string;
+  entryId: string;
   entryNumber: number;
   date: string;
   concept: string;
   documentNumber: string;
   sourceType: 'emitida' | 'cobro' | 'recibida' | 'pago' | 'manual' | 'imported';
+  sourceRecordId?: string;
+  isManual?: boolean;
   debe: number;
   haber: number;
   runningBalance: number;
@@ -232,10 +236,14 @@ export function generatePgcJournalEntries(
   });
 
   for (const inv of fiscalIssued) {
-    const taxBase = inv.taxBase != null ? Number(inv.taxBase) : 0;
-    const vatTotal = inv.vatTotal != null ? Number(inv.vatTotal) : 0;
-    const irpfTotal = inv.irpfTotal != null ? Number(inv.irpfTotal) : 0;
-    const totalAmount = inv.totalAmount != null ? Number(inv.totalAmount) : 0;
+    const computedTotals =
+      inv.taxBase == null || inv.totalAmount == null
+        ? getIssuedInvoiceTotals(inv)
+        : null;
+    const taxBase = inv.taxBase != null ? Number(inv.taxBase) : (computedTotals?.baseImponible ?? 0);
+    const vatTotal = inv.vatTotal != null ? Number(inv.vatTotal) : (computedTotals?.ivaAmount ?? 0);
+    const irpfTotal = inv.irpfTotal != null ? Number(inv.irpfTotal) : (computedTotals?.irpfAmount ?? 0);
+    const totalAmount = inv.totalAmount != null ? Number(inv.totalAmount) : (computedTotals?.total ?? 0);
 
     let clientAccountCode = '430';
     let clientAccountName = getPgcAccountName('430');
@@ -339,6 +347,7 @@ export function generatePgcJournalEntries(
       concept: `Emisión ${inv.documentType === 'rectificativa' ? 'Factura Rectificativa' : 'Factura'} ${inv.number}`,
       documentNumber: inv.number,
       sourceType: 'emitida',
+      sourceRecordId: inv.id,
       activity: inv.activity,
       activityId: inv.activityId,
       lines,
@@ -388,6 +397,7 @@ export function generatePgcJournalEntries(
         concept: `Cobro ${inv.number} en cuenta bancaria`,
         documentNumber: inv.number,
         sourceType: 'cobro',
+        sourceRecordId: inv.id,
         activity: inv.activity,
         activityId: inv.activityId,
         lines: cobroLines,
@@ -481,6 +491,7 @@ export function generatePgcJournalEntries(
       concept: `Registro gasto ${exp.number} · ${exp.concept || exp.supplierName}`,
       documentNumber: exp.number,
       sourceType: 'recibida',
+      sourceRecordId: exp.id,
       activity: exp.activity,
       activityId: exp.activityId,
       lines,
@@ -513,6 +524,7 @@ export function generatePgcJournalEntries(
         concept: `Pago gasto ${exp.number} por banco`,
         documentNumber: exp.number,
         sourceType: 'pago',
+        sourceRecordId: exp.id,
         activity: exp.activity,
         activityId: exp.activityId,
         lines: pagoLines,
@@ -548,6 +560,7 @@ export function generatePgcJournalEntries(
         concept: me.concept,
         documentNumber: me.documentNumber || '',
         sourceType: me.source || me.sourceType || 'manual',
+        sourceRecordId: me.id,
         activity: me.activity || '',
         activityId: me.activityId,
         lines,
@@ -1093,11 +1106,14 @@ export function generateGeneralLedger(
 
       movements.push({
         id: `m-${entry.id}-${code}-${index}-${i}`,
+        entryId: entry.id,
         entryNumber: entry.entryNumber,
         date: entry.date,
         concept: entry.concept,
         documentNumber: entry.documentNumber,
         sourceType: entry.sourceType,
+        sourceRecordId: entry.sourceRecordId,
+        isManual: entry.isManual,
         debe: line.debe,
         haber: line.haber,
         runningBalance,

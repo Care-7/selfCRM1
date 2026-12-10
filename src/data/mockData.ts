@@ -15,7 +15,7 @@ export const INITIAL_USER_PROFILE: UserProfile = {
   email: 'elena@elenanavarro.es',
   address: 'C/ Jorge Juan 84, 3º Izq · 28009 Madrid',
   regime: 'autonomo',
-  veriFactuEnabled: true,
+  veriFactuEnabled: false,
 };
 
 export const INITIAL_CLIENTS: Contact[] = [

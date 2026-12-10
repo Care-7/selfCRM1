@@ -198,3 +198,26 @@ test('downloadInvoicePdf returns valid blob, fileName and success', () => {
   assert.ok(result.blob instanceof Blob);
   assert.ok(result.blob.size > 1000);
 });
+
+test('generateInvoicePdf hides VeriFactu QR and stamp when verifactuEnabled is false', () => {
+  const inv = createMockInvoice({
+    veriFactuLocked: true,
+    veriFactuHash: 'ABCDEF1234567890'.repeat(4),
+  });
+
+  const pdfEnabled = generateInvoicePdf(inv, { verifactuEnabled: true });
+  const pdfDisabled = generateInvoicePdf(inv, { verifactuEnabled: false });
+
+  const enabledText = pdfEnabled.output('datauristring');
+  const disabledText = pdfDisabled.output('datauristring');
+
+  // Decode base64 PDF stream to inspect embedded text
+  const enabledRaw = Buffer.from(enabledText.split(',')[1], 'base64').toString('latin1');
+  const disabledRaw = Buffer.from(disabledText.split(',')[1], 'base64').toString('latin1');
+
+  assert.ok(enabledRaw.includes('COTEJO OFICIAL AEAT'), 'PDF with verifactuEnabled=true must include VeriFactu stamp');
+  assert.ok(enabledRaw.includes('Sello Digital VeriFactu'), 'PDF with verifactuEnabled=true must include VeriFactu title');
+  assert.equal(disabledRaw.includes('COTEJO OFICIAL AEAT'), false, 'PDF with verifactuEnabled=false must hide VeriFactu stamp');
+  assert.equal(disabledRaw.includes('Sello Digital VeriFactu'), false, 'PDF with verifactuEnabled=false must hide VeriFactu title');
+});
+

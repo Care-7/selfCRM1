@@ -26,7 +26,11 @@ import {
   INITIAL_USER_PROFILE,
   REFERENCE_DATE,
 } from './data/mockData';
-import { getNextInvoiceNumber } from './utils/finance';
+import {
+  getNextInvoiceNumber,
+  computeNextInvoiceSequence,
+  extractTrailingInvoiceNumber,
+} from './utils/finance';
 import { Sidebar } from './components/Sidebar';
 import { ContactSlideOver } from './components/ContactSlideOver';
 import { InvoiceEditorModal } from './components/InvoiceEditorModal';
@@ -60,10 +64,12 @@ import {
 import {
   listIssuedInvoices,
   issueInvoice,
+  updateIssuedInvoice,
   updateInvoicePaymentStatus,
   convertDraftDocumentToNormal,
   deleteNonFiscalDocument,
 } from './services/issuedInvoicesService';
+import { updateActivity } from './services/activitiesService';
 import {
   clientRowToContact,
   supplierRowToContact,
@@ -89,9 +95,9 @@ import {
 import {
   fetchManualJournalEntries,
   createManualJournalEntry,
+  updateManualJournalEntry,
   deleteManualJournalEntry,
   bulkImportManualJournalEntries,
-  manualJournalEntryRowToDomain,
 } from './services/manualJournalService';
 import type { CreateManualJournalEntryInput } from './types/database';
 import { supabase } from './lib/supabase';
@@ -107,6 +113,7 @@ function MainApp() {
     activities,
     profile,
     signOut,
+    refreshTenant,
   } = useTenant();
 
   const [activeSection, setActiveSection] = useState<NavSection>('inicio');
@@ -120,6 +127,10 @@ function MainApp() {
 
   // In-memory stateful domain collections (Strictly empty in live mode)
   const [userProfile, setUserProfile] = useState<UserProfile>(INITIAL_USER_PROFILE);
+  const effectiveVeriFactuEnabled =
+    isConfigured && organization
+      ? Boolean(organization.verifactu_enabled)
+      : Boolean(userProfile.veriFactuEnabled);
   const [clients, setClients] = useState<Contact[]>(() => (isDemo ? INITIAL_CLIENTS : []));
   const [suppliers, setSuppliers] = useState<Contact[]>(() => (isDemo ? INITIAL_SUPPLIERS : []));
   const [issuedInvoices, setIssuedInvoices] = useState<IssuedInvoice[]>(() => (isDemo ? INITIAL_ISSUED_INVOICES : []));
@@ -272,6 +283,7 @@ function MainApp() {
           const mapped = clientRowToContact(row, activities);
           setClients((prev) => [mapped, ...prev]);
           showToast(`Cliente «${mapped.name}» guardado en Supabase.`);
+          return mapped;
         } else {
           const row = await updateClient(saved.id, organization.id, {
             activity_id: targetActivityId,
@@ -290,6 +302,7 @@ function MainApp() {
           const mapped = clientRowToContact(row, activities);
           setClients((prev) => prev.map((c) => (c.id === saved.id ? mapped : c)));
           showToast(`Ficha de «${mapped.name}» actualizada en Supabase.`);
+          return mapped;
         }
       } else {
         if (isNew) {
@@ -311,6 +324,7 @@ function MainApp() {
           const mapped = supplierRowToContact(row, activities);
           setSuppliers((prev) => [mapped, ...prev]);
           showToast(`Proveedor «${mapped.name}» guardado en Supabase.`);
+          return mapped;
         } else {
           const row = await updateSupplier(saved.id, organization.id, {
             activity_id: targetActivityId,
@@ -329,6 +343,7 @@ function MainApp() {
           const mapped = supplierRowToContact(row, activities);
           setSuppliers((prev) => prev.map((s) => (s.id === saved.id ? mapped : s)));
           showToast(`Ficha de «${mapped.name}» actualizada en Supabase.`);
+          return mapped;
         }
       }
     } else {
@@ -344,6 +359,7 @@ function MainApp() {
         );
         showToast(isNew ? `Proveedor «${saved.name}» añadido.` : `Ficha de «${saved.name}» actualizada.`);
       }
+      return saved;
     }
   };
 
@@ -422,11 +438,15 @@ function MainApp() {
           : null;
 
       const targetClientId = isValidUuid(saved.clientId) ? saved.clientId : null;
+      const matchedClient = clients.find((c) => c.id === saved.clientId);
 
       const issuerSnapshot = createIssuerSnapshot(organization, profile);
       const clientSnapshot = createClientSnapshot({
         name: saved.clientName,
         nif: saved.clientNif,
+        address: matchedClient?.address,
+        email: matchedClient?.email,
+        phone: matchedClient?.phone,
       });
 
       const dbLines = convertInvoiceLinesToDbItems(
@@ -452,44 +472,132 @@ function MainApp() {
       irpfTotal = Math.round(irpfTotal * 100) / 100;
       totalAmount = Math.round(totalAmount * 100) / 100;
 
-      const row = await issueInvoice({
-        organization_id: organization.id,
-        series: saved.series,
-        document_type: saved.documentType,
-        activity_id: targetActivityId,
-        client_id: targetClientId,
-        issuer_snapshot: issuerSnapshot,
-        client_snapshot: clientSnapshot,
-        lines: dbLines,
-        tax_base: taxBase,
-        vat_total: vatTotal,
-        irpf_total: irpfTotal,
-        total_amount: totalAmount,
-        issue_date: saved.issueDate,
-        due_date: saved.dueDate || null,
-        payment_status: saved.status === 'Cobrada' ? 'paid' : 'pending',
-        rectified_invoice_id: rectifiedInvoiceId || saved.rectifiedInvoiceId || null,
-        rectification_reason: rectificationReason || saved.rectificationReason || null,
-        converted_from_id: saved.convertedFromId || null,
-        is_migrated: saved.isMigrated ?? false,
-      });
+      const cleanInvoiceNumber = saved.number.trim();
+      const extractedSeq = extractTrailingInvoiceNumber(cleanInvoiceNumber);
 
-      // ONLY mutate state on confirmed database persistence
-      const mapped = invoiceRowToIssuedInvoice(row, activities);
-      setIssuedInvoices((prev) => [mapped, ...prev]);
-      showToast(
-        mapped.veriFactuLocked
-          ? `Factura ${mapped.number} emitida y sellada en VeriFactu.`
-          : `${mapped.documentType === 'proforma' ? 'Proforma' : mapped.documentType === 'albaran' ? 'Albarán' : 'Borrador'} ${mapped.number} guardado.`
-      );
+      if (!isNew && isValidUuid(saved.id)) {
+        // Update existing invoice cleanly (allowed when VeriFactu is off or invoice unlocked)
+        const row = await updateIssuedInvoice(
+          saved.id,
+          organization.id,
+          {
+            invoice_number: cleanInvoiceNumber,
+            sequence_number: extractedSeq ?? undefined,
+            series: saved.series,
+            document_type: saved.documentType,
+            activity_id: targetActivityId,
+            client_id: targetClientId,
+            issuer_snapshot: issuerSnapshot,
+            client_snapshot: clientSnapshot,
+            lines: dbLines,
+            tax_base: taxBase,
+            vat_total: vatTotal,
+            irpf_total: irpfTotal,
+            total_amount: totalAmount,
+            issue_date: saved.issueDate,
+            due_date: saved.dueDate || null,
+            payment_status: saved.status === 'Cobrada' ? 'paid' : 'pending',
+            notes: saved.notes || null,
+            rectified_invoice_id: rectifiedInvoiceId || saved.rectifiedInvoiceId || null,
+            rectification_reason: rectificationReason || saved.rectificationReason || null,
+            verifactu_locked: effectiveVeriFactuEnabled ? saved.veriFactuLocked : false,
+          },
+          effectiveVeriFactuEnabled
+        );
+
+        const mapped = invoiceRowToIssuedInvoice(row, activities);
+        setIssuedInvoices((prev) => prev.map((inv) => (inv.id === saved.id ? mapped : inv)));
+
+        if (matchedActivity && saved.documentType === 'normal') {
+          const nextSeq = computeNextInvoiceSequence(
+            matchedActivity.next_invoice_number,
+            mapped.number
+          );
+          if (nextSeq !== null) {
+            try {
+              await updateActivity(matchedActivity.id, organization.id, {
+                next_invoice_number: nextSeq,
+              });
+              await refreshTenant();
+            } catch (err) {
+              console.warn('No se pudo actualizar el contador de serie:', err);
+            }
+          }
+        }
+
+        showToast(`Factura ${mapped.number} actualizada correctamente.`);
+      } else {
+        // Issue new document preserving exact manual invoice_number
+        const row = await issueInvoice({
+          organization_id: organization.id,
+          series: saved.series,
+          invoice_number: cleanInvoiceNumber,
+          sequence_number: extractedSeq,
+          verifactu_enabled: effectiveVeriFactuEnabled,
+          document_type: saved.documentType,
+          activity_id: targetActivityId,
+          client_id: targetClientId,
+          issuer_snapshot: issuerSnapshot,
+          client_snapshot: clientSnapshot,
+          lines: dbLines,
+          tax_base: taxBase,
+          vat_total: vatTotal,
+          irpf_total: irpfTotal,
+          total_amount: totalAmount,
+          issue_date: saved.issueDate,
+          due_date: saved.dueDate || null,
+          payment_status: saved.status === 'Cobrada' ? 'paid' : 'pending',
+          notes: saved.notes || null,
+          rectified_invoice_id: rectifiedInvoiceId || saved.rectifiedInvoiceId || null,
+          rectification_reason: rectificationReason || saved.rectificationReason || null,
+          converted_from_id: saved.convertedFromId || null,
+          is_migrated: saved.isMigrated ?? false,
+        });
+
+        // ONLY mutate state on confirmed database persistence
+        const mapped = invoiceRowToIssuedInvoice(row, activities);
+        setIssuedInvoices((prev) => [mapped, ...prev]);
+
+        // Refresh activity counter if emitted number advanced next_invoice_number
+        if (matchedActivity && saved.documentType === 'normal') {
+          const nextSeq = computeNextInvoiceSequence(
+            matchedActivity.next_invoice_number,
+            mapped.number
+          );
+          if (nextSeq !== null) {
+            refreshTenant().catch(() => {});
+          }
+        }
+
+        showToast(
+          mapped.veriFactuLocked
+            ? `Factura ${mapped.number} emitida y sellada en VeriFactu.`
+            : `${
+                mapped.documentType === 'proforma'
+                  ? 'Proforma'
+                  : mapped.documentType === 'albaran'
+                  ? 'Albarán'
+                  : 'Factura'
+              } ${mapped.number} guardada.`
+        );
+      }
     } else {
+      const normalizedSaved: IssuedInvoice = {
+        ...saved,
+        id: isNew && saved.id.startsWith('inv-dup-') ? `inv-${Date.now()}` : saved.id,
+        veriFactuLocked: effectiveVeriFactuEnabled ? saved.veriFactuLocked : false,
+      };
       setIssuedInvoices((prev) =>
-        isNew ? [saved, ...prev] : prev.map((inv) => (inv.id === saved.id ? saved : inv))
+        isNew
+          ? [normalizedSaved, ...prev]
+          : prev.map((inv) => (inv.id === saved.id ? normalizedSaved : inv))
       );
       showToast(
-        saved.veriFactuLocked
-          ? `Factura ${saved.number} emitida, sellada en VeriFactu y contabilizada.`
-          : `Borrador ${saved.number} guardado.`
+        normalizedSaved.veriFactuLocked
+          ? `Factura ${normalizedSaved.number} emitida, sellada en VeriFactu y contabilizada.`
+          : isNew
+          ? `Factura ${normalizedSaved.number} guardada.`
+          : `Factura ${normalizedSaved.number} actualizada.`
       );
     }
   };
@@ -592,9 +700,9 @@ function MainApp() {
 
   const handleDeleteInvoice = async (doc: IssuedInvoice) => {
     if (isConfigured && organization) {
-      await deleteNonFiscalDocument(doc.id, organization.id);
+      await deleteNonFiscalDocument(doc.id, organization.id, effectiveVeriFactuEnabled);
       setIssuedInvoices((prev) => prev.filter((inv) => inv.id !== doc.id));
-      showToast(`${doc.documentType === 'proforma' ? 'Proforma' : 'Albarán'} ${doc.number} eliminado.`);
+      showToast(`${doc.documentType === 'proforma' ? 'Proforma' : doc.documentType === 'albaran' ? 'Albarán' : 'Factura'} ${doc.number} eliminado.`);
     } else {
       setIssuedInvoices((prev) => prev.filter((inv) => inv.id !== doc.id));
       showToast('Documento eliminado.');
@@ -1029,6 +1137,64 @@ function MainApp() {
     }
   };
 
+  const handleUpdateManualEntry = async (
+    id: string,
+    entryInput: {
+      date: string;
+      documentNumber?: string;
+      concept: string;
+      activityId?: string;
+      lines: ManualJournalLine[];
+    }
+  ) => {
+    if (isConfigured && organization) {
+      const updated = await updateManualJournalEntry(id, {
+        organization_id: organization.id,
+        activity_id: entryInput.activityId,
+        entry_date: entryInput.date,
+        document_number: entryInput.documentNumber || null,
+        concept: entryInput.concept,
+        lines: entryInput.lines.map((l) => ({
+          accountCode: l.accountCode || l.account_code || '',
+          accountName: l.accountName || l.account_name || '',
+          debit: l.debit ?? l.debe ?? 0,
+          credit: l.credit ?? l.haber ?? 0,
+          concept: l.concept,
+        })),
+      });
+      setManualEntries((prev) => prev.map((m) => (m.id === id ? updated : m)));
+      showToast('Asiento contable actualizado correctamente.');
+    } else {
+      setManualEntries((prev) =>
+        prev.map((m) =>
+          m.id === id
+            ? {
+                ...m,
+                date: entryInput.date,
+                entryDate: entryInput.date,
+                concept: entryInput.concept,
+                documentNumber: entryInput.documentNumber || undefined,
+                activityId: entryInput.activityId,
+                lines: entryInput.lines.map((l) => ({
+                  accountCode: l.accountCode || l.account_code || '',
+                  accountName: l.accountName || l.account_name || '',
+                  concept: l.concept,
+                  debe: l.debe ?? l.debit ?? 0,
+                  haber: l.haber ?? l.credit ?? 0,
+                  debit: l.debit ?? l.debe ?? 0,
+                  credit: l.credit ?? l.haber ?? 0,
+                })),
+                totalDebe: entryInput.lines.reduce((s, l) => s + (l.debe ?? l.debit ?? 0), 0),
+                totalHaber: entryInput.lines.reduce((s, l) => s + (l.haber ?? l.credit ?? 0), 0),
+                updatedAt: new Date().toISOString(),
+              }
+            : m
+        )
+      );
+      showToast('Asiento contable actualizado correctamente.');
+    }
+  };
+
   const handleDeleteManualEntry = async (id: string) => {
     if (isConfigured && organization) {
       await deleteManualJournalEntry(id);
@@ -1142,10 +1308,36 @@ function MainApp() {
     }
   };
 
-  const handleSaveProfile = (next: UserProfile) => {
+  const handleSaveProfile = async (next: UserProfile) => {
     setUserProfile(next);
     setTaxRegime(next.regime);
-    showToast('Ajustes fiscales actualizados.');
+    if (isConfigured && organization) {
+      try {
+        const { error } = await (supabase.from('organizations') as any)
+          .update({
+            name: next.fullName.trim() || organization.name,
+            tax_id: next.nif.trim().toUpperCase() || null,
+            legal_form: next.regime === 'empresa' ? 'sl' : 'autonomo',
+            verifactu_enabled: Boolean(next.veriFactuEnabled),
+          })
+          .eq('id', organization.id);
+        if (error) {
+          console.error('Error al actualizar organización:', error);
+          showToast('Error al guardar ajustes en Supabase.');
+          return;
+        }
+        await refreshTenant();
+      } catch (err) {
+        console.error('Error guardando ajustes fiscales:', err);
+        showToast('Error al guardar ajustes en Supabase.');
+        return;
+      }
+    }
+    showToast(
+      next.veriFactuEnabled
+        ? 'Ajustes fiscales actualizados (Modo VeriFactu activado).'
+        : 'Ajustes fiscales actualizados (VeriFactu en pausa · Edición libre).'
+    );
   };
 
   if (loading) {
@@ -1180,7 +1372,7 @@ function MainApp() {
     email: profile?.email || session?.user?.email || (isDemo ? userProfile.email : ''),
     address: isDemo ? userProfile.address : '',
     regime: organization?.legal_form === 'sl' ? 'empresa' : 'autonomo',
-    veriFactuEnabled: userProfile.veriFactuEnabled,
+    veriFactuEnabled: effectiveVeriFactuEnabled,
     avatarUrl: undefined,
   };
 
@@ -1292,6 +1484,7 @@ function MainApp() {
               issuedInvoices={issuedInvoices}
               receivedInvoices={receivedInvoices}
               activityFilter={activityFilter}
+              veriFactuEnabled={effectiveVeriFactuEnabled}
               onOpenNewInvoice={() => setInvoiceModal({ open: true, invoice: null })}
               onSelectIssuedInvoice={(invoice) => setInvoiceModal({ open: true, invoice })}
               onOpenAiExpenseModal={() => setExpenseModal({ open: true, expense: null })}
@@ -1308,12 +1501,16 @@ function MainApp() {
               activityFilter={activityFilter}
               clients={clients}
               suppliers={suppliers}
+              activities={activities.map((a) => ({ id: a.id, name: a.name }))}
               manualEntries={manualEntries}
               initialSubView={accountingNav.subView}
               initialAccountFilter={accountingNav.accountFilter}
               initialSearchFilter={accountingNav.searchFilter}
               onCreateManualEntry={handleCreateManualEntry}
+              onUpdateManualEntry={handleUpdateManualEntry}
               onDeleteManualEntry={handleDeleteManualEntry}
+              onEditIssuedInvoice={(invoice) => setInvoiceModal({ open: true, invoice })}
+              onEditReceivedInvoice={(expense) => setExpenseModal({ open: true, expense })}
               onHistoricalImportIssued={handleHistoricalImportIssued}
               onHistoricalImportReceived={handleHistoricalImportReceived}
               onHistoricalImportManualEntries={handleHistoricalImportManualEntries}
@@ -1342,7 +1539,9 @@ function MainApp() {
         issuedInvoices={issuedInvoices}
         receivedInvoices={receivedInvoices}
         onClose={() => setContactModal((prev) => ({ ...prev, open: false }))}
-        onSave={handleSaveContact}
+        onSave={async (contact, isNewContact) => {
+          await handleSaveContact(contact, isNewContact);
+        }}
         onDelete={handleDeleteContact}
         onArchive={handleArchiveContact}
         onOpenLedger={handleOpenLedgerForContact}
@@ -1353,7 +1552,9 @@ function MainApp() {
         invoice={invoiceModal.invoice}
         clients={clients}
         allIssuedInvoices={issuedInvoices}
+        activities={activities}
         defaultActivity={defaultActivity}
+        veriFactuEnabled={effectiveVeriFactuEnabled}
         initialRectifiedInvoice={rectifyingInvoice}
         onClose={handleCloseInvoiceModal}
         onSaveInvoice={handleSaveInvoice}

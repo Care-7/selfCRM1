@@ -99,6 +99,7 @@ export interface IssuedInvoice {
   vatTotal?: number;
   irpfTotal?: number;
   totalAmount?: number;
+  notes?: string;
 }
 
 export type ReceivedInvoiceStatus = 'Contabilizada' | 'Pendiente';

@@ -8,6 +8,10 @@ import {
   exportGeneralLedgerCsv,
 } from './pgcAccounting';
 import type { Contact, IssuedInvoice, ReceivedInvoice } from '../types';
+import {
+  buildAccountSearchOptions,
+  filterAccountSearchOptions,
+} from '../components/AccountSearchCombobox';
 
 test('generatePgcJournalEntries ensures Debe === Haber in every entry without exception', () => {
   const issued: IssuedInvoice[] = [
@@ -845,5 +849,175 @@ test('manual journal entries integrate into snapshot, mayor and maintain double 
   assert.equal(account572.closingBalance, 7500);
   assert.equal(account572.closingBalanceType, 'D');
 });
+
+test('editing a manual journal entry immediately recalculates snapshot, Balance Sheet, and Libro Mayor', () => {
+  const initialEntry = {
+    id: 'man-edit-1',
+    organizationId: 'org-1',
+    entryDate: '2026-02-10',
+    concept: 'Nómina Febrero (borrador)',
+    documentNumber: 'NOM-2026-02',
+    source: 'manual' as const,
+    sourceType: 'manual' as const,
+    lines: [
+      { accountCode: '640', accountName: 'Sueldos y salarios', debit: 2000, credit: 0, debe: 2000, haber: 0 },
+      { accountCode: '572', accountName: 'Bancos e instituciones de crédito', debit: 0, credit: 2000, debe: 0, haber: 2000 },
+    ],
+    totalDebit: 2000,
+    totalCredit: 2000,
+  };
+
+  const beforeSnap = generateAccountingSnapshot({
+    issuedInvoices: [],
+    receivedInvoices: [],
+    manualEntries: [initialEntry],
+    year: 2026,
+  });
+
+  assert.equal(beforeSnap.profitAndLoss.operatingExpenses, 2000);
+  assert.equal(beforeSnap.balanceSheet.isBalanced, true);
+
+  // Simulate editing the manual entry (changing amount + adding IRPF 4751 line)
+  const editedEntry = {
+    ...initialEntry,
+    concept: 'Nómina Febrero (ajustada con retención IRPF)',
+    lines: [
+      { accountCode: '640', accountName: 'Sueldos y salarios', debit: 2500, credit: 0, debe: 2500, haber: 0 },
+      { accountCode: '4751', accountName: 'HP acreedora por retenciones practicadas', debit: 0, credit: 350, debe: 0, haber: 350 },
+      { accountCode: '572', accountName: 'Bancos e instituciones de crédito', debit: 0, credit: 2150, debe: 0, haber: 2150 },
+    ],
+    totalDebit: 2500,
+    totalCredit: 2500,
+  };
+
+  const afterSnap = generateAccountingSnapshot({
+    issuedInvoices: [],
+    receivedInvoices: [],
+    manualEntries: [editedEntry],
+    year: 2026,
+  });
+
+  assert.equal(afterSnap.profitAndLoss.operatingExpenses, 2500);
+  assert.equal(afterSnap.balanceSheet.isBalanced, true);
+  assert.equal(afterSnap.balanceSheet.totalActivo, afterSnap.balanceSheet.totalPasivoYPatrimonio);
+
+  const ledger = generateGeneralLedger(afterSnap);
+  assert.equal(ledger.accountMap['640'].closingBalance, 2500);
+  assert.equal(ledger.accountMap['640'].closingBalanceType, 'D');
+  assert.equal(ledger.accountMap['4751'].closingBalance, 350);
+  assert.equal(ledger.accountMap['4751'].closingBalanceType, 'H');
+  assert.equal(ledger.accountMap['572'].closingBalance, 2150);
+  assert.equal(ledger.accountMap['572'].closingBalanceType, 'H');
+  assert.equal(ledger.accountMap['640'].movements[0].entryId, 'man-edit-1');
+  assert.equal(ledger.accountMap['640'].movements[0].isManual, true);
+});
+
+test('editing an issued invoice when VeriFactu is disabled updates accounting entries and preserves sourceRecordId', () => {
+  const originalInvoice: IssuedInvoice = {
+    id: 'inv-edit-1',
+    number: 'CC-2026-0010',
+    series: 'CC',
+    documentType: 'normal',
+    clientId: 'cli-1',
+    clientName: 'Comunidad Sol',
+    clientNif: 'H12345678',
+    activity: 'General',
+    issueDate: '2026-03-01',
+    dueDate: '2026-03-31',
+    lines: [{ id: 'l1', description: 'Honorarios', quantity: 1, unitPrice: 1000 }],
+    ivaRate: 21,
+    irpfRate: 0,
+    status: 'Pendiente',
+    veriFactuLocked: false,
+  };
+
+  const editedInvoice: IssuedInvoice = {
+    ...originalInvoice,
+    number: 'CC-2026-0099',
+    lines: [{ id: 'l1', description: 'Honorarios actualizados', quantity: 1, unitPrice: 1500 }],
+    status: 'Cobrada',
+  };
+
+  const snapshot = generateAccountingSnapshot({
+    issuedInvoices: [editedInvoice],
+    receivedInvoices: [],
+    year: 2026,
+  });
+
+  assert.equal(snapshot.journalEntries.length, 2); // Emission + Cobro
+  assert.equal(snapshot.journalEntries[0].documentNumber, 'CC-2026-0099');
+  assert.equal(snapshot.journalEntries[0].sourceRecordId, 'inv-edit-1');
+  assert.equal(snapshot.profitAndLoss.operatingRevenue, 1500);
+  assert.equal(snapshot.balanceSheet.isBalanced, true);
+
+  const ledger = generateGeneralLedger(snapshot);
+  assert.equal(ledger.accountMap['430'].closingBalance, 0);
+  assert.equal(ledger.accountMap['430'].movements[0].sourceRecordId, 'inv-edit-1');
+  assert.equal(ledger.accountMap['572'].closingBalance, 1815);
+});
+
+test('buildAccountSearchOptions and filterAccountSearchOptions match PGC codes, account names, contacts and NIFs', () => {
+  const clients: Contact[] = [
+    {
+      id: 'c-1',
+      name: 'Comunidad Alcalá 42',
+      nif: 'H28491023',
+      accountCode: '4300002',
+      email: '',
+      address: '',
+      activity: 'General',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Activo',
+      historicalVolume: 0,
+      kind: 'cliente',
+    },
+  ];
+  const suppliers: Contact[] = [
+    {
+      id: 's-1',
+      name: 'Gestoría Norte SL',
+      nif: 'B99887762',
+      accountCode: '4100010',
+      email: '',
+      address: '',
+      activity: 'General',
+      defaultIva: 21,
+      defaultIrpf: 15,
+      status: 'Activo',
+      historicalVolume: 0,
+      kind: 'proveedor',
+    },
+  ];
+
+  const options = buildAccountSearchOptions({
+    clients,
+    suppliers,
+    accounts: [
+      { accountCode: '5720001', accountName: 'Banco Sabadell Cuenta Operativa' },
+    ],
+  });
+
+  // Search by subaccount code
+  const bySubaccount = filterAccountSearchOptions(options, '4300002');
+  assert.ok(bySubaccount.some((o) => o.accountCode === '4300002' && o.accountName.includes('Alcalá 42')));
+
+  // Search by supplier NIF
+  const byNif = filterAccountSearchOptions(options, 'B99887762');
+  assert.ok(byNif.some((o) => o.accountCode === '4100010' && o.accountName.includes('Gestoría Norte')));
+
+  // Search by PGC account code
+  const byPgcCode = filterAccountSearchOptions(options, '623');
+  assert.ok(byPgcCode.some((o) => o.accountCode === '623'));
+
+  // Search by PGC account name (accent-insensitive)
+  const byPgcName = filterAccountSearchOptions(options, 'arrendamientos');
+  assert.ok(byPgcName.some((o) => o.accountCode === '621'));
+
+  // Search by custom ledger subaccount
+  const byLedger = filterAccountSearchOptions(options, 'sabadell');
+  assert.ok(byLedger.some((o) => o.accountCode === '5720001'));
+});
+
 
 

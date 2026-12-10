@@ -113,25 +113,58 @@ export function generateVeriFactuHash(
   return `VF26-${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex2.slice(0, 4)}`;
 }
 
+/**
+ * Extracts the trailing numeric integer from an invoice number (e.g., "CC-2026-0045" -> 45, "2026/12" -> 12).
+ * Returns null if the invoice number does not end with digits.
+ */
+export function extractTrailingInvoiceNumber(invoiceNumber: string): number | null {
+  if (!invoiceNumber || typeof invoiceNumber !== 'string') return null;
+  const trimmed = invoiceNumber.trim();
+  const match = trimmed.match(/(\d+)$/);
+  if (!match) return null;
+  const parsed = parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+/**
+ * Computes the next sequential counter for a series after emitting an invoice number.
+ * Updates next_invoice_number ONLY when the emitted number is numeric and >= currentNext.
+ * Returns null if no counter update is needed.
+ */
+export function computeNextInvoiceSequence(
+  currentNext: number | null | undefined,
+  emittedInvoiceNumber: string
+): number | null {
+  const emittedNum = extractTrailingInvoiceNumber(emittedInvoiceNumber);
+  if (emittedNum === null) return null;
+  const baseNext = typeof currentNext === 'number' && currentNext > 0 ? Math.floor(currentNext) : 1;
+  if (emittedNum >= baseNext) {
+    return emittedNum + 1;
+  }
+  return null;
+}
+
 export function getNextInvoiceNumber(
   invoices: IssuedInvoice[],
   activity: ActivityType,
   documentType: DocumentType = 'normal',
-  startNumber?: number | null
+  startNumber?: number | null,
+  seriesPrefixOverride?: string | null
 ): { series: 'CC' | 'AR' | 'PRO' | 'ALB' | string; number: string } {
+  const currentYear = 2026;
+
   if (documentType === 'proforma') {
     const series = 'PRO';
     const maxSeq = invoices
       .filter((inv) => inv.documentType === 'proforma' || inv.number.startsWith('PRO-'))
       .reduce((max, inv) => {
-        const parts = inv.number.split('-');
-        const seq = Number(parts[parts.length - 1]) || 0;
+        const seq = extractTrailingInvoiceNumber(inv.number) ?? 0;
         return Math.max(max, seq);
       }, 0);
     const start = typeof startNumber === 'number' && startNumber > 0 ? startNumber : 1;
     const nextVal = Math.max(start, maxSeq + 1);
     const nextSeq = String(nextVal).padStart(4, '0');
-    return { series, number: `${series}-2026-${nextSeq}` };
+    return { series, number: `${series}-${currentYear}-${nextSeq}` };
   }
 
   if (documentType === 'albaran') {
@@ -139,14 +172,13 @@ export function getNextInvoiceNumber(
     const maxSeq = invoices
       .filter((inv) => inv.documentType === 'albaran' || inv.number.startsWith('ALB-'))
       .reduce((max, inv) => {
-        const parts = inv.number.split('-');
-        const seq = Number(parts[parts.length - 1]) || 0;
+        const seq = extractTrailingInvoiceNumber(inv.number) ?? 0;
         return Math.max(max, seq);
       }, 0);
     const start = typeof startNumber === 'number' && startNumber > 0 ? startNumber : 1;
     const nextVal = Math.max(start, maxSeq + 1);
     const nextSeq = String(nextVal).padStart(4, '0');
-    return { series, number: `${series}-2026-${nextSeq}` };
+    return { series, number: `${series}-${currentYear}-${nextSeq}` };
   }
 
   if (documentType === 'rectificativa') {
@@ -154,17 +186,17 @@ export function getNextInvoiceNumber(
     const maxSeq = invoices
       .filter((inv) => inv.documentType === 'rectificativa' || inv.number.startsWith('RECT-'))
       .reduce((max, inv) => {
-        const parts = inv.number.split('-');
-        const seq = Number(parts[parts.length - 1]) || 0;
+        const seq = extractTrailingInvoiceNumber(inv.number) ?? 0;
         return Math.max(max, seq);
       }, 0);
     const start = typeof startNumber === 'number' && startNumber > 0 ? startNumber : 1;
     const nextVal = Math.max(start, maxSeq + 1);
     const nextSeq = String(nextVal).padStart(4, '0');
-    return { series, number: `${series}-2026-${nextSeq}` };
+    return { series, number: `${series}-${currentYear}-${nextSeq}` };
   }
 
-  const series: 'CC' | 'AR' = activity === 'Contabilidad Comunidades' ? 'CC' : 'AR';
+  const rawOverride = seriesPrefixOverride?.trim().toUpperCase().replace(/-+$/, '');
+  const series = rawOverride || (activity === 'Contabilidad Comunidades' ? 'CC' : 'AR');
   const maxSeq = invoices
     .filter(
       (inv) =>
@@ -172,14 +204,17 @@ export function getNextInvoiceNumber(
         (inv.documentType === undefined || inv.documentType === 'normal')
     )
     .reduce((max, inv) => {
-      const parts = inv.number.split('-');
-      const seq = Number(parts[parts.length - 1]) || 0;
+      const seq = extractTrailingInvoiceNumber(inv.number) ?? 0;
       return Math.max(max, seq);
     }, 0);
   const start = typeof startNumber === 'number' && startNumber > 0 ? startNumber : 1;
   const nextVal = Math.max(start, maxSeq + 1);
-  const nextSeq = String(nextVal).padStart(3, '0');
-  return { series, number: `${series}-2026-${nextSeq}` };
+  const padLen = rawOverride && rawOverride.includes('20') ? 4 : 3;
+  const nextSeq = String(nextVal).padStart(padLen, '0');
+  const formattedNumber = rawOverride && /\d{4}$/.test(rawOverride)
+    ? `${rawOverride}-${nextSeq}`
+    : `${series}-${currentYear}-${nextSeq}`;
+  return { series, number: formattedNumber };
 }
 
 function getQuarterFromMonth(month1Based: number): QuarterOption {

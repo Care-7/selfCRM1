@@ -5,6 +5,8 @@ import {
   BookOpen,
   CheckCircle2,
   Download,
+  ExternalLink,
+  Pencil,
   Search,
   TrendingUp,
   Plus,
@@ -26,6 +28,7 @@ import { SegmentedControl } from '../components/SegmentedControl';
 import { StatusBadge } from '../components/StatusBadge';
 import { ManualJournalModal } from '../components/ManualJournalModal';
 import { HistoricalImportModal } from '../components/HistoricalImportModal';
+import { AccountSearchCombobox } from '../components/AccountSearchCombobox';
 
 export type AccountingSubView = 'balance' | 'pyg' | 'trial' | 'mayor' | 'diario' | 'ratios';
 
@@ -35,6 +38,7 @@ interface AccountingPageProps {
   activityFilter: ActivityFilter;
   clients?: Contact[];
   suppliers?: Contact[];
+  activities?: Array<{ id: string; name: string }>;
   manualEntries?: ManualJournalEntry[];
   initialSubView?: AccountingSubView;
   initialAccountFilter?: string;
@@ -46,7 +50,19 @@ interface AccountingPageProps {
     activityId?: string;
     lines: ManualJournalLine[];
   }) => Promise<void>;
+  onUpdateManualEntry?: (
+    id: string,
+    entry: {
+      date: string;
+      documentNumber?: string;
+      concept: string;
+      activityId?: string;
+      lines: ManualJournalLine[];
+    }
+  ) => Promise<void>;
   onDeleteManualEntry?: (id: string) => Promise<void>;
+  onEditIssuedInvoice?: (invoice: IssuedInvoice) => void;
+  onEditReceivedInvoice?: (expense: ReceivedInvoice) => void;
   onHistoricalImportIssued?: (invoices: IssuedInvoice[]) => Promise<void>;
   onHistoricalImportReceived?: (invoices: ReceivedInvoice[]) => Promise<void>;
   onHistoricalImportManualEntries?: (entries: CreateManualJournalEntryInput[]) => Promise<void>;
@@ -75,12 +91,16 @@ export function AccountingPage({
   activityFilter,
   clients,
   suppliers,
+  activities = [],
   manualEntries = [],
   initialSubView,
   initialAccountFilter,
   initialSearchFilter,
   onCreateManualEntry,
+  onUpdateManualEntry,
   onDeleteManualEntry,
+  onEditIssuedInvoice,
+  onEditReceivedInvoice,
   onHistoricalImportIssued,
   onHistoricalImportReceived,
   onHistoricalImportManualEntries,
@@ -99,6 +119,8 @@ export function AccountingPage({
     () => initialSubView || queryTab || 'balance'
   );
   const [journalSearch, setJournalSearch] = useState('');
+  const [journalAccountFilter, setJournalAccountFilter] = useState('');
+  const [trialAccountFilter, setTrialAccountFilter] = useState('');
   const [ledgerAccountFilter, setLedgerAccountFilter] = useState<string>(
     () => initialAccountFilter || queryAccount || ''
   );
@@ -109,6 +131,7 @@ export function AccountingPage({
 
   // Modals state
   const [isManualJournalModalOpen, setIsManualJournalModalOpen] = useState(false);
+  const [editingManualEntry, setEditingManualEntry] = useState<ManualJournalEntry | null>(null);
   const [isHistoricalImportModalOpen, setIsHistoricalImportModalOpen] = useState(false);
 
   useEffect(() => {
@@ -150,8 +173,9 @@ export function AccountingPage({
       }
     }
     for (const entry of manualEntries) {
-      if (entry.entryDate) {
-        const y = parseInt(entry.entryDate.slice(0, 4), 10);
+      const d = entry.date || entry.entryDate;
+      if (d) {
+        const y = parseInt(d.slice(0, 4), 10);
         if (!isNaN(y)) years.add(y);
       }
     }
@@ -179,6 +203,16 @@ export function AccountingPage({
   const generalLedger = useMemo(() => {
     return generateGeneralLedger(snapshot);
   }, [snapshot]);
+
+  const ledgerComboboxAccounts = useMemo(
+    () =>
+      generalLedger.accounts.map((acc) => ({
+        accountCode: acc.accountCode,
+        accountName: acc.accountName,
+        movementCount: acc.movements.length,
+      })),
+    [generalLedger.accounts]
+  );
 
   // Determine active account in Libro Mayor
   const currentAccountCode = useMemo(() => {
@@ -220,19 +254,64 @@ export function AccountingPage({
     );
   }, [currentLedgerAccount, ledgerSearch]);
 
-  // Filter journal entries for search
+  // Filtered Trial Balance rows by AccountSearchCombobox
+  const filteredTrialBalanceRows = useMemo(() => {
+    const code = trialAccountFilter.trim().toLowerCase();
+    if (!code) return snapshot.trialBalance.rows;
+    return snapshot.trialBalance.rows.filter(
+      (r) =>
+        r.accountCode.toLowerCase() === code ||
+        r.accountCode.toLowerCase().startsWith(code) ||
+        r.accountName.toLowerCase().includes(code)
+    );
+  }, [snapshot.trialBalance.rows, trialAccountFilter]);
+
+  // Filter journal entries for account combobox + text search
   const filteredJournalEntries = useMemo(() => {
+    const code = journalAccountFilter.trim().toLowerCase();
     const q = journalSearch.trim().toLowerCase();
-    if (!q) return snapshot.journalEntries;
-    return snapshot.journalEntries.filter(
-      (entry) =>
+    return snapshot.journalEntries.filter((entry) => {
+      if (code) {
+        const hasAccount = entry.lines.some(
+          (l) =>
+            l.accountCode.toLowerCase() === code ||
+            l.accountCode.toLowerCase().startsWith(code) ||
+            l.accountName.toLowerCase().includes(code)
+        );
+        if (!hasAccount) return false;
+      }
+      if (!q) return true;
+      return (
         entry.concept.toLowerCase().includes(q) ||
         entry.documentNumber.toLowerCase().includes(q) ||
         entry.lines.some(
-          (l) => l.accountCode.includes(q) || l.accountName.toLowerCase().includes(q)
+          (l) => l.accountCode.toLowerCase().includes(q) || l.accountName.toLowerCase().includes(q)
         )
-    );
-  }, [snapshot.journalEntries, journalSearch]);
+      );
+    });
+  }, [snapshot.journalEntries, journalAccountFilter, journalSearch]);
+
+  const handleOpenEditManualEntry = (entryId: string) => {
+    const cleanId = entryId.startsWith('man-') ? entryId.replace(/^man-/, '') : entryId;
+    const found = manualEntries.find((m) => m.id === entryId || m.id === cleanId);
+    if (!found) return;
+    setEditingManualEntry(found);
+    setIsManualJournalModalOpen(true);
+  };
+
+  const handleOpenSourceDocument = (
+    sourceType: 'emitida' | 'cobro' | 'recibida' | 'pago' | 'manual' | 'imported',
+    sourceRecordId?: string
+  ) => {
+    if (!sourceRecordId) return;
+    if ((sourceType === 'emitida' || sourceType === 'cobro') && onEditIssuedInvoice) {
+      const inv = issuedInvoices.find((i) => i.id === sourceRecordId);
+      if (inv) onEditIssuedInvoice(inv);
+    } else if ((sourceType === 'recibida' || sourceType === 'pago') && onEditReceivedInvoice) {
+      const exp = receivedInvoices.find((r) => r.id === sourceRecordId);
+      if (exp) onEditReceivedInvoice(exp);
+    }
+  };
 
   const ratiosCards = useMemo(() => {
     const { liquidezGeneral, margenNetoPct, periodoMedioCobroDias, periodoMedioPagoDias, endeudamientoPct } =
@@ -345,7 +424,10 @@ export function AccountingPage({
             {onCreateManualEntry && (
               <button
                 type="button"
-                onClick={() => setIsManualJournalModalOpen(true)}
+                onClick={() => {
+                  setEditingManualEntry(null);
+                  setIsManualJournalModalOpen(true);
+                }}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#0071E3] px-3.5 py-2 text-[13px] font-medium text-white shadow-sm hover:bg-[#0077ED] transition-colors"
               >
                 <Plus className="h-4 w-4" />
@@ -637,8 +719,8 @@ export function AccountingPage({
       {/* Subview 3: Sumas y Saldos (Trial Balance) */}
       {subView === 'trial' && (
         <div className="space-y-4">
-          {/* Trial Balance verification banner */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white px-6 py-4 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
+          {/* Trial Balance verification banner + Account Search Filter */}
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between rounded-2xl bg-white px-6 py-4 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
             <div className="flex items-center gap-2.5 text-[14px]">
               {snapshot.trialBalance.isBalanced ? (
                 <CheckCircle2 className="h-4 w-4 text-[#1D7A3F] shrink-0" aria-hidden="true" />
@@ -651,12 +733,28 @@ export function AccountingPage({
                   : 'Descuadre en Sumas y Saldos detectado'}
               </span>
             </div>
-            <p className="text-[13px] tabular-nums text-[#6E6E73]">
-              Total Sumas:{' '}
-              <strong className="font-semibold text-[#1D1D1F]">
-                {formatCurrency(snapshot.trialBalance.totalDebit)}
-              </strong>
-            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="w-full sm:w-80">
+                <AccountSearchCombobox
+                  value={trialAccountFilter}
+                  onChange={(code) => setTrialAccountFilter(code)}
+                  accounts={ledgerComboboxAccounts}
+                  clients={clients}
+                  suppliers={suppliers}
+                  includeStandardPgc={false}
+                  allowClear={true}
+                  emptyOptionLabel="Todas las cuentas del balance"
+                  placeholder="Filtrar por cuenta, cliente, proveedor o NIF…"
+                  ariaLabel="Filtrar Sumas y Saldos por cuenta o contacto"
+                />
+              </div>
+              <p className="text-[13px] tabular-nums text-[#6E6E73] whitespace-nowrap">
+                Total Sumas:{' '}
+                <strong className="font-semibold text-[#1D1D1F]">
+                  {formatCurrency(snapshot.trialBalance.totalDebit)}
+                </strong>
+              </p>
+            </div>
           </div>
 
           {/* Trial Balance Table */}
@@ -674,15 +772,24 @@ export function AccountingPage({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-black/[0.03]">
-                  {snapshot.trialBalance.rows.length === 0 ? (
+                  {filteredTrialBalanceRows.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-12 text-center text-[#86868B]">
                         No hay movimientos registrados para el filtro seleccionado.
                       </td>
                     </tr>
                   ) : (
-                    snapshot.trialBalance.rows.map((row) => (
-                      <tr key={row.accountCode} className="hover:bg-black/[0.01] transition-colors">
+                    filteredTrialBalanceRows.map((row) => (
+                      <tr
+                        key={row.accountCode}
+                        onClick={() => {
+                          setSelectedAccountCodeState(row.accountCode);
+                          setLedgerAccountFilter(row.accountCode);
+                          setSubView('mayor');
+                        }}
+                        title="Abrir extracto en Libro Mayor"
+                        className="hover:bg-black/[0.015] transition-colors cursor-pointer"
+                      >
                         <td className="py-2.5 px-4 font-mono font-medium text-[#0071E3]">
                           {row.accountCode}
                         </td>
@@ -731,33 +838,25 @@ export function AccountingPage({
       {/* Subview 4: Libro Mayor */}
       {subView === 'mayor' && (
         <div className="space-y-5">
-          {/* Controls: Account Selector, Search, CSV Downloads */}
+          {/* Controls: Smart Account/Contact Combobox, Search, CSV Downloads */}
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-1 flex-col sm:flex-row gap-3">
-              {/* Account Dropdown */}
-              <div className="sm:w-80">
-                <label htmlFor="ledger-account-select" className="sr-only">
-                  Seleccionar cuenta contable
-                </label>
-                <select
-                  id="ledger-account-select"
+              {/* Smart Account & Contact Combobox */}
+              <div className="sm:w-96">
+                <AccountSearchCombobox
                   value={currentAccountCode}
-                  onChange={(e) => {
-                    setSelectedAccountCodeState(e.target.value);
-                    setLedgerAccountFilter(e.target.value);
+                  selectedLabel={currentLedgerAccount?.accountName}
+                  onChange={(code) => {
+                    setSelectedAccountCodeState(code);
+                    setLedgerAccountFilter(code);
                   }}
-                  className="w-full rounded-xl bg-white px-3.5 py-2.5 text-[14px] font-medium text-[#1D1D1F] shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.06] focus:border-[#0071E3] focus:outline-none focus:ring-2 focus:ring-[#0071E3]/20"
-                >
-                  {generalLedger.accounts.length === 0 ? (
-                    <option value="">Sin cuentas con movimientos</option>
-                  ) : (
-                    generalLedger.accounts.map((acc) => (
-                      <option key={acc.accountCode} value={acc.accountCode}>
-                        {acc.accountCode} · {acc.accountName} ({acc.movements.length})
-                      </option>
-                    ))
-                  )}
-                </select>
+                  accounts={ledgerComboboxAccounts}
+                  clients={clients}
+                  suppliers={suppliers}
+                  includeStandardPgc={false}
+                  placeholder="Buscar cuenta PGC (430, 572…), cliente, proveedor o NIF…"
+                  ariaLabel="Seleccionar cuenta contable en Libro Mayor"
+                />
               </div>
 
               {/* Text Search within Ledger */}
@@ -903,54 +1002,97 @@ export function AccountingPage({
                         <th className="py-3 px-4 text-right w-28">Haber</th>
                         <th className="py-3 px-4 text-right w-32">Saldo Acumulado</th>
                         <th className="py-3 px-3 text-center w-16">D/H</th>
+                        <th className="py-3 px-3 text-right w-24">Acción</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-black/[0.03]">
                       {filteredLedgerMovements.length === 0 ? (
                         <tr>
-                          <td colSpan={8} className="py-12 text-center text-[#86868B]">
+                          <td colSpan={9} className="py-12 text-center text-[#86868B]">
                             No hay movimientos que coincidan con la búsqueda.
                           </td>
                         </tr>
                       ) : (
-                        filteredLedgerMovements.map((m) => (
-                          <tr key={m.id} className="hover:bg-black/[0.01] transition-colors">
-                            <td className="py-2.5 px-4 tabular-nums text-[#6E6E73] whitespace-nowrap">
-                              {formatDateES(m.date)}
-                            </td>
-                            <td className="py-2.5 px-3 font-mono text-[12px] font-medium text-[#0071E3] whitespace-nowrap">
-                              #{m.entryNumber}
-                            </td>
-                            <td className="py-2.5 px-3 font-mono text-[12px] text-[#1D1D1F] whitespace-nowrap">
-                              {m.documentNumber || '—'}
-                            </td>
-                            <td className="py-2.5 px-4 text-[#1D1D1F] max-w-md truncate">
-                              {m.concept}
-                            </td>
-                            <td className="py-2.5 px-4 text-right tabular-nums font-medium text-[#1D1D1F] whitespace-nowrap">
-                              {m.debe > 0 ? formatCurrency(m.debe) : '—'}
-                            </td>
-                            <td className="py-2.5 px-4 text-right tabular-nums font-medium text-[#1D1D1F] whitespace-nowrap">
-                              {m.haber > 0 ? formatCurrency(m.haber) : '—'}
-                            </td>
-                            <td className="py-2.5 px-4 text-right tabular-nums font-semibold text-[#1D1D1F] whitespace-nowrap">
-                              {formatCurrency(m.runningBalance)}
-                            </td>
-                            <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                              <span
-                                className={`inline-flex items-center justify-center rounded-md px-1.5 py-0.5 font-mono text-[11px] font-bold ${
-                                  m.balanceType === 'D'
-                                    ? 'bg-[#EBF5FF] text-[#0071E3]'
-                                    : m.balanceType === 'H'
-                                    ? 'bg-[#FFF8E6] text-[#B25E00]'
-                                    : 'bg-black/[0.04] text-[#86868B]'
-                                }`}
-                              >
-                                {m.balanceType}
-                              </span>
-                            </td>
-                          </tr>
-                        ))
+                        filteredLedgerMovements.map((m) => {
+                          const isManualMovement =
+                            m.isManual || m.sourceType === 'manual' || m.sourceType === 'imported';
+                          const isIssuedSource = m.sourceType === 'emitida' || m.sourceType === 'cobro';
+                          const isReceivedSource = m.sourceType === 'recibida' || m.sourceType === 'pago';
+
+                          return (
+                            <tr key={m.id} className="hover:bg-black/[0.01] transition-colors">
+                              <td className="py-2.5 px-4 tabular-nums text-[#6E6E73] whitespace-nowrap">
+                                {formatDateES(m.date)}
+                              </td>
+                              <td className="py-2.5 px-3 font-mono text-[12px] font-medium text-[#0071E3] whitespace-nowrap">
+                                #{m.entryNumber}
+                              </td>
+                              <td className="py-2.5 px-3 font-mono text-[12px] text-[#1D1D1F] whitespace-nowrap">
+                                {m.documentNumber || '—'}
+                              </td>
+                              <td className="py-2.5 px-4 text-[#1D1D1F] max-w-md truncate">
+                                {m.concept}
+                              </td>
+                              <td className="py-2.5 px-4 text-right tabular-nums font-medium text-[#1D1D1F] whitespace-nowrap">
+                                {m.debe > 0 ? formatCurrency(m.debe) : '—'}
+                              </td>
+                              <td className="py-2.5 px-4 text-right tabular-nums font-medium text-[#1D1D1F] whitespace-nowrap">
+                                {m.haber > 0 ? formatCurrency(m.haber) : '—'}
+                              </td>
+                              <td className="py-2.5 px-4 text-right tabular-nums font-semibold text-[#1D1D1F] whitespace-nowrap">
+                                {formatCurrency(m.runningBalance)}
+                              </td>
+                              <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center justify-center rounded-md px-1.5 py-0.5 font-mono text-[11px] font-bold ${
+                                    m.balanceType === 'D'
+                                      ? 'bg-[#EBF5FF] text-[#0071E3]'
+                                      : m.balanceType === 'H'
+                                      ? 'bg-[#FFF8E6] text-[#B25E00]'
+                                      : 'bg-black/[0.04] text-[#86868B]'
+                                  }`}
+                                >
+                                  {m.balanceType}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                {isManualMovement && onUpdateManualEntry ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditManualEntry(m.entryId)}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-[#F5F5F7] px-2 py-1 text-[11px] font-medium text-[#1D1D1F] hover:bg-black/[0.08] transition-colors"
+                                    title="Editar asiento contable"
+                                  >
+                                    <Pencil className="h-3 w-3 text-[#0071E3]" />
+                                    Editar
+                                  </button>
+                                ) : isIssuedSource && onEditIssuedInvoice && m.sourceRecordId ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenSourceDocument(m.sourceType, m.sourceRecordId)}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.08] px-2 py-1 text-[11px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.16] transition-colors"
+                                    title="Editar factura origen"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                    Factura
+                                  </button>
+                                ) : isReceivedSource && onEditReceivedInvoice && m.sourceRecordId ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenSourceDocument(m.sourceType, m.sourceRecordId)}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.08] px-2 py-1 text-[11px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.16] transition-colors"
+                                    title="Editar gasto origen"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                    Gasto
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] text-[#86868B]">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                     <tfoot>
@@ -970,6 +1112,7 @@ export function AccountingPage({
                         <td className="py-3 px-3 text-center font-mono text-[12px] font-bold text-[#0071E3]">
                           {currentLedgerAccount.closingBalanceType}
                         </td>
+                        <td />
                       </tr>
                     </tfoot>
                   </table>
@@ -983,20 +1126,38 @@ export function AccountingPage({
       {/* Subview 5: Libro Diario */}
       {subView === 'diario' && (
         <div className="space-y-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="relative flex-1 max-w-md">
-              <Search
-                className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#86868B]"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                value={journalSearch}
-                onChange={(e) => setJournalSearch(e.target.value)}
-                aria-label="Buscar en Libro Diario"
-                placeholder="Buscar por factura, cuenta PGC o concepto…"
-                className="w-full rounded-xl bg-white py-2.5 pl-10 pr-4 text-[14px] text-[#1D1D1F] placeholder:text-[#86868B] shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04] focus:border-[#0071E3] focus:outline-none"
-              />
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-1 flex-col sm:flex-row gap-3">
+              {/* Smart Account / Contact Filter */}
+              <div className="sm:w-80">
+                <AccountSearchCombobox
+                  value={journalAccountFilter}
+                  onChange={(code) => setJournalAccountFilter(code)}
+                  accounts={ledgerComboboxAccounts}
+                  clients={clients}
+                  suppliers={suppliers}
+                  includeStandardPgc={false}
+                  allowClear={true}
+                  emptyOptionLabel="Todas las cuentas y contactos"
+                  placeholder="Filtrar por cuenta, cliente, proveedor o NIF…"
+                  ariaLabel="Filtrar Libro Diario por cuenta o contacto"
+                />
+              </div>
+
+              <div className="relative flex-1 max-w-md">
+                <Search
+                  className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#86868B]"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={journalSearch}
+                  onChange={(e) => setJournalSearch(e.target.value)}
+                  aria-label="Buscar en Libro Diario"
+                  placeholder="Buscar por factura, cuenta PGC o concepto…"
+                  className="w-full rounded-xl bg-white py-2.5 pl-10 pr-4 text-[14px] text-[#1D1D1F] placeholder:text-[#86868B] shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04] focus:border-[#0071E3] focus:outline-none"
+                />
+              </div>
             </div>
 
             <div className="flex items-center gap-3">
@@ -1032,108 +1193,152 @@ export function AccountingPage({
                 </p>
               </div>
             ) : (
-              filteredJournalEntries.map((entry) => (
-                <article
-                  key={entry.id}
-                  className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-black/[0.05]">
-                    <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
-                      <span className="font-mono font-semibold text-[#0071E3]">
-                        Asiento #{entry.entryNumber}
-                      </span>
-                      <span className="text-[#86868B]" aria-hidden="true">
-                        ·
-                      </span>
-                      <span className="tabular-nums text-[#6E6E73]">
-                        {formatDateES(entry.date)}
-                      </span>
-                      <span className="text-[#86868B]" aria-hidden="true">
-                        ·
-                      </span>
-                      <span className="font-medium text-[#1D1D1F]">{entry.concept}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {entry.sourceType === 'manual' && (
-                        <span className="inline-flex items-center rounded-md bg-[#0071E3]/10 px-2 py-0.5 font-medium text-[11px] text-[#0071E3]">
-                          Manual
-                        </span>
-                      )}
-                      {entry.sourceType === 'imported' && (
-                        <span className="inline-flex items-center rounded-md bg-[#FFF8E6] px-2 py-0.5 font-medium text-[11px] text-[#B25E00]">
-                          Importado
-                        </span>
-                      )}
-                      {entry.activity && (
-                        <span className="text-[12px] text-[#6E6E73]">{entry.activity}</span>
-                      )}
-                      {(entry.isManual || entry.sourceType === 'manual' || entry.sourceType === 'imported') && onDeleteManualEntry && (
-                        <button
-                          type="button"
-                          title="Eliminar asiento manual"
-                          onClick={async () => {
-                            if (window.confirm(`¿Estás seguro de eliminar el asiento #${entry.entryNumber} (${entry.concept})?`)) {
-                              const cleanId = entry.id.startsWith('man-') ? entry.id.replace(/^man-/, '') : entry.id;
-                              await onDeleteManualEntry(cleanId);
-                            }
-                          }}
-                          className="ml-1 p-1 rounded-lg text-[#86868B] hover:text-[#D32F2F] hover:bg-[#FFF0F0] transition-colors"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
+              filteredJournalEntries.map((entry) => {
+                const isManualEntry =
+                  entry.isManual || entry.sourceType === 'manual' || entry.sourceType === 'imported';
+                const isIssuedSource = entry.sourceType === 'emitida' || entry.sourceType === 'cobro';
+                const isReceivedSource = entry.sourceType === 'recibida' || entry.sourceType === 'pago';
 
-                  <div className="mt-3 overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-[13px]">
-                      <thead>
-                        <tr className="text-[11px] font-medium text-[#86868B]">
-                          <th className="py-1.5 pr-4 font-medium w-20">Cuenta</th>
-                          <th className="py-1.5 px-2 font-medium">Descripción</th>
-                          <th className="py-1.5 px-2 font-medium text-right w-32">Debe</th>
-                          <th className="py-1.5 pl-2 font-medium text-right w-32">Haber</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-black/[0.03]">
-                        {entry.lines.map((line, idx) => (
-                          <tr key={`${entry.id}-${idx}`}>
-                            <td className="py-2 pr-4 font-mono text-[12px] text-[#6E6E73]">
-                              {line.accountCode}
+                return (
+                  <article
+                    key={entry.id}
+                    className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-black/[0.05]">
+                      <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
+                        <span className="font-mono font-semibold text-[#0071E3]">
+                          Asiento #{entry.entryNumber}
+                        </span>
+                        <span className="text-[#86868B]" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="tabular-nums text-[#6E6E73]">
+                          {formatDateES(entry.date)}
+                        </span>
+                        <span className="text-[#86868B]" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="font-medium text-[#1D1D1F]">{entry.concept}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {entry.sourceType === 'manual' && (
+                          <span className="inline-flex items-center rounded-md bg-[#0071E3]/10 px-2 py-0.5 font-medium text-[11px] text-[#0071E3]">
+                            Manual
+                          </span>
+                        )}
+                        {entry.sourceType === 'imported' && (
+                          <span className="inline-flex items-center rounded-md bg-[#FFF8E6] px-2 py-0.5 font-medium text-[11px] text-[#B25E00]">
+                            Importado
+                          </span>
+                        )}
+                        {entry.activity && (
+                          <span className="text-[12px] text-[#6E6E73]">{entry.activity}</span>
+                        )}
+
+                        {isManualEntry && onUpdateManualEntry && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditManualEntry(entry.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#F5F5F7] px-2.5 py-1 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.08] transition-colors"
+                            title="Editar asiento contable"
+                          >
+                            <Pencil className="h-3.5 w-3.5 text-[#0071E3]" />
+                            Editar
+                          </button>
+                        )}
+
+                        {!isManualEntry && isIssuedSource && onEditIssuedInvoice && entry.sourceRecordId && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenSourceDocument(entry.sourceType, entry.sourceRecordId)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.08] px-2.5 py-1 text-[12px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.16] transition-colors"
+                            title="Editar factura origen"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            Editar factura origen
+                          </button>
+                        )}
+
+                        {!isManualEntry && isReceivedSource && onEditReceivedInvoice && entry.sourceRecordId && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenSourceDocument(entry.sourceType, entry.sourceRecordId)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.08] px-2.5 py-1 text-[12px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.16] transition-colors"
+                            title="Editar gasto origen"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            Editar gasto origen
+                          </button>
+                        )}
+
+                        {isManualEntry && onDeleteManualEntry && (
+                          <button
+                            type="button"
+                            title="Eliminar asiento manual"
+                            onClick={async () => {
+                              if (window.confirm(`¿Estás seguro de eliminar el asiento #${entry.entryNumber} (${entry.concept})?`)) {
+                                const cleanId = entry.id.startsWith('man-') ? entry.id.replace(/^man-/, '') : entry.id;
+                                await onDeleteManualEntry(cleanId);
+                              }
+                            }}
+                            className="ml-0.5 p-1 rounded-lg text-[#86868B] hover:text-[#D32F2F] hover:bg-[#FFF0F0] transition-colors"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-3 overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[13px]">
+                        <thead>
+                          <tr className="text-[11px] font-medium text-[#86868B]">
+                            <th className="py-1.5 pr-4 font-medium w-20">Cuenta</th>
+                            <th className="py-1.5 px-2 font-medium">Descripción</th>
+                            <th className="py-1.5 px-2 font-medium text-right w-32">Debe</th>
+                            <th className="py-1.5 pl-2 font-medium text-right w-32">Haber</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-black/[0.03]">
+                          {entry.lines.map((line, idx) => (
+                            <tr key={`${entry.id}-${idx}`}>
+                              <td className="py-2 pr-4 font-mono text-[12px] text-[#6E6E73]">
+                                {line.accountCode}
+                              </td>
+                              <td className="py-2 px-2 text-[#1D1D1F]">{line.accountName}</td>
+                              <td className="py-2 px-2 text-right tabular-nums font-medium text-[#1D1D1F]">
+                                {line.debe > 0 ? formatCurrency(line.debe) : '—'}
+                              </td>
+                              <td className="py-2 pl-2 text-right tabular-nums font-medium text-[#1D1D1F]">
+                                {line.haber > 0 ? formatCurrency(line.haber) : '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                        <tfoot>
+                          <tr className="border-t border-black/[0.06] font-semibold text-[#1D1D1F]">
+                            <td colSpan={2} className="pt-2.5 text-[12px] text-[#6E6E73]">
+                              Totales del asiento
                             </td>
-                            <td className="py-2 px-2 text-[#1D1D1F]">{line.accountName}</td>
-                            <td className="py-2 px-2 text-right tabular-nums font-medium text-[#1D1D1F]">
-                              {line.debe > 0 ? formatCurrency(line.debe) : '—'}
+                            <td className="pt-2.5 px-2 text-right tabular-nums">
+                              {formatCurrency(entry.totalDebe)}
                             </td>
-                            <td className="py-2 pl-2 text-right tabular-nums font-medium text-[#1D1D1F]">
-                              {line.haber > 0 ? formatCurrency(line.haber) : '—'}
+                            <td className="pt-2.5 pl-2 text-right tabular-nums">
+                              {formatCurrency(entry.totalHaber)}
                             </td>
                           </tr>
-                        ))}
-                      </tbody>
-                      <tfoot>
-                        <tr className="border-t border-black/[0.06] font-semibold text-[#1D1D1F]">
-                          <td colSpan={2} className="pt-2.5 text-[12px] text-[#6E6E73]">
-                            Totales del asiento
-                          </td>
-                          <td className="pt-2.5 px-2 text-right tabular-nums">
-                            {formatCurrency(entry.totalDebe)}
-                          </td>
-                          <td className="pt-2.5 pl-2 text-right tabular-nums">
-                            {formatCurrency(entry.totalHaber)}
-                          </td>
-                        </tr>
-                      </tfoot>
-                    </table>
-                  </div>
-                </article>
-              ))
+                        </tfoot>
+                      </table>
+                    </div>
+                  </article>
+                );
+              })
             )}
           </div>
         </div>
       )}
 
-      {/* Subview 5: Ratios Financieros */}
+      {/* Subview 6: Ratios Financieros */}
       {subView === 'ratios' && (
         <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
           {ratiosCards.map((ratio) => (
@@ -1165,16 +1370,25 @@ export function AccountingPage({
         </div>
       )}
 
-      {/* Manual Journal Entry Modal */}
-      {onCreateManualEntry && (
+      {/* Manual Journal Entry Modal (Create & Edit) */}
+      {(onCreateManualEntry || onUpdateManualEntry) && (
         <ManualJournalModal
           isOpen={isManualJournalModalOpen}
+          initialEntry={editingManualEntry}
           clients={clients || []}
           suppliers={suppliers || []}
-          existingEntries={manualEntries}
-          onClose={() => setIsManualJournalModalOpen(false)}
+          activities={activities}
+          existingEntries={snapshot.journalEntries}
+          onClose={() => {
+            setIsManualJournalModalOpen(false);
+            setEditingManualEntry(null);
+          }}
           onSave={async (entry) => {
-            await onCreateManualEntry(entry);
+            if (entry.id && onUpdateManualEntry) {
+              await onUpdateManualEntry(entry.id, entry);
+            } else if (onCreateManualEntry) {
+              await onCreateManualEntry(entry);
+            }
           }}
         />
       )}

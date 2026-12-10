@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabase';
 import type { ClientRow, CreateClientInput, UpdateClientInput } from '../types/database';
 import { mapDatabaseError, normalizeTaxId, isValidUuid } from './databaseErrors';
+import { validateOptionalEmail } from '../utils/validators';
 
 /**
  * Fetches all clients belonging to the specified organization.
@@ -24,11 +25,17 @@ export async function listClients(organizationId: string): Promise<ClientRow[]> 
 
 /**
  * Creates a new client record in Supabase with normalized tax ID.
+ * Email is optional and validated only when provided.
  */
 export async function createClient(input: CreateClientInput): Promise<ClientRow> {
   const normalizedTaxId = normalizeTaxId(input.tax_id);
   if (!input.name?.trim()) {
     throw new Error('El nombre o razón social del cliente es obligatorio.');
+  }
+
+  const emailValidation = validateOptionalEmail(input.email);
+  if (!emailValidation.isValid) {
+    throw new Error(emailValidation.errorMessage || 'Correo electrónico no válido.');
   }
 
   const sanitizedActivityId = isValidUuid(input.activity_id) ? input.activity_id : null;
@@ -41,7 +48,7 @@ export async function createClient(input: CreateClientInput): Promise<ClientRow>
       name: input.name.trim(),
       tax_id: normalizedTaxId || null,
       account_code: input.account_code?.trim() || null,
-      email: input.email?.trim() || null,
+      email: emailValidation.formatted,
       phone: input.phone?.trim() || null,
       address: input.address?.trim() || null,
       city: input.city?.trim() || null,
@@ -91,7 +98,13 @@ export async function updateClient(
   if (input.activity_id !== undefined) {
     updatePayload.activity_id = isValidUuid(input.activity_id) ? input.activity_id : null;
   }
-  if (input.email !== undefined) updatePayload.email = input.email?.trim() || null;
+  if (input.email !== undefined) {
+    const emailValidation = validateOptionalEmail(input.email);
+    if (!emailValidation.isValid) {
+      throw new Error(emailValidation.errorMessage || 'Correo electrónico no válido.');
+    }
+    updatePayload.email = emailValidation.formatted;
+  }
   if (input.phone !== undefined) updatePayload.phone = input.phone?.trim() || null;
   if (input.address !== undefined) updatePayload.address = input.address?.trim() || null;
   if (input.city !== undefined) updatePayload.city = input.city?.trim() || null;

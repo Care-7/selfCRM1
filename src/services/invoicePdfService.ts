@@ -21,6 +21,8 @@ export interface GenerateInvoicePdfOptions {
   organizationPhone?: string;
   organizationIban?: string;
   notes?: string;
+  /** When explicitly false (VeriFactu On-Hold), hides the AEAT QR / cryptographic stamp block */
+  verifactuEnabled?: boolean;
 }
 
 /**
@@ -77,6 +79,7 @@ export function generateInvoicePdf(
   const docType = invoice.documentType ?? 'normal';
   const isValued = invoice.isValued !== false;
   const isVerifactuActive =
+    options?.verifactuEnabled !== false &&
     Boolean(invoice.veriFactuLocked) &&
     !invoice.isMigrated &&
     (docType === 'normal' || docType === 'rectificativa');

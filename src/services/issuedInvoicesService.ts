@@ -2,14 +2,16 @@ import { supabase } from '../lib/supabase';
 import type {
   IssuedInvoiceRow,
   IssueInvoiceAtomicInput,
+  UpdateIssuedInvoiceInput,
   IssuedInvoiceDocumentType,
   IssuedInvoicePaymentStatus,
 } from '../types/database';
 import { mapDatabaseError, isValidUuid } from './databaseErrors';
+import { extractTrailingInvoiceNumber } from '../utils/finance';
 
 /**
  * Service layer for Issued Invoices (Facturas Emitidas, Proformas, Albaranes, Rectificativas)
- * with strict VeriFactu (RD 1007/2023) immutability and atomic sequential issuance.
+ * with optional VeriFactu (RD 1007/2023) immutability and atomic sequential issuance.
  */
 
 export interface ListIssuedInvoicesFilter {
@@ -57,6 +59,7 @@ export async function listIssuedInvoices(
 /**
  * Atomically issues a document (Normal, Rectificativa, Proforma, Albarán)
  * using the concurrency-safe PostgreSQL stored procedure public.issue_invoice_atomic.
+ * Strictly preserves manual invoice_number when provided and respects verifactu_enabled.
  */
 export async function issueInvoice(
   input: IssueInvoiceAtomicInput
@@ -75,6 +78,13 @@ export async function issueInvoice(
   const cleanClientId = isValidUuid(input.client_id) ? input.client_id : null;
   const cleanRectifiedId = isValidUuid(input.rectified_invoice_id) ? input.rectified_invoice_id : null;
   const cleanConvertedId = isValidUuid(input.converted_from_id) ? input.converted_from_id : null;
+  const trimmedInvoiceNumber = input.invoice_number?.trim() || null;
+  const extractedSeq =
+    input.sequence_number != null
+      ? input.sequence_number
+      : trimmedInvoiceNumber
+      ? extractTrailingInvoiceNumber(trimmedInvoiceNumber)
+      : null;
 
   const { data, error } = await (supabase.rpc as any)('issue_invoice_atomic', {
     p_organization_id: input.organization_id,
@@ -98,7 +108,110 @@ export async function issueInvoice(
     p_rectification_reason: input.rectification_reason || null,
     p_converted_from_id: cleanConvertedId,
     p_is_migrated: input.is_migrated ?? false,
+    p_invoice_number: trimmedInvoiceNumber,
+    p_sequence_number: extractedSeq,
+    p_verifactu_enabled: input.verifactu_enabled ?? null,
   });
+
+  if (error) {
+    throw new Error(mapDatabaseError(error, 'factura'));
+  }
+
+  return data as IssuedInvoiceRow;
+}
+
+/**
+ * Updates an existing issued invoice in Supabase.
+ * Allowed for any field when VeriFactu is disabled (on-hold) or when the invoice is unlocked.
+ */
+export async function updateIssuedInvoice(
+  invoiceId: string,
+  organizationId: string,
+  input: UpdateIssuedInvoiceInput,
+  verifactuEnabled = false
+): Promise<IssuedInvoiceRow> {
+  if (!invoiceId || !isValidUuid(invoiceId)) {
+    throw new Error('Identificador de factura no válido.');
+  }
+  if (!organizationId || !isValidUuid(organizationId)) {
+    throw new Error('Identificador de organización no válido.');
+  }
+
+  if (verifactuEnabled) {
+    const { data: existing, error: fetchErr } = await (supabase.from('issued_invoices') as any)
+      .select('verifactu_locked, is_migrated')
+      .eq('id', invoiceId)
+      .eq('organization_id', organizationId)
+      .single();
+
+    if (fetchErr || !existing) {
+      throw new Error('No se encontró la factura o no tiene permisos para acceder a ella.');
+    }
+    if (existing.verifactu_locked && !existing.is_migrated) {
+      throw new Error(
+        'Inmutabilidad VeriFactu (RD 1007/2023): Las facturas emitidas y selladas no pueden modificarse. Emita una factura rectificativa o desactive el modo VeriFactu en Ajustes.'
+      );
+    }
+  }
+
+  const payload: Record<string, any> = {};
+
+  if (input.invoice_number !== undefined) {
+    const cleanNum = input.invoice_number.trim();
+    if (!cleanNum) throw new Error('El número de factura no puede estar vacío.');
+    payload.invoice_number = cleanNum;
+    const seq = input.sequence_number ?? extractTrailingInvoiceNumber(cleanNum);
+    if (seq !== null) {
+      payload.sequence_number = seq;
+    }
+  } else if (input.sequence_number !== undefined) {
+    payload.sequence_number = input.sequence_number;
+  }
+
+  if (input.series !== undefined) payload.series = input.series.trim().toUpperCase();
+  if (input.document_type !== undefined) payload.document_type = input.document_type;
+  if (input.activity_id !== undefined) {
+    payload.activity_id = isValidUuid(input.activity_id) ? input.activity_id : null;
+  }
+  if (input.client_id !== undefined) {
+    payload.client_id = isValidUuid(input.client_id) ? input.client_id : null;
+  }
+  if (input.issuer_snapshot !== undefined) payload.issuer_snapshot = input.issuer_snapshot;
+  if (input.client_snapshot !== undefined) payload.client_snapshot = input.client_snapshot;
+  if (input.lines !== undefined) payload.lines = input.lines;
+  if (input.tax_base !== undefined) payload.tax_base = Number(input.tax_base);
+  if (input.vat_total !== undefined) payload.vat_total = Number(input.vat_total);
+  if (input.irpf_total !== undefined) payload.irpf_total = Number(input.irpf_total);
+  if (input.total_amount !== undefined) payload.total_amount = Number(input.total_amount);
+  if (input.issue_date !== undefined) payload.issue_date = input.issue_date;
+  if (input.due_date !== undefined) payload.due_date = input.due_date || null;
+  if (input.payment_status !== undefined) {
+    payload.payment_status = input.payment_status;
+    payload.paid_at =
+      input.payment_status === 'paid'
+        ? input.paid_at || new Date().toISOString()
+        : null;
+  }
+  if (input.payment_method !== undefined) payload.payment_method = input.payment_method || null;
+  if (input.notes !== undefined) payload.notes = input.notes?.trim() || null;
+  if (input.rectified_invoice_id !== undefined) {
+    payload.rectified_invoice_id = isValidUuid(input.rectified_invoice_id)
+      ? input.rectified_invoice_id
+      : null;
+  }
+  if (input.rectification_reason !== undefined) {
+    payload.rectification_reason = input.rectification_reason?.trim() || null;
+  }
+  if (input.verifactu_locked !== undefined) {
+    payload.verifactu_locked = input.verifactu_locked;
+  }
+
+  const { data, error } = await (supabase.from('issued_invoices') as any)
+    .update(payload)
+    .eq('id', invoiceId)
+    .eq('organization_id', organizationId)
+    .select('*')
+    .single();
 
   if (error) {
     throw new Error(mapDatabaseError(error, 'factura'));
@@ -149,12 +262,13 @@ export async function updateInvoicePaymentStatus(
 }
 
 /**
- * Deletes a non-fiscal draft document (Proforma or Albarán).
- * Any attempt to delete a VeriFactu-locked document is rejected by both application and database layers.
+ * Deletes a non-fiscal draft document (Proforma or Albarán), or any document when VeriFactu is on-hold.
+ * Any attempt to delete a VeriFactu-locked document while VeriFactu is enabled is rejected.
  */
 export async function deleteNonFiscalDocument(
   invoiceId: string,
-  organizationId: string
+  organizationId: string,
+  verifactuEnabled = false
 ): Promise<void> {
   if (!invoiceId || !isValidUuid(invoiceId)) {
     throw new Error('Identificador de documento no válido.');
@@ -174,7 +288,7 @@ export async function deleteNonFiscalDocument(
     throw new Error('No se encontró el documento o no tiene permisos para acceder a él.');
   }
 
-  if (doc.verifactu_locked) {
+  if (verifactuEnabled && doc.verifactu_locked) {
     throw new Error(
       'Inmutabilidad VeriFactu (RD 1007/2023): Las facturas emitidas no pueden eliminarse. Emita una factura rectificativa.'
     );

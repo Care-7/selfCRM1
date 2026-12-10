@@ -177,3 +177,23 @@ test('parseAndValidateContactsCsv correctly parses subcuenta PGC / account_code'
   assert.equal(result.validRows[1].account_code, '43000002');
 });
 
+test('parseAndValidateContactsCsv accepts clients with empty email and rejects malformed emails', () => {
+  const rawCsv =
+    'Nombre;NIF;Email\n' +
+    '"Comunidad Sin Email";"A48265169";""\n' +
+    '"Particular Sin Email Ni NIF";"";"   "\n' +
+    '"Cliente Email Malformado";"B99887762";"correo-no-valido"';
+
+  const result = parseAndValidateContactsCsv(rawCsv, 'cliente');
+  assert.equal(result.summary.total, 3);
+  assert.equal(result.summary.valid, 2);
+  assert.equal(result.summary.invalid, 1);
+  assert.equal(result.validRows[0].name, 'Comunidad Sin Email');
+  assert.equal(result.validRows[0].email, undefined);
+  assert.equal(result.validRows[1].name, 'Particular Sin Email Ni NIF');
+  assert.equal(result.validRows[1].email, undefined);
+  assert.equal(result.invalidRows[0].rowNumber, 4);
+  assert.match(result.invalidRows[0].reason, /correo electrónico no válido/i);
+});
+
+

@@ -1,8 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
-  HelpCircle,
   Loader2,
   Plus,
   Trash2,
@@ -17,11 +16,14 @@ import {
   type DuplicateJournalMatch,
 } from '../utils/duplicateDetector';
 import { validateManualJournalLines } from '../services/manualJournalService';
+import { AccountSearchCombobox } from './AccountSearchCombobox';
 
 interface ManualJournalModalProps {
   isOpen: boolean;
+  initialEntry?: ManualJournalEntry | null;
   onClose: () => void;
   onSave: (entry: {
+    id?: string;
     date: string;
     documentNumber?: string;
     concept: string;
@@ -35,8 +37,30 @@ interface ManualJournalModalProps {
   defaultDate?: string;
 }
 
+function createEmptyLines(): ManualJournalLine[] {
+  return [
+    {
+      accountCode: '572',
+      accountName: getPgcAccountName('572'),
+      debit: 0,
+      credit: 0,
+      debe: 0,
+      haber: 0,
+    },
+    {
+      accountCode: '',
+      accountName: '',
+      debit: 0,
+      credit: 0,
+      debe: 0,
+      haber: 0,
+    },
+  ];
+}
+
 export function ManualJournalModal({
   isOpen,
+  initialEntry = null,
   onClose,
   onSave,
   clients = [],
@@ -46,35 +70,56 @@ export function ManualJournalModal({
   defaultDate,
 }: ManualJournalModalProps) {
   const today = useMemo(() => defaultDate || new Date().toISOString().slice(0, 10), [defaultDate]);
+  const isEditing = Boolean(initialEntry);
 
   const [date, setDate] = useState(today);
   const [documentNumber, setDocumentNumber] = useState('');
   const [concept, setConcept] = useState('');
   const [activityId, setActivityId] = useState<string>('');
-  const [lines, setLines] = useState<ManualJournalLine[]>([
-    { accountCode: '572', accountName: getPgcAccountName('572'), debit: 0, credit: 0 },
-    { accountCode: '', accountName: '', debit: 0, credit: 0 },
-  ]);
+  const [lines, setLines] = useState<ManualJournalLine[]>(createEmptyLines);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [duplicateWarning, setDuplicateWarning] = useState<DuplicateJournalMatch[] | null>(null);
 
-  // Combined contacts for quick search
-  const searchableContacts = useMemo(() => {
-    return [
-      ...clients.map((c) => ({
-        ...c,
-        defaultAccount: c.accountCode || '430',
-        kindLabel: 'Cliente',
-      })),
-      ...suppliers.map((s) => ({
-        ...s,
-        defaultAccount: s.accountCode || '410',
-        kindLabel: 'Proveedor',
-      })),
-    ];
-  }, [clients, suppliers]);
+  useEffect(() => {
+    if (!isOpen) return;
+    setErrorMessage(null);
+    setDuplicateWarning(null);
+    setIsSubmitting(false);
+
+    if (initialEntry) {
+      setDate(initialEntry.date || initialEntry.entryDate || today);
+      setDocumentNumber(initialEntry.documentNumber || '');
+      setConcept(initialEntry.concept || '');
+      setActivityId(initialEntry.activityId || '');
+      const normalizedLines: ManualJournalLine[] =
+        initialEntry.lines && initialEntry.lines.length >= 2
+          ? initialEntry.lines.map((l) => {
+              const d = round2(Number(l.debit ?? l.debe) || 0);
+              const c = round2(Number(l.credit ?? l.haber) || 0);
+              const code = (l.accountCode || l.account_code || '').trim();
+              const name = (l.accountName || l.account_name || '').trim() || getPgcAccountName(code);
+              return {
+                accountCode: code,
+                accountName: name,
+                debit: d,
+                credit: c,
+                debe: d,
+                haber: c,
+                concept: l.concept,
+              };
+            })
+          : createEmptyLines();
+      setLines(normalizedLines);
+    } else {
+      setDate(today);
+      setDocumentNumber('');
+      setConcept('');
+      setActivityId('');
+      setLines(createEmptyLines());
+    }
+  }, [isOpen, initialEntry, today]);
 
   // Validation & Balances
   const validation = useMemo(() => {
@@ -83,26 +128,24 @@ export function ManualJournalModal({
 
   const isBalanced = validation.isValid;
 
-  // Handle adding line
   const handleAddLine = () => {
     setLines((prev) => [
       ...prev,
-      { accountCode: '', accountName: '', debit: 0, credit: 0 },
+      { accountCode: '', accountName: '', debit: 0, credit: 0, debe: 0, haber: 0 },
     ]);
   };
 
-  // Handle removing line
   const handleRemoveLine = (index: number) => {
     if (lines.length <= 2) return;
     setLines((prev) => prev.filter((_, idx) => idx !== index));
   };
 
-  // Handle line change
   const handleLineChange = (
     index: number,
-    field: keyof ManualJournalLine,
+    field: 'debit' | 'credit' | 'accountCode' | 'accountName' | 'concept',
     value: string | number
   ) => {
+    setDuplicateWarning(null);
     setLines((prev) => {
       const next = [...prev];
       const target = { ...next[index] };
@@ -110,15 +153,23 @@ export function ManualJournalModal({
       if (field === 'debit') {
         const num = round2(Number(value) || 0);
         target.debit = num;
-        if (num > 0) target.credit = 0; // standard double-entry convenience
+        target.debe = num;
+        if (num > 0) {
+          target.credit = 0;
+          target.haber = 0;
+        }
       } else if (field === 'credit') {
         const num = round2(Number(value) || 0);
         target.credit = num;
-        if (num > 0) target.debit = 0;
+        target.haber = num;
+        if (num > 0) {
+          target.debit = 0;
+          target.debe = 0;
+        }
       } else if (field === 'accountCode') {
         const code = String(value).trim();
         target.accountCode = code;
-        target.accountName = getPgcAccountName(code);
+        target.accountName = code ? getPgcAccountName(code) : '';
       } else if (field === 'accountName') {
         target.accountName = String(value);
       } else if (field === 'concept') {
@@ -130,18 +181,15 @@ export function ManualJournalModal({
     });
   };
 
-  // Quick select contact to autofill account
-  const handleSelectContactForLine = (index: number, contactId: string) => {
-    if (!contactId) return;
-    const contact = searchableContacts.find((c) => c.id === contactId);
-    if (!contact) return;
-
+  const handleSelectAccountForLine = (index: number, accountCode: string, accountName?: string) => {
+    setDuplicateWarning(null);
     setLines((prev) => {
       const next = [...prev];
+      const cleanCode = accountCode.trim();
       next[index] = {
         ...next[index],
-        accountCode: contact.defaultAccount,
-        accountName: `${contact.defaultAccount} - ${contact.name}`,
+        accountCode: cleanCode,
+        accountName: accountName?.trim() || (cleanCode ? getPgcAccountName(cleanCode) : ''),
       };
       return next;
     });
@@ -152,17 +200,25 @@ export function ManualJournalModal({
       setIsSubmitting(true);
       setErrorMessage(null);
       await onSave({
+        id: initialEntry?.id,
         date,
         documentNumber: documentNumber.trim() || undefined,
         concept: concept.trim(),
         activityId: activityId || undefined,
-        lines: lines.map((l) => ({
-          accountCode: l.accountCode.trim(),
-          accountName: l.accountName.trim() || getPgcAccountName(l.accountCode.trim()),
-          debit: round2(Number(l.debit) || 0),
-          credit: round2(Number(l.credit) || 0),
-          concept: l.concept?.trim() || undefined,
-        })),
+        lines: lines.map((l) => {
+          const d = round2(Number(l.debit ?? l.debe) || 0);
+          const c = round2(Number(l.credit ?? l.haber) || 0);
+          const code = l.accountCode.trim();
+          return {
+            accountCode: code,
+            accountName: l.accountName.trim() || getPgcAccountName(code),
+            debit: d,
+            credit: c,
+            debe: d,
+            haber: c,
+            concept: l.concept?.trim() || undefined,
+          };
+        }),
       });
       onClose();
     } catch (err: any) {
@@ -187,7 +243,7 @@ export function ManualJournalModal({
       return;
     }
 
-    // Check duplicate
+    // Check duplicate (excluding current entry when editing)
     if (!duplicateWarning) {
       const duplicates = findDuplicateJournalEntries(
         {
@@ -195,6 +251,7 @@ export function ManualJournalModal({
           concept,
           documentNumber,
           lines,
+          currentEntryId: initialEntry?.id,
         },
         existingEntries
       );
@@ -222,7 +279,7 @@ export function ManualJournalModal({
         <div className="flex items-center justify-between border-b border-black/[0.06] px-6 py-5 bg-[#FBFBFD]">
           <div>
             <h2 id="manual-journal-title" className="text-[18px] font-semibold tracking-[-0.015em] text-[#1D1D1F]">
-              Nuevo Asiento Contable Manual
+              {isEditing ? 'Editar Asiento Contable' : 'Nuevo Asiento Contable Manual'}
             </h2>
             <p className="text-[13px] text-[#6E6E73] mt-0.5">
               Partida doble según el Plan General Contable (PGC) español.
@@ -347,7 +404,7 @@ export function ManualJournalModal({
               </div>
             </div>
 
-            {/* Activity Selector (if multiple activities available) */}
+            {/* Activity Selector */}
             {activities.length > 0 && (
               <div>
                 <label htmlFor="journal-activity" className="block text-[13px] font-medium text-[#1D1D1F] mb-1.5">
@@ -385,12 +442,11 @@ export function ManualJournalModal({
                 </button>
               </div>
 
-              <div className="overflow-x-auto rounded-2xl border border-black/[0.06] bg-white shadow-sm">
+              <div className="rounded-2xl border border-black/[0.06] bg-white shadow-sm">
                 <table className="w-full text-left border-collapse text-[13px]">
                   <thead>
                     <tr className="bg-black/[0.02] border-b border-black/[0.06] text-[11px] font-semibold text-[#6E6E73] uppercase tracking-wider">
-                      <th className="py-2.5 px-3 w-40">Subcuenta PGC</th>
-                      <th className="py-2.5 px-3">Nombre / Contacto vinculado</th>
+                      <th className="py-2.5 px-3">Cuenta PGC / Subcuenta / Contacto</th>
                       <th className="py-2.5 px-3 w-32 text-right">Debe (€)</th>
                       <th className="py-2.5 px-3 w-32 text-right">Haber (€)</th>
                       <th className="py-2.5 px-2 w-10 text-center">
@@ -399,85 +455,63 @@ export function ManualJournalModal({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-black/[0.04]">
-                    {lines.map((line, idx) => (
-                      <tr key={idx} className="hover:bg-black/[0.01] transition-colors">
-                        <td className="py-2 px-3">
-                          <input
-                            type="text"
-                            required
-                            value={line.accountCode}
-                            onChange={(e) =>
-                              handleLineChange(idx, 'accountCode', e.target.value)
-                            }
-                            placeholder="572 / 430…"
-                            className="w-full rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 font-mono text-[13px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
-                          />
-                        </td>
-                        <td className="py-2 px-3">
-                          <div className="flex flex-col sm:flex-row gap-2">
-                            <input
-                              type="text"
-                              value={line.accountName}
-                              onChange={(e) =>
-                                handleLineChange(idx, 'accountName', e.target.value)
-                              }
-                              placeholder="Denominación de la cuenta"
-                              className="flex-1 rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 text-[13px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
+                    {lines.map((line, idx) => {
+                      const debitVal = Number(line.debit ?? line.debe) || 0;
+                      const creditVal = Number(line.credit ?? line.haber) || 0;
+                      return (
+                        <tr key={idx} className="hover:bg-black/[0.01] transition-colors">
+                          <td className="py-2 px-3">
+                            <AccountSearchCombobox
+                              value={line.accountCode}
+                              selectedLabel={line.accountName}
+                              onChange={(code, name) => handleSelectAccountForLine(idx, code, name)}
+                              clients={clients}
+                              suppliers={suppliers}
+                              includeStandardPgc={true}
+                              allowCustomCode={true}
+                              compact={true}
+                              placeholder="Escribe código (572, 430, 623...) o nombre de cliente/proveedor…"
+                              ariaLabel={`Cuenta contable línea ${idx + 1}`}
                             />
-                            {searchableContacts.length > 0 && (
-                              <select
-                                onChange={(e) => handleSelectContactForLine(idx, e.target.value)}
-                                defaultValue=""
-                                className="sm:w-44 rounded-lg bg-black/[0.04] px-2 py-1.5 text-[12px] text-[#6E6E73] border-none focus:outline-none focus:ring-1 focus:ring-[#0071E3]"
-                                title="Vincular subcuenta de cliente o proveedor"
-                              >
-                                <option value="" disabled>
-                                  Vincular contacto…
-                                </option>
-                                {searchableContacts.map((c) => (
-                                  <option key={c.id} value={c.id}>
-                                    {c.kindLabel}: {c.name} ({c.defaultAccount})
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-2 px-3">
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={line.debe === 0 ? '' : line.debe}
-                            onChange={(e) => handleLineChange(idx, 'debit', e.target.value)}
-                            placeholder="0,00"
-                            className="w-full rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 font-mono text-right text-[13px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
-                          />
-                        </td>
-                        <td className="py-2 px-3">
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={line.haber === 0 ? '' : line.haber}
-                            onChange={(e) => handleLineChange(idx, 'credit', e.target.value)}
-                            placeholder="0,00"
-                            className="w-full rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 font-mono text-right text-[13px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
-                          />
-                        </td>
-                        <td className="py-2 px-2 text-center">
-                          <button
-                            type="button"
-                            disabled={lines.length <= 2}
-                            onClick={() => handleRemoveLine(idx)}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[#86868B] hover:text-[#E03131] hover:bg-[#FFF5F5] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                            title="Eliminar apunte"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td className="py-2 px-3">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={debitVal === 0 ? '' : debitVal}
+                              onChange={(e) => handleLineChange(idx, 'debit', e.target.value)}
+                              placeholder="0,00"
+                              aria-label={`Debe línea ${idx + 1}`}
+                              className="w-full rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 font-mono tabular-nums text-right text-[13px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
+                            />
+                          </td>
+                          <td className="py-2 px-3">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={creditVal === 0 ? '' : creditVal}
+                              onChange={(e) => handleLineChange(idx, 'credit', e.target.value)}
+                              placeholder="0,00"
+                              aria-label={`Haber línea ${idx + 1}`}
+                              className="w-full rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 font-mono tabular-nums text-right text-[13px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
+                            />
+                          </td>
+                          <td className="py-2 px-2 text-center">
+                            <button
+                              type="button"
+                              disabled={lines.length <= 2}
+                              onClick={() => handleRemoveLine(idx)}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[#86868B] hover:text-[#E03131] hover:bg-[#FFF5F5] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                              title="Eliminar apunte"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -537,7 +571,7 @@ export function ManualJournalModal({
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0071E3] px-5 py-2.5 text-[14px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.25)] transition-colors hover:bg-[#0077ED] disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isSubmitting && <Loader2 className="h-4 w-4 animate-spin text-white" />}
-                <span>Guardar Asiento</span>
+                <span>{isEditing ? 'Guardar cambios' : 'Guardar Asiento'}</span>
               </button>
             </div>
           </div>

@@ -7,6 +7,8 @@ import {
   calculateInvoiceTotals,
   calculateMonthlySeries,
   calculateTaxSummary,
+  computeNextInvoiceSequence,
+  extractTrailingInvoiceNumber,
   generateJournalEntries,
   generateVeriFactuHash,
   getNextInvoiceNumber,
@@ -330,5 +332,29 @@ test('invoice duplication correctly clones lines and resets VeriFactu lock and h
   assert.equal(duplicated.lines[0].description, 'Honorarios Octubre');
   assert.equal(duplicated.lines[0].unitPrice, 500);
 });
+
+test('extractTrailingInvoiceNumber and computeNextInvoiceSequence preserve manual numbers and advance correlatives accurately', () => {
+  assert.equal(extractTrailingInvoiceNumber('CC-2026-0045'), 45);
+  assert.equal(extractTrailingInvoiceNumber('2026/120'), 120);
+  assert.equal(extractTrailingInvoiceNumber('0007'), 7);
+  assert.equal(extractTrailingInvoiceNumber('MANUAL-ABC'), null);
+  assert.equal(extractTrailingInvoiceNumber(''), null);
+
+  // Emitted number >= current next -> advances to emitted + 1
+  assert.equal(computeNextInvoiceSequence(10, 'CC-2026-0010'), 11);
+  assert.equal(computeNextInvoiceSequence(10, 'CC-2026-0045'), 46);
+
+  // Emitted number < current next -> returns null (never regresses counter)
+  assert.equal(computeNextInvoiceSequence(46, 'CC-2026-0012'), null);
+
+  // Non-numeric custom invoice number -> returns null (keeps counter unchanged)
+  assert.equal(computeNextInvoiceSequence(46, 'ESP-CUSTOM'), null);
+
+  // Custom series prefix override from business_activities
+  const nextCustom = getNextInvoiceNumber([], 'Mi Actividad', 'normal', 15, 'MIACT');
+  assert.equal(nextCustom.series, 'MIACT');
+  assert.equal(nextCustom.number, 'MIACT-2026-015');
+});
+
 
 

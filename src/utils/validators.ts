@@ -131,6 +131,36 @@ export function validateSpanishTaxId(raw: string): TaxIdValidationResult {
   };
 }
 
+export interface EmailValidationResult {
+  isValid: boolean;
+  formatted: string | null;
+  errorMessage?: string;
+}
+
+/**
+ * Validates an optional email address.
+ * Empty or whitespace-only values are accepted as valid (formatted: null).
+ * Non-empty values must match standard email syntax.
+ */
+export function validateOptionalEmail(raw?: string | null): EmailValidationResult {
+  if (!raw || typeof raw !== 'string') {
+    return { isValid: true, formatted: null };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { isValid: true, formatted: null };
+  }
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  if (!emailRegex.test(trimmed)) {
+    return {
+      isValid: false,
+      formatted: trimmed,
+      errorMessage: 'Introduce un correo electrónico válido (ej. nombre@dominio.es).',
+    };
+  }
+  return { isValid: true, formatted: trimmed };
+}
+
 export interface ActivityFormInput {
   name: string;
   iaeCode?: string;
