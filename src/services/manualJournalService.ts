@@ -306,14 +306,24 @@ export async function bulkImportManualJournalEntries(
     };
   });
 
-  const { data, error } = await (supabase
-    .from('manual_journal_entries') as any)
-    .insert(payloads)
-    .select('*');
+  const CHUNK_SIZE = 100;
+  const insertedRows: ManualJournalEntryRow[] = [];
 
-  if (error) {
-    throw new Error(mapDatabaseError(error, 'asiento contable'));
+  for (let i = 0; i < payloads.length; i += CHUNK_SIZE) {
+    const chunk = payloads.slice(i, i + CHUNK_SIZE);
+    const { data, error } = await (supabase
+      .from('manual_journal_entries') as any)
+      .insert(chunk)
+      .select('*');
+
+    if (error) {
+      throw new Error(mapDatabaseError(error, 'asiento contable'));
+    }
+
+    if (Array.isArray(data)) {
+      insertedRows.push(...(data as ManualJournalEntryRow[]));
+    }
   }
 
-  return ((data as ManualJournalEntryRow[]) || []).map(mapRowToManualJournalEntry);
+  return insertedRows.map(mapRowToManualJournalEntry);
 }

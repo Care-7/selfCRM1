@@ -38,6 +38,7 @@ import { InvoiceEditorModal } from './components/InvoiceEditorModal';
 import { AiExpenseModal } from './components/AiExpenseModal';
 import { SettingsModal } from './components/SettingsModal';
 import { MigrationWizardModal } from './components/MigrationWizardModal';
+import type { HistoricalImportTab } from './components/HistoricalImportModal';
 import { ClientDashboardView } from './components/ClientDashboardView';
 import { ManualJournalModal } from './components/ManualJournalModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -258,6 +259,8 @@ function MainApp() {
   };
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [migrationModalOpen, setMigrationModalOpen] = useState(false);
+  const [pendingHistoricalImportTab, setPendingHistoricalImportTab] =
+    useState<HistoricalImportTab | null>(null);
 
   // Subtle loading state for Supabase data
   const [isContactsLoading, setIsContactsLoading] = useState(false);
@@ -1983,6 +1986,8 @@ function MainApp() {
                 onHistoricalImportIssued={handleHistoricalImportIssued}
                 onHistoricalImportReceived={handleHistoricalImportReceived}
                 onHistoricalImportManualEntries={handleHistoricalImportManualEntries}
+                autoOpenHistoricalImportTab={pendingHistoricalImportTab}
+                onConsumeAutoOpenHistoricalImport={() => setPendingHistoricalImportTab(null)}
               />
             </ErrorBoundary>
           )}
@@ -2116,6 +2121,13 @@ function MainApp() {
         onImportSuppliers={handleImportSuppliers}
         onImportInvoices={handleImportInvoices}
         onNavigateSection={handleSelectSection}
+        onOpenJournalImport={() => {
+          setMigrationModalOpen(false);
+          setSelectedClientDashboardId(null);
+          setActiveSection('contabilidad');
+          setAccountingNav((prev) => ({ ...prev, subView: 'diario' }));
+          setPendingHistoricalImportTab('journal');
+        }}
       />
 
       {/* Quiet Toast Feedback */}

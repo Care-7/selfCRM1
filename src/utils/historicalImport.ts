@@ -68,22 +68,23 @@ export function parseSpanishNumber(val: string | number | undefined | null): num
 }
 
 /**
- * Normalizes dates from various formats (YYYYMMDD, DD/MM/YYYY, YYYY-MM-DD) into YYYY-MM-DD
+ * Normalizes dates from various formats (YYYYMMDD, DD/MM/YYYY, DD/MM/YYYY HH:mm:ss, YYYY-MM-DD, ISO timestamps) into YYYY-MM-DD
  */
 export function parseHistoricalDate(val: string | undefined | null, fallback = '2026-01-01'): string {
   if (!val) return fallback;
-  const s = String(val).trim();
+  const datePart = String(val).trim().split(/[\sT]+/)[0];
+  if (!datePart) return fallback;
 
   // YYYYMMDD
-  if (/^\d{8}$/.test(s)) {
-    const y = s.slice(0, 4);
-    const m = s.slice(4, 6);
-    const d = s.slice(6, 8);
+  if (/^\d{8}$/.test(datePart)) {
+    const y = datePart.slice(0, 4);
+    const m = datePart.slice(4, 6);
+    const d = datePart.slice(6, 8);
     return `${y}-${m}-${d}`;
   }
 
   // DD/MM/YYYY or DD-MM-YYYY
-  const dmyMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  const dmyMatch = datePart.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
   if (dmyMatch) {
     const day = dmyMatch[1].padStart(2, '0');
     const month = dmyMatch[2].padStart(2, '0');
@@ -92,7 +93,7 @@ export function parseHistoricalDate(val: string | undefined | null, fallback = '
   }
 
   // YYYY-MM-DD or YYYY/MM/DD
-  const ymdMatch = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  const ymdMatch = datePart.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
   if (ymdMatch) {
     const year = ymdMatch[1];
     const month = ymdMatch[2].padStart(2, '0');
@@ -443,7 +444,7 @@ export function parseHistoricalReceivedInvoicesCsv(
 
 /**
  * Parses ContaSol journal entries from F_APU.csv
- * Format columns: ASIAPU, FECAPU, CUEAPU, CONAPU, DOCAPU, D-HAPU, IMEAPU (or IMPAPU)
+ * Format columns: ASIAPU, FECAPU, ORDAPU (optional), CUEAPU, CONAPU, DOCAPU, D-HAPU, IMEAPU (or IMPAPU)
  */
 export function parseContaSolJournalCsv(
   csvText: string,
@@ -451,6 +452,8 @@ export function parseContaSolJournalCsv(
     omitCommercialAccounts?: boolean;
     organizationId?: string;
     existingEntries?: Array<PgcJournalEntry | ManualJournalEntry>;
+    clients?: Contact[];
+    suppliers?: Contact[];
   } = {}
 ): ParsedContaSolJournalResult {
   const { headers, rows } = parseCsvText(csvText);
@@ -469,6 +472,7 @@ export function parseContaSolJournalCsv(
   const colIndex = {
     asiapu: normHeaders.findIndex((h) => h === 'asiapu' || h.includes('asiento')),
     fecapu: normHeaders.findIndex((h) => h === 'fecapu' || h.includes('fecha')),
+    ordapu: normHeaders.findIndex((h) => h === 'ordapu' || h === 'orden' || h.includes('ordapu')),
     cueapu: normHeaders.findIndex((h) => h === 'cueapu' || h.includes('cuenta')),
     conapu: normHeaders.findIndex((h) => h === 'conapu' || h.includes('concepto')),
     docapu: normHeaders.findIndex((h) => h === 'docapu' || h.includes('documento') || h.includes('doc')),
@@ -492,11 +496,27 @@ export function parseContaSolJournalCsv(
     };
   }
 
+  // Build subaccount -> contact name lookup map from clients and suppliers
+  const contactNameByAccountCode = new Map<string, string>();
+  const registerContacts = (list?: Contact[]) => {
+    if (!Array.isArray(list)) return;
+    for (const contact of list) {
+      const code = String(contact?.accountCode ?? '').trim().toLowerCase();
+      const name = String(contact?.name ?? '').trim();
+      if (code && name && !contactNameByAccountCode.has(code)) {
+        contactNameByAccountCode.set(code, name);
+      }
+    }
+  };
+  registerContacts(options.clients);
+  registerContacts(options.suppliers);
+
   let skippedCommercialLinesCount = 0;
 
   // Group raw rows by ASIAPU + FECAPU
   const groupedEntries = new Map<string, Array<{
     date: string;
+    ordapu: number;
     accountCode: string;
     concept: string;
     docNumber: string;
@@ -509,8 +529,11 @@ export function parseContaSolJournalCsv(
     const asiapu = (row[colIndex.asiapu] || `ENTRY-${idx + 1}`).trim();
     const fecapuRaw = colIndex.fecapu >= 0 ? row[colIndex.fecapu] : '';
     const date = parseHistoricalDate(fecapuRaw, '2025-01-01');
+    const ordapuRaw = colIndex.ordapu >= 0 ? row[colIndex.ordapu] : '';
+    const parsedOrdapu = ordapuRaw !== '' && ordapuRaw != null ? parseInt(String(ordapuRaw).trim(), 10) : NaN;
+    const ordapu = Number.isFinite(parsedOrdapu) ? parsedOrdapu : Number.MAX_SAFE_INTEGER;
     const cueapu = (row[colIndex.cueapu] || '').trim();
-    const conapu = (colIndex.conapu >= 0 ? row[colIndex.conapu] : '')?.trim() || 'Asiento importado';
+    const conapu = (colIndex.conapu >= 0 ? row[colIndex.conapu] : '')?.trim() || '';
     const docapu = (colIndex.docapu >= 0 ? row[colIndex.docapu] : '')?.trim() || '';
     const dh = (row[colIndex.dhapu] || 'D').trim().toUpperCase();
     const amount = parseSpanishNumber(row[colIndex.imeapu]);
@@ -535,6 +558,7 @@ export function parseContaSolJournalCsv(
     }
     groupedEntries.get(groupKey)!.push({
       date,
+      ordapu,
       accountCode: cueapu,
       concept: conapu,
       docNumber: docapu,
@@ -552,8 +576,19 @@ export function parseContaSolJournalCsv(
   groupedEntries.forEach((rawLines, groupKey) => {
     if (rawLines.length === 0) return;
 
+    // Sort lines strictly by ORDAPU ascending, using original CSV line index as tie-breaker
+    rawLines.sort((a, b) => a.ordapu - b.ordapu || a.lineIdx - b.lineIdx);
+
     const [entryNum, date] = groupKey.split('_');
-    const concept = rawLines[0]?.concept || `Asiento histórico #${entryNum}`;
+    const firstConcept = rawLines[0]?.concept?.trim();
+    const fallbackDescriptiveConcept = rawLines
+      .map((l) => l.concept.trim())
+      .find((c) => Boolean(c) && c.toUpperCase() !== 'FACTURA');
+    const concept =
+      (firstConcept && firstConcept.toUpperCase() !== 'FACTURA' ? firstConcept : undefined) ||
+      fallbackDescriptiveConcept ||
+      firstConcept ||
+      `Asiento histórico #${entryNum}`;
     const docNumber = rawLines.find((l) => Boolean(l.docNumber))?.docNumber || undefined;
 
     let totalDebe = 0;
@@ -563,16 +598,20 @@ export function parseContaSolJournalCsv(
       totalDebe = round2(totalDebe + l.debe);
       totalHaber = round2(totalHaber + l.haber);
       const prefix3 = l.accountCode.slice(0, 3);
-      const defaultName = PGC_ACCOUNT_NAMES[l.accountCode] || PGC_ACCOUNT_NAMES[prefix3] || `Cuenta ${l.accountCode}`;
+      const linkedContactName = contactNameByAccountCode.get(l.accountCode.trim().toLowerCase());
+      const resolvedAccountName = linkedContactName
+        ? `${l.accountCode} - ${linkedContactName}`
+        : PGC_ACCOUNT_NAMES[l.accountCode] || PGC_ACCOUNT_NAMES[prefix3] || `Cuenta ${l.accountCode}`;
+      const lineConcept = l.concept.trim() || concept;
 
       return {
         accountCode: l.accountCode,
-        accountName: defaultName,
+        accountName: resolvedAccountName,
         debit: l.debe,
         credit: l.haber,
-        concept: l.concept,
+        concept: lineConcept,
         account_code: l.accountCode,
-        account_name: defaultName,
+        account_name: resolvedAccountName,
         debe: l.debe,
         haber: l.haber,
       };

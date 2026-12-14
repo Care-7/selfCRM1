@@ -38,7 +38,7 @@ import {
   normalizeManualEntryDate,
   normalizeManualJournalEntryLines,
 } from '../components/ManualJournalModal';
-import { HistoricalImportModal } from '../components/HistoricalImportModal';
+import { HistoricalImportModal, type HistoricalImportTab } from '../components/HistoricalImportModal';
 import { AccountSearchCombobox } from '../components/AccountSearchCombobox';
 import { AccountingReportPdfModal } from '../components/ReportExportModals';
 import { ErrorBoundary } from '../components/ErrorBoundary';
@@ -168,6 +168,8 @@ interface AccountingPageProps {
   onHistoricalImportIssued?: (invoices: IssuedInvoice[]) => Promise<void>;
   onHistoricalImportReceived?: (invoices: ReceivedInvoice[]) => Promise<void>;
   onHistoricalImportManualEntries?: (entries: CreateManualJournalEntryInput[]) => Promise<void>;
+  autoOpenHistoricalImportTab?: HistoricalImportTab | null;
+  onConsumeAutoOpenHistoricalImport?: () => void;
 }
 
 const SUBVIEW_OPTIONS: { value: AccountingSubView; label: string }[] = [
@@ -210,6 +212,8 @@ export function AccountingPage({
   onHistoricalImportIssued,
   onHistoricalImportReceived,
   onHistoricalImportManualEntries,
+  autoOpenHistoricalImportTab,
+  onConsumeAutoOpenHistoricalImport,
 }: AccountingPageProps) {
   // Query param check if props not provided
   const queryTab =
@@ -244,7 +248,17 @@ export function AccountingPage({
   const [isManualJournalModalOpen, setIsManualJournalModalOpen] = useState(false);
   const [editingManualEntry, setEditingManualEntry] = useState<ManualJournalEntry | null>(null);
   const [isHistoricalImportModalOpen, setIsHistoricalImportModalOpen] = useState(false);
+  const [historicalImportInitialTab, setHistoricalImportInitialTab] =
+    useState<HistoricalImportTab>('journal');
   const [isAccountingPdfModalOpen, setIsAccountingPdfModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (autoOpenHistoricalImportTab) {
+      setHistoricalImportInitialTab(autoOpenHistoricalImportTab);
+      setIsHistoricalImportModalOpen(true);
+      onConsumeAutoOpenHistoricalImport?.();
+    }
+  }, [autoOpenHistoricalImportTab, onConsumeAutoOpenHistoricalImport]);
 
   useEffect(() => {
     if (initialSubView) {
@@ -1632,6 +1646,7 @@ export function AccountingPage({
         >
           <HistoricalImportModal
             isOpen={isHistoricalImportModalOpen}
+            initialTab={historicalImportInitialTab}
             clients={clients || []}
             suppliers={suppliers || []}
             existingIssuedInvoices={issuedInvoices}

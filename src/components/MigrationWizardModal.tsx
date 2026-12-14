@@ -3,6 +3,7 @@ import {
   X,
   Users,
   Building2,
+  BookOpen,
   FileText,
   UploadCloud,
   Download,
@@ -23,7 +24,7 @@ import {
   type ParsedContactRow,
 } from '../utils/csvImport';
 
-export type MigrationEntity = 'clientes' | 'proveedores' | 'facturas';
+export type MigrationEntity = 'clientes' | 'proveedores' | 'asientos' | 'facturas';
 export type MigrationSource = 'excel' | 'holded' | 'quipu' | 'facturadirecta' | 'otro';
 
 export interface ImportSummaryResult {
@@ -38,6 +39,7 @@ interface MigrationWizardModalProps {
   onImportSuppliers: (newSuppliers: ParsedContactRow[]) => Promise<ImportSummaryResult | void> | void;
   onImportInvoices: (newInvoices: IssuedInvoice[]) => void;
   onNavigateSection: (section: NavSection) => void;
+  onOpenJournalImport?: () => void;
 }
 
 const SOURCES: { id: MigrationSource; name: string }[] = [
@@ -54,6 +56,7 @@ export function MigrationWizardModal({
   onImportClients,
   onImportSuppliers,
   onNavigateSection,
+  onOpenJournalImport,
 }: MigrationWizardModalProps) {
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3>(1);
   const [entity, setEntity] = useState<MigrationEntity>('clientes');
@@ -92,8 +95,10 @@ export function MigrationWizardModal({
 
   // Step 2: Download official CSV template
   const handleDownloadTemplate = () => {
-    const csvContent = generateCsvTemplate(entity);
-    const downloadName = `plantilla_migracion_${entity}.csv`;
+    const templateEntity: 'clientes' | 'proveedores' | 'facturas' =
+      entity === 'asientos' ? 'clientes' : entity;
+    const csvContent = generateCsvTemplate(templateEntity);
+    const downloadName = `plantilla_migracion_${templateEntity}.csv`;
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -125,7 +130,9 @@ export function MigrationWizardModal({
         ? `clientes_${sourceLabel.toLowerCase().replace(/[^a-z0-9]/g, '_')}_2026.csv`
         : `proveedores_${sourceLabel.toLowerCase().replace(/[^a-z0-9]/g, '_')}_2026.csv`;
 
-    const templateContent = generateCsvTemplate(entity);
+    const templateEntity: 'clientes' | 'proveedores' | 'facturas' =
+      entity === 'asientos' ? 'clientes' : entity;
+    const templateContent = generateCsvTemplate(templateEntity);
     processCsvContent(templateContent, sampleFileName);
   };
 
@@ -329,7 +336,7 @@ export function MigrationWizardModal({
                 <label className="block text-[13px] font-semibold text-[#1D1D1F] mb-2.5">
                   ¿Qué datos deseas importar?
                 </label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button
                     type="button"
                     onClick={() => setEntity('clientes')}
@@ -376,6 +383,35 @@ export function MigrationWizardModal({
 
                   <button
                     type="button"
+                    onClick={() => setEntity('asientos')}
+                    className={`relative flex flex-col items-start p-4 rounded-2xl text-left transition-all ${
+                      entity === 'asientos'
+                        ? 'bg-white border-2 border-[#0071E3] shadow-[0_4px_16px_rgba(0,113,227,0.12)]'
+                        : 'bg-[#F5F5F7] border border-transparent hover:bg-black/[0.04]'
+                    }`}
+                  >
+                    <div className="flex w-full items-start justify-between">
+                      <span
+                        className={`flex h-10 w-10 items-center justify-center rounded-xl mb-3 ${
+                          entity === 'asientos' ? 'bg-[#0071E3] text-white' : 'bg-white text-[#6E6E73]'
+                        }`}
+                      >
+                        <BookOpen className="h-5 w-5" />
+                      </span>
+                      <span className="rounded-full bg-[#E8F8EE] px-2 py-0.5 text-[10px] font-semibold text-[#1D7A3F]">
+                        ContaSol F_APU
+                      </span>
+                    </div>
+                    <p className="text-[14px] font-semibold text-[#1D1D1F]">
+                      Asientos Contables (ContaSol F_APU)
+                    </p>
+                    <p className="text-[12px] text-[#6E6E73] mt-0.5">
+                      Diario contable completo F_APU.csv con cuadre de partida doble y subcuentas PGC.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setEntity('facturas')}
                     className={`relative flex flex-col items-start p-4 rounded-2xl text-left transition-all ${
                       entity === 'facturas'
@@ -402,6 +438,18 @@ export function MigrationWizardModal({
                   </button>
                 </div>
               </div>
+
+              {/* Informative Note for ContaSol Journal Import */}
+              {entity === 'asientos' && (
+                <div className="flex items-start gap-3 rounded-2xl bg-[#0071E3]/[0.06] p-3.5 text-[13px] text-[#1D1D1F] border border-[#0071E3]/15">
+                  <BookOpen className="h-4 w-4 shrink-0 mt-0.5 text-[#0071E3]" aria-hidden="true" />
+                  <p className="leading-relaxed">
+                    <strong>Importador directo de ContaSol:</strong> Al continuar se abrirá la pestaña{' '}
+                    <strong>3. Asientos Contables (ContaSol F_APU)</strong> en Contabilidad para cargar tu fichero{' '}
+                    <code className="rounded bg-black/[0.05] px-1 font-mono text-[11px]">F_APU.csv</code> completo con subcuentas y fechas exactas.
+                  </p>
+                </div>
+              )}
 
               {/* Informative Note for Historical Invoices */}
               {entity === 'facturas' && (
@@ -665,10 +713,26 @@ export function MigrationWizardModal({
               <button
                 type="button"
                 disabled={entity === 'facturas'}
-                onClick={() => setCurrentStep(2)}
+                onClick={() => {
+                  if (entity === 'asientos') {
+                    resetWizard();
+                    if (onOpenJournalImport) {
+                      onOpenJournalImport();
+                    } else {
+                      onNavigateSection('contabilidad');
+                      onClose();
+                    }
+                    return;
+                  }
+                  setCurrentStep(2);
+                }}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#0071E3] px-5 py-2 text-[14px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.25)] hover:bg-[#0077ED] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                {entity === 'facturas' ? 'Fase 2 (Próximamente)' : 'Continuar'}
+                {entity === 'facturas'
+                  ? 'Fase 2 (Próximamente)'
+                  : entity === 'asientos'
+                  ? 'Abrir importador F_APU.csv'
+                  : 'Continuar'}
                 <ArrowRight className="h-4 w-4" />
               </button>
             )}

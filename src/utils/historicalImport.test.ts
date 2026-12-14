@@ -143,3 +143,67 @@ test('parseContaSolJournalCsv omits commercial accounts (430*, 400*, 410*) when 
   assert.equal(result.skippedCommercialLinesCount, 1);
   assert.equal(result.validEntries.some((e) => e.entry_number === '1'), true);
 });
+
+test('parseHistoricalDate parses ContaSol timestamps (DD/MM/YYYY 0:00:00) and ISO timestamps accurately', () => {
+  assert.equal(parseHistoricalDate('05/01/2026 0:00:00'), '2026-01-05');
+  assert.equal(parseHistoricalDate('5/1/2026 00:00:00'), '2026-01-05');
+  assert.equal(parseHistoricalDate('2026-01-05T00:00:00'), '2026-01-05');
+  assert.equal(parseHistoricalDate('2026-01-05T14:35:00.000Z'), '2026-01-05');
+});
+
+test('parseContaSolJournalCsv handles timestamped FECAPU, unordered ORDAPU rows, omitCommercialAccounts=false, and contact subaccount enrichment', () => {
+  const clients: Contact[] = [
+    {
+      id: 'cli-430',
+      kind: 'cliente',
+      name: 'Comunidad Alcalá 42',
+      nif: 'H28491023',
+      accountCode: '4300001',
+      activity: 'Contabilidad Comunidades',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Activo',
+      email: 'alcala@example.com',
+      address: 'Calle Alcalá 42',
+      historicalVolume: 0,
+    },
+  ];
+
+  // Note: ORDAPU=4 ("FACTURA") appears BEFORE ORDAPU=1 ("FRA. 2026/001 COMUNIDAD ALCALÁ")
+  const csv = `ASIAPU;FECAPU;ORDAPU;CUEAPU;CONAPU;DOCAPU;D-HAPU;IMEAPU
+12;05/01/2026 0:00:00;4;4770000;FACTURA;F-001;H;210,00
+12;05/01/2026 0:00:00;2;7050000;Prestacion servicios;F-001;H;1000,00
+12;05/01/2026 0:00:00;1;4300001;FRA. 2026/001 COMUNIDAD ALCALA;F-001;D;1210,00
+13;07/01/2026 0:00:00;2;4300001;COBRO FRA. 2026/001;COB-001;H;1210,00
+13;07/01/2026 0:00:00;1;5720001;COBRO BANCO COMUNIDAD ALCALA;COB-001;D;1210,00`;
+
+  const result = parseContaSolJournalCsv(csv, {
+    omitCommercialAccounts: false,
+    clients,
+  });
+
+  assert.equal(result.summary.totalEntries, 2);
+  assert.equal(result.summary.validEntries, 2);
+  assert.equal(result.summary.invalidEntries, 0);
+  assert.equal(result.skippedCommercialLinesCount, 0);
+
+  const entry12 = result.validEntries.find((e) => e.entry_number === '12');
+  assert.ok(entry12);
+  assert.equal(entry12.entry_date, '2026-01-05');
+  assert.equal(entry12.concept, 'FRA. 2026/001 COMUNIDAD ALCALA');
+  assert.equal(entry12.lines.length, 3);
+  // Lines sorted by ORDAPU ascending: 1 (4300001), 2 (7050000), 4 (4770000)
+  assert.equal(entry12.lines[0].accountCode, '4300001');
+  assert.equal(entry12.lines[0].accountName, '4300001 - Comunidad Alcalá 42');
+  assert.equal(entry12.lines[1].accountCode, '7050000');
+  assert.equal(entry12.lines[2].accountCode, '4770000');
+
+  const entry13 = result.validEntries.find((e) => e.entry_number === '13');
+  assert.ok(entry13);
+  assert.equal(entry13.entry_date, '2026-01-07');
+  assert.equal(entry13.concept, 'COBRO BANCO COMUNIDAD ALCALA');
+  assert.equal(entry13.lines[0].accountCode, '5720001');
+  assert.equal(entry13.lines[1].accountCode, '4300001');
+  assert.equal(entry13.lines[1].accountName, '4300001 - Comunidad Alcalá 42');
+});
+

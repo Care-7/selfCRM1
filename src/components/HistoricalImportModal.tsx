@@ -1,4 +1,4 @@
-import { useState, useId } from 'react';
+import { useEffect, useState, useId } from 'react';
 import {
   X,
   UploadCloud,
@@ -27,6 +27,7 @@ export type HistoricalImportTab = 'issued' | 'received' | 'journal';
 
 interface HistoricalImportModalProps {
   isOpen: boolean;
+  initialTab?: HistoricalImportTab;
   clients: Contact[];
   suppliers: Contact[];
   existingIssuedInvoices: IssuedInvoice[];
@@ -41,6 +42,7 @@ interface HistoricalImportModalProps {
 
 export function HistoricalImportModal({
   isOpen,
+  initialTab = 'issued',
   clients,
   suppliers,
   existingIssuedInvoices,
@@ -52,7 +54,7 @@ export function HistoricalImportModal({
   onImportReceivedInvoices,
   onImportJournalEntries,
 }: HistoricalImportModalProps) {
-  const [activeTab, setActiveTab] = useState<HistoricalImportTab>('issued');
+  const [activeTab, setActiveTab] = useState<HistoricalImportTab>(initialTab);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -65,15 +67,23 @@ export function HistoricalImportModal({
   const [receivedFileName, setReceivedFileName] = useState('');
   const [receivedResult, setReceivedResult] = useState<ParsedHistoricalReceivedResult | null>(null);
 
-  // Tab 3 state: ContaSol Journal Entries
+  // Tab 3 state: ContaSol Journal Entries (default false to import full journal including 430/400/410)
   const [journalFileName, setJournalFileName] = useState('');
-  const [omitCommercialAccounts, setOmitCommercialAccounts] = useState(true);
+  const [omitCommercialAccounts, setOmitCommercialAccounts] = useState(false);
   const [journalRawText, setJournalRawText] = useState('');
   const [journalResult, setJournalResult] = useState<ParsedContaSolJournalResult | null>(null);
 
   const issuedInputId = useId();
   const receivedInputId = useId();
   const journalInputId = useId();
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+      setErrorMsg('');
+      setSuccessMsg('');
+    }
+  }, [isOpen, initialTab]);
 
   if (!isOpen) return null;
 
@@ -127,6 +137,8 @@ export function HistoricalImportModal({
       const parsed = parseContaSolJournalCsv(text, {
         omitCommercialAccounts,
         existingEntries: existingJournalEntries,
+        clients,
+        suppliers,
       });
       setJournalResult(parsed);
     };
@@ -140,6 +152,8 @@ export function HistoricalImportModal({
       const parsed = parseContaSolJournalCsv(journalRawText, {
         omitCommercialAccounts: checked,
         existingEntries: existingJournalEntries,
+        clients,
+        suppliers,
       });
       setJournalResult(parsed);
     }
@@ -517,10 +531,10 @@ export function HistoricalImportModal({
                 />
                 <label htmlFor="omit-commercial-toggle" className="cursor-pointer">
                   <span className="font-semibold text-[#1D1D1F]">
-                    Omitir asientos de clientes y proveedores (cuentas 430*, 400*, 410*)
+                    Omitir apuntes de cuentas comerciales (430*, 400*, 410*)
                   </span>
                   <span className="block mt-0.5 text-[12px] text-[#6E6E73]">
-                    (Recomendado) Evita duplicar saldo contable si ya has importado o vas a importar las facturas en las pestañas 1 y 2.
+                    Opcional. Desactivado por defecto para importar el diario completo de ContaSol (incluyendo cobros 572↔430, pagos 410↔572 y apertura). Actívalo solo si deseas excluir las cuentas de clientes y proveedores.
                   </span>
                 </label>
               </div>
