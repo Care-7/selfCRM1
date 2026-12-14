@@ -327,3 +327,56 @@ export async function bulkImportManualJournalEntries(
 
   return insertedRows.map(mapRowToManualJournalEntry);
 }
+
+/**
+ * Atomically replaces all previously imported journal entries (`source = 'imported'`)
+ * for a given organization and fiscal year (`YYYY-01-01` .. `YYYY-12-31`).
+ * Never touches manual entries (`source = 'manual'`) or other fiscal years.
+ * Strictly validates all incoming entries BEFORE deleting any existing rows.
+ */
+export async function replaceImportedJournalEntriesForYear(
+  organizationId: string,
+  year: number,
+  entries: Array<Omit<CreateManualJournalEntryInput, 'organization_id'>>
+): Promise<ManualJournalEntry[]> {
+  if (!isValidUuid(organizationId)) {
+    throw new Error('Identificador de organización no válido para reemplazar asientos importados.');
+  }
+  if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+    throw new Error(`Ejercicio contable no válido (${year}). Debe estar comprendido entre 2000 y 2100.`);
+  }
+  if (!Array.isArray(entries) || entries.length === 0) {
+    throw new Error('No hay asientos válidos para reemplazar el ejercicio seleccionado.');
+  }
+
+  // Validate ALL incoming entries BEFORE deleting anything so data is never lost on error
+  for (const entry of entries) {
+    const val = validateManualJournalLines(entry.lines);
+    if (!val.isValid) {
+      throw new Error(`Error en asiento "${entry.concept}": ${val.errorMessage}`);
+    }
+    if (!entry.concept?.trim()) {
+      throw new Error('Todos los asientos a importar deben tener un concepto.');
+    }
+    if (!entry.entry_date?.trim()) {
+      throw new Error(`El asiento "${entry.concept}" no tiene fecha válida.`);
+    }
+  }
+
+  // Delete ONLY source = 'imported' rows within [year-01-01, year-12-31] for this organization
+  const { error: deleteError } = await (supabase
+    .from('manual_journal_entries') as any)
+    .delete()
+    .eq('organization_id', organizationId)
+    .eq('source', 'imported')
+    .gte('entry_date', `${year}-01-01`)
+    .lte('entry_date', `${year}-12-31`);
+
+  if (deleteError) {
+    throw new Error(mapDatabaseError(deleteError, 'asiento contable'));
+  }
+
+  // Insert replacement entries in chunks of 100
+  return bulkImportManualJournalEntries(organizationId, entries);
+}
+

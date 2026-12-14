@@ -38,7 +38,11 @@ import {
   normalizeManualEntryDate,
   normalizeManualJournalEntryLines,
 } from '../components/ManualJournalModal';
-import { HistoricalImportModal, type HistoricalImportTab } from '../components/HistoricalImportModal';
+import {
+  HistoricalImportModal,
+  type HistoricalImportTab,
+  type JournalImportOptions,
+} from '../components/HistoricalImportModal';
 import { AccountSearchCombobox } from '../components/AccountSearchCombobox';
 import { AccountingReportPdfModal } from '../components/ReportExportModals';
 import { ErrorBoundary } from '../components/ErrorBoundary';
@@ -167,7 +171,10 @@ interface AccountingPageProps {
   onOpenClientDashboard?: (client: Contact) => void;
   onHistoricalImportIssued?: (invoices: IssuedInvoice[]) => Promise<void>;
   onHistoricalImportReceived?: (invoices: ReceivedInvoice[]) => Promise<void>;
-  onHistoricalImportManualEntries?: (entries: CreateManualJournalEntryInput[]) => Promise<void>;
+  onHistoricalImportManualEntries?: (
+    entries: CreateManualJournalEntryInput[],
+    options?: JournalImportOptions
+  ) => Promise<void>;
   autoOpenHistoricalImportTab?: HistoricalImportTab | null;
   onConsumeAutoOpenHistoricalImport?: () => void;
 }
@@ -1652,6 +1659,7 @@ export function AccountingPage({
             existingIssuedInvoices={issuedInvoices}
             existingReceivedInvoices={receivedInvoices}
             existingJournalEntries={snapshot.journalEntries}
+            existingManualEntries={manualEntries}
             defaultActivity={activityFilter === 'Todas las actividades' ? 'Actividad Principal' : activityFilter}
             onClose={() => setIsHistoricalImportModalOpen(false)}
             onImportIssuedInvoices={async (invoices) => {
@@ -1664,9 +1672,9 @@ export function AccountingPage({
                 await onHistoricalImportReceived(invoices);
               }
             }}
-            onImportJournalEntries={async (entries) => {
+            onImportJournalEntries={async (entries, options) => {
               if (onHistoricalImportManualEntries) {
-                await onHistoricalImportManualEntries(entries);
+                await onHistoricalImportManualEntries(entries, options);
               }
             }}
           />

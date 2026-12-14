@@ -697,3 +697,150 @@ export function parseContaSolJournalCsv(
     },
   };
 }
+
+function normalizeMatchKeyText(val?: string | null): string {
+  return String(val ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractEntrySignature(entry: {
+  entry_date?: string;
+  entryDate?: string;
+  date?: string;
+  concept?: string;
+  document_number?: string | null;
+  documentNumber?: string | null;
+  lines?: Array<{
+    accountCode?: string;
+    account_code?: string;
+    debit?: number;
+    debe?: number;
+  }>;
+}): {
+  date: string;
+  normConcept: string;
+  sortedAccountKey: string;
+  normDoc: string;
+  totalDebit: number;
+} {
+  const date = String(entry.entry_date ?? entry.entryDate ?? entry.date ?? '')
+    .trim()
+    .slice(0, 10);
+  const normConcept = normalizeMatchKeyText(entry.concept);
+  const normDoc = normalizeMatchKeyText(entry.document_number ?? entry.documentNumber);
+  const safeLines = Array.isArray(entry.lines) ? entry.lines : [];
+  const accountCodes = safeLines
+    .map((l) => String(l?.accountCode ?? l?.account_code ?? '').trim().toLowerCase())
+    .filter(Boolean)
+    .sort();
+  const sortedAccountKey = accountCodes.join('|');
+  const totalDebit = round2(
+    safeLines.reduce((sum, l) => sum + (Number(l?.debit ?? l?.debe) || 0), 0)
+  );
+
+  return {
+    date,
+    normConcept,
+    sortedAccountKey,
+    normDoc,
+    totalDebit,
+  };
+}
+
+/**
+ * Pure anti-duplicate filter for ContaSol journal entries.
+ * Omits any candidate entry whose (date + normalized concept + sorted account codes)
+ * OR (date + normalized document_number + total amount ±0.01 €) already exists in existingEntries.
+ */
+export function filterNewContaSolEntries(
+  candidateEntries: CreateManualJournalEntryInput[],
+  existingEntries: Array<PgcJournalEntry | ManualJournalEntry>
+): {
+  newEntries: CreateManualJournalEntryInput[];
+  skippedDuplicatesCount: number;
+} {
+  const safeCandidates = Array.isArray(candidateEntries) ? candidateEntries : [];
+  const safeExisting = Array.isArray(existingEntries) ? existingEntries : [];
+
+  if (safeCandidates.length === 0 || safeExisting.length === 0) {
+    return { newEntries: safeCandidates, skippedDuplicatesCount: 0 };
+  }
+
+  const conceptAccountKeys = new Set<string>();
+  const docEntriesByKey = new Map<string, number[]>();
+
+  for (const ex of safeExisting) {
+    const sig = extractEntrySignature(ex);
+    if (sig.date && sig.normConcept && sig.sortedAccountKey) {
+      conceptAccountKeys.add(`${sig.date}::${sig.normConcept}::${sig.sortedAccountKey}`);
+    }
+    if (sig.date && sig.normDoc) {
+      const docKey = `${sig.date}::${sig.normDoc}`;
+      const list = docEntriesByKey.get(docKey) ?? [];
+      list.push(sig.totalDebit);
+      docEntriesByKey.set(docKey, list);
+    }
+  }
+
+  const newEntries: CreateManualJournalEntryInput[] = [];
+  let skippedDuplicatesCount = 0;
+
+  for (const cand of safeCandidates) {
+    const sig = extractEntrySignature(cand);
+
+    const matchesConceptAndAccounts =
+      Boolean(sig.date && sig.normConcept && sig.sortedAccountKey) &&
+      conceptAccountKeys.has(`${sig.date}::${sig.normConcept}::${sig.sortedAccountKey}`);
+
+    let matchesDocAndAmount = false;
+    if (!matchesConceptAndAccounts && sig.date && sig.normDoc) {
+      const existingAmounts = docEntriesByKey.get(`${sig.date}::${sig.normDoc}`);
+      if (existingAmounts) {
+        matchesDocAndAmount = existingAmounts.some(
+          (amt) => Math.abs(amt - sig.totalDebit) <= 0.01
+        );
+      }
+    }
+
+    if (matchesConceptAndAccounts || matchesDocAndAmount) {
+      skippedDuplicatesCount += 1;
+    } else {
+      newEntries.push(cand);
+    }
+  }
+
+  return { newEntries, skippedDuplicatesCount };
+}
+
+/**
+ * Detects the dominant fiscal year (YYYY) from a list of parsed journal entries.
+ */
+export function detectPrimaryYearFromEntries(
+  entries: Array<{ entry_date?: string; entryDate?: string; date?: string }>
+): number | undefined {
+  if (!Array.isArray(entries) || entries.length === 0) return undefined;
+  const counts = new Map<number, number>();
+  for (const e of entries) {
+    const rawDate = String(e.entry_date ?? e.entryDate ?? e.date ?? '').trim();
+    const yearMatch = rawDate.match(/^(\d{4})-/);
+    if (!yearMatch) continue;
+    const yr = Number(yearMatch[1]);
+    if (Number.isInteger(yr) && yr >= 2000 && yr <= 2100) {
+      counts.set(yr, (counts.get(yr) ?? 0) + 1);
+    }
+  }
+  let bestYear: number | undefined;
+  let bestCount = 0;
+  counts.forEach((count, yr) => {
+    if (count > bestCount) {
+      bestCount = count;
+      bestYear = yr;
+    }
+  });
+  return bestYear;
+}
+

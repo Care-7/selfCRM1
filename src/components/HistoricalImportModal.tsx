@@ -1,4 +1,4 @@
-import { useEffect, useState, useId } from 'react';
+import { useEffect, useMemo, useState, useId } from 'react';
 import {
   X,
   UploadCloud,
@@ -7,8 +7,8 @@ import {
   CheckCircle2,
   AlertCircle,
   Loader2,
-  FileText,
   Filter,
+  ShieldCheck,
 } from 'lucide-react';
 import type { ActivityType, Contact, IssuedInvoice, ManualJournalEntry, ReceivedInvoice } from '../types';
 import type { CreateManualJournalEntryInput } from '../types/database';
@@ -17,6 +17,8 @@ import {
   parseHistoricalIssuedInvoicesCsv,
   parseHistoricalReceivedInvoicesCsv,
   parseContaSolJournalCsv,
+  filterNewContaSolEntries,
+  detectPrimaryYearFromEntries,
   type ParsedHistoricalIssuedResult,
   type ParsedHistoricalReceivedResult,
   type ParsedContaSolJournalResult,
@@ -24,6 +26,12 @@ import {
 import { formatCurrency, formatDateES } from '../utils/finance';
 
 export type HistoricalImportTab = 'issued' | 'received' | 'journal';
+export type JournalImportMode = 'replace_year' | 'append_new';
+
+export interface JournalImportOptions {
+  mode: JournalImportMode;
+  targetYear?: number;
+}
 
 interface HistoricalImportModalProps {
   isOpen: boolean;
@@ -33,11 +41,15 @@ interface HistoricalImportModalProps {
   existingIssuedInvoices: IssuedInvoice[];
   existingReceivedInvoices: ReceivedInvoice[];
   existingJournalEntries?: Array<PgcJournalEntry | ManualJournalEntry>;
+  existingManualEntries?: ManualJournalEntry[];
   defaultActivity?: ActivityType;
   onClose: () => void;
   onImportIssuedInvoices: (invoices: IssuedInvoice[]) => Promise<void>;
   onImportReceivedInvoices: (invoices: ReceivedInvoice[]) => Promise<void>;
-  onImportJournalEntries: (entries: CreateManualJournalEntryInput[]) => Promise<void>;
+  onImportJournalEntries: (
+    entries: CreateManualJournalEntryInput[],
+    options?: JournalImportOptions
+  ) => Promise<void>;
 }
 
 export function HistoricalImportModal({
@@ -48,6 +60,7 @@ export function HistoricalImportModal({
   existingIssuedInvoices,
   existingReceivedInvoices,
   existingJournalEntries = [],
+  existingManualEntries = [],
   defaultActivity = 'Actividad Principal',
   onClose,
   onImportIssuedInvoices,
@@ -72,10 +85,51 @@ export function HistoricalImportModal({
   const [omitCommercialAccounts, setOmitCommercialAccounts] = useState(false);
   const [journalRawText, setJournalRawText] = useState('');
   const [journalResult, setJournalResult] = useState<ParsedContaSolJournalResult | null>(null);
+  const [journalImportMode, setJournalImportMode] = useState<JournalImportMode>('replace_year');
 
   const issuedInputId = useId();
   const receivedInputId = useId();
   const journalInputId = useId();
+
+  // Merge all known journal entries (unfiltered manualEntries + snapshot entries) deduplicated by id
+  const allKnownJournalEntries = useMemo<Array<PgcJournalEntry | ManualJournalEntry>>(() => {
+    const merged: Array<PgcJournalEntry | ManualJournalEntry> = [];
+    const seenIds = new Set<string>();
+    const addEntry = (e: PgcJournalEntry | ManualJournalEntry) => {
+      if (!e) return;
+      const id = String(e.id ?? '');
+      if (id && seenIds.has(id)) return;
+      if (id) seenIds.add(id);
+      merged.push(e);
+    };
+    (Array.isArray(existingManualEntries) ? existingManualEntries : []).forEach(addEntry);
+    (Array.isArray(existingJournalEntries) ? existingJournalEntries : []).forEach(addEntry);
+    return merged;
+  }, [existingManualEntries, existingJournalEntries]);
+
+  const detectedYear = useMemo(
+    () => (journalResult ? detectPrimaryYearFromEntries(journalResult.validEntries) : undefined),
+    [journalResult]
+  );
+
+  const existingImportedCountForYear = useMemo(() => {
+    if (!detectedYear) return 0;
+    const prefix = `${detectedYear}-`;
+    return allKnownJournalEntries.filter((e) => {
+      const source = (e as ManualJournalEntry).source ?? (e as PgcJournalEntry).sourceType;
+      const dateStr = String(
+        (e as ManualJournalEntry).entryDate ?? (e as ManualJournalEntry).date ?? ''
+      );
+      return source === 'imported' && dateStr.startsWith(prefix);
+    }).length;
+  }, [allKnownJournalEntries, detectedYear]);
+
+  const newOnlyPreview = useMemo(() => {
+    if (!journalResult || journalResult.validEntries.length === 0) {
+      return { newEntries: [] as CreateManualJournalEntryInput[], skippedDuplicatesCount: 0 };
+    }
+    return filterNewContaSolEntries(journalResult.validEntries, allKnownJournalEntries);
+  }, [journalResult, allKnownJournalEntries]);
 
   useEffect(() => {
     if (isOpen) {
@@ -130,13 +184,14 @@ export function HistoricalImportModal({
     if (!file) return;
     setJournalFileName(file.name);
     setErrorMsg('');
+    setJournalImportMode('replace_year');
     const reader = new FileReader();
     reader.onload = (event) => {
       const text = event.target?.result as string;
       setJournalRawText(text);
       const parsed = parseContaSolJournalCsv(text, {
         omitCommercialAccounts,
-        existingEntries: existingJournalEntries,
+        existingEntries: allKnownJournalEntries,
         clients,
         suppliers,
       });
@@ -151,13 +206,16 @@ export function HistoricalImportModal({
     if (journalRawText) {
       const parsed = parseContaSolJournalCsv(journalRawText, {
         omitCommercialAccounts: checked,
-        existingEntries: existingJournalEntries,
+        existingEntries: allKnownJournalEntries,
         clients,
         suppliers,
       });
       setJournalResult(parsed);
     }
   };
+
+  const effectiveJournalMode: JournalImportMode =
+    existingImportedCountForYear > 0 && detectedYear ? journalImportMode : 'append_new';
 
   const handleConfirmImport = async () => {
     setErrorMsg('');
@@ -182,8 +240,22 @@ export function HistoricalImportModal({
         if (!journalResult || journalResult.validEntries.length === 0) {
           throw new Error('No hay asientos históricos válidos para importar.');
         }
-        await onImportJournalEntries(journalResult.validEntries);
-        setSuccessMsg(`Se han importado ${journalResult.validEntries.length} asientos contables históricos.`);
+        await onImportJournalEntries(journalResult.validEntries, {
+          mode: effectiveJournalMode,
+          targetYear: detectedYear,
+        });
+        if (effectiveJournalMode === 'replace_year' && detectedYear) {
+          setSuccessMsg(
+            `Reemplazados los asientos importados de ${detectedYear} por ${journalResult.validEntries.length} asientos exactos.`
+          );
+        } else {
+          setSuccessMsg(
+            `Importación completada: ${newOnlyPreview.newEntries.length} asiento(s) nuevo(s) añadido(s)` +
+              (newOnlyPreview.skippedDuplicatesCount > 0
+                ? ` (${newOnlyPreview.skippedDuplicatesCount} ya existentes omitidos).`
+                : '.')
+          );
+        }
         setTimeout(() => onClose(), 1200);
       }
     } catch (err: any) {
@@ -591,6 +663,82 @@ export function HistoricalImportModal({
                     </div>
                   </div>
 
+                  {/* Anti-Duplicate Protection Panel when imported entries already exist for detectedYear */}
+                  {existingImportedCountForYear > 0 && detectedYear && (
+                    <div className="rounded-2xl border border-[#0071E3]/25 bg-[#0071E3]/[0.04] p-4 space-y-3">
+                      <div className="flex items-start gap-2.5">
+                        <ShieldCheck className="h-5 w-5 shrink-0 text-[#0071E3] mt-0.5" aria-hidden="true" />
+                        <div>
+                          <p className="text-[13px] font-semibold text-[#1D1D1F]">
+                            Protección Anti-Duplicados ({detectedYear})
+                          </p>
+                          <p className="mt-0.5 text-[12px] text-[#6E6E73]">
+                            Ya existen <strong className="text-[#1D1D1F] tabular-nums">{existingImportedCountForYear}</strong> asientos importados en el ejercicio{' '}
+                            <strong className="text-[#1D1D1F] tabular-nums">{detectedYear}</strong>. Elige cómo quieres aplicar este archivo:
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2" role="radiogroup" aria-label="Modo de importación anti-duplicados">
+                        <label
+                          className={`flex items-start gap-3 rounded-xl p-3 cursor-pointer border transition-colors ${
+                            journalImportMode === 'replace_year'
+                              ? 'bg-white border-[#0071E3] shadow-[0_2px_8px_rgba(0,113,227,0.1)]'
+                              : 'bg-white/70 border-black/[0.06] hover:bg-white'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="journal-import-mode"
+                            value="replace_year"
+                            checked={journalImportMode === 'replace_year'}
+                            onChange={() => setJournalImportMode('replace_year')}
+                            className="mt-0.5 h-4 w-4 text-[#0071E3] focus:ring-[#0071E3]"
+                          />
+                          <div className="min-w-0">
+                            <span className="block text-[13px] font-semibold text-[#1D1D1F]">
+                              Reemplazar los {existingImportedCountForYear} asientos importados previos de {detectedYear}{' '}
+                              <span className="ml-1 inline-flex items-center rounded-md bg-[#E8F8EE] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#1D7A3F]">
+                                Recomendado
+                              </span>
+                            </span>
+                            <span className="mt-0.5 block text-[12px] text-[#6E6E73] leading-relaxed">
+                              Sustituye la carga anterior de CSV de este ejercicio por los{' '}
+                              <strong className="tabular-nums text-[#1D1D1F]">{journalResult.validEntries.length}</strong> asientos exactos del nuevo archivo, evitando duplicidades y corrigiendo importes. No afecta a tus asientos manuales ni a tus facturas.
+                            </span>
+                          </div>
+                        </label>
+
+                        <label
+                          className={`flex items-start gap-3 rounded-xl p-3 cursor-pointer border transition-colors ${
+                            journalImportMode === 'append_new'
+                              ? 'bg-white border-[#0071E3] shadow-[0_2px_8px_rgba(0,113,227,0.1)]'
+                              : 'bg-white/70 border-black/[0.06] hover:bg-white'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="journal-import-mode"
+                            value="append_new"
+                            checked={journalImportMode === 'append_new'}
+                            onChange={() => setJournalImportMode('append_new')}
+                            className="mt-0.5 h-4 w-4 text-[#0071E3] focus:ring-[#0071E3]"
+                          />
+                          <div className="min-w-0">
+                            <span className="block text-[13px] font-semibold text-[#1D1D1F]">
+                              Añadir solo asientos nuevos (omitir los ya existentes)
+                            </span>
+                            <span className="mt-0.5 block text-[12px] text-[#6E6E73] leading-relaxed">
+                              Mantiene los asientos actuales e importa únicamente los asientos nuevos que no figuren en Contabilidad{' '}
+                              (<strong className="tabular-nums text-[#1D1D1F]">{newOnlyPreview.newEntries.length}</strong> nuevos ·{' '}
+                              <span className="tabular-nums">{newOnlyPreview.skippedDuplicatesCount}</span> ya existentes).
+                            </span>
+                          </div>
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
                   {journalResult.skippedCommercialLinesCount > 0 && (
                     <div className="flex items-center gap-2 rounded-xl bg-black/[0.03] p-3 text-[12px] text-[#6E6E73]">
                       <Filter className="h-4 w-4 shrink-0 text-[#0071E3]" />
@@ -600,7 +748,7 @@ export function HistoricalImportModal({
                     </div>
                   )}
 
-                  {journalResult.duplicateWarnings.length > 0 && (
+                  {journalResult.duplicateWarnings.length > 0 && existingImportedCountForYear === 0 && (
                     <div className="rounded-xl bg-[#FFF8E6] p-3 text-[12px] text-[#8A4800] border border-[#FFE0B2] space-y-1">
                       <div className="flex items-center gap-1.5 font-semibold">
                         <AlertTriangle className="h-4 w-4 shrink-0 text-[#B25E00]" />
@@ -682,7 +830,10 @@ export function HistoricalImportModal({
               isSubmitting ||
               (activeTab === 'issued' && (!issuedResult || issuedResult.validInvoices.length === 0)) ||
               (activeTab === 'received' && (!receivedResult || receivedResult.validInvoices.length === 0)) ||
-              (activeTab === 'journal' && (!journalResult || journalResult.validEntries.length === 0))
+              (activeTab === 'journal' &&
+                (!journalResult ||
+                  journalResult.validEntries.length === 0 ||
+                  (effectiveJournalMode === 'append_new' && newOnlyPreview.newEntries.length === 0)))
             }
             onClick={handleConfirmImport}
             className="inline-flex items-center gap-2 rounded-xl bg-[#0071E3] px-5 py-2.5 text-[13px] font-medium text-white shadow-sm hover:bg-[#0077ED] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
@@ -698,6 +849,12 @@ export function HistoricalImportModal({
                   ? `Importar ${issuedResult?.validInvoices.length || 0} Facturas Emitidas`
                   : activeTab === 'received'
                   ? `Importar ${receivedResult?.validInvoices.length || 0} Facturas Recibidas`
+                  : effectiveJournalMode === 'replace_year' && detectedYear
+                  ? `Reemplazar por ${journalResult?.validEntries.length || 0} Asientos (${detectedYear})`
+                  : existingImportedCountForYear > 0
+                  ? newOnlyPreview.newEntries.length === 0
+                    ? 'Todos los asientos ya existen (0 nuevos)'
+                    : `Añadir ${newOnlyPreview.newEntries.length} Asientos Nuevos`
                   : `Importar ${journalResult?.validEntries.length || 0} Asientos Contables`}
               </span>
             )}

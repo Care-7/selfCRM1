@@ -6,8 +6,10 @@ import {
   parseHistoricalIssuedInvoicesCsv,
   parseHistoricalReceivedInvoicesCsv,
   parseContaSolJournalCsv,
+  filterNewContaSolEntries,
+  detectPrimaryYearFromEntries,
 } from './historicalImport';
-import type { Contact } from '../types';
+import type { Contact, ManualJournalEntry } from '../types';
 
 test('parseSpanishNumber parses Spanish number formats correctly', () => {
   assert.equal(parseSpanishNumber('1.234,56'), 1234.56);
@@ -207,24 +209,92 @@ test('parseContaSolJournalCsv handles timestamped FECAPU, unordered ORDAPU rows,
   assert.equal(entry13.lines[1].accountName, '4300001 - Comunidad Alcalá 42');
 });
 
-test('parseContaSolJournalCsv strictly prioritizes IMEAPU (exact euro cents) over earlier IMPAPU column', () => {
-  // IMPAPU precedes IMEAPU with rounded integer values that would unbalance the entry (101 !== 83 + 17 = 100)
-  // IMEAPU contains the exact euro amounts with cents that balance cleanly (100,43 === 83,00 + 17,43)
+test('parseContaSolJournalCsv strictly prioritizes IMEAPU (exact euro cents like 89902,75) over earlier IMPAPU column', () => {
+  // IMPAPU precedes IMEAPU with rounded integer values that would unbalance the entries
+  // IMEAPU contains the exact euro amounts with cents that balance cleanly
   const csv = `ASIAPU;FECAPU;ORDAPU;CUEAPU;CONAPU;DOCAPU;IMPAPU;D-HAPU;IMEAPU
+1;01/01/2026 0:00:00;1;5720001;ASIENTO DE APERTURA;AP-2026;89903;D;89902,75
+1;01/01/2026 0:00:00;2;1000000;ASIENTO DE APERTURA;AP-2026;89902;H;89902,75
 52;15/02/2026 0:00:00;1;4300005;FRA. 52 CLIENTE;F-52;101;D;100,43
 52;15/02/2026 0:00:00;2;7050000;Prestacion servicios;F-52;83;H;83,00
 52;15/02/2026 0:00:00;3;4770000;IVA repercutido;F-52;17;H;17,43`;
 
   const result = parseContaSolJournalCsv(csv, { omitCommercialAccounts: false });
-  assert.equal(result.summary.validEntries, 1);
+  assert.equal(result.summary.validEntries, 2);
   assert.equal(result.summary.invalidEntries, 0);
 
-  const entry52 = result.validEntries[0];
-  assert.equal(entry52.entry_number, '52');
+  const entry1 = result.validEntries.find((e) => e.entry_number === '1');
+  assert.ok(entry1);
+  assert.equal(entry1.entry_date, '2026-01-01');
+  assert.equal(entry1.lines[0].debit, 89902.75);
+  assert.equal(entry1.lines[1].credit, 89902.75);
+
+  const entry52 = result.validEntries.find((e) => e.entry_number === '52');
+  assert.ok(entry52);
   assert.equal(entry52.entry_date, '2026-02-15');
   assert.equal(entry52.lines[0].debit, 100.43);
   assert.equal(entry52.lines[1].credit, 83);
   assert.equal(entry52.lines[2].credit, 17.43);
+  assert.equal(detectPrimaryYearFromEntries(result.validEntries), 2026);
 });
+
+test('filterNewContaSolEntries omits already-imported entries and passes only brand-new entries (0 duplicates)', () => {
+  const csv = `ASIAPU;FECAPU;ORDAPU;CUEAPU;CONAPU;DOCAPU;D-HAPU;IMEAPU
+1;05/01/2026 0:00:00;1;4300001;FRA. 1 COMUNIDAD;F-001;D;1210,00
+1;05/01/2026 0:00:00;2;7050000;Servicios;F-001;H;1000,00
+1;05/01/2026 0:00:00;3;4770000;IVA;F-001;H;210,00
+2;08/01/2026 0:00:00;1;6280000;Suministro luz;LUZ-01;D;100,00
+2;08/01/2026 0:00:00;2;4100001;Iberdrola;LUZ-01;H;100,00
+3;12/01/2026 0:00:00;1;5720001;COBRO NUEVO CLIENTE;COB-99;D;450,50
+3;12/01/2026 0:00:00;2;4300009;COBRO NUEVO CLIENTE;COB-99;H;450,50`;
+
+  const parsed = parseContaSolJournalCsv(csv, { omitCommercialAccounts: false });
+  assert.equal(parsed.validEntries.length, 3);
+
+  const existingEntries: ManualJournalEntry[] = [
+    // Matches Entry #1 by (date + normalized concept + sorted accounts), even with slightly different rounded amount
+    {
+      id: 'ex-1',
+      organizationId: 'org-1',
+      entryDate: '2026-01-05',
+      date: '2026-01-05',
+      concept: 'fra. 1 comunidad',
+      documentNumber: '',
+      source: 'imported',
+      sourceType: 'imported',
+      lines: [
+        { accountCode: '7050000', accountName: 'Servicios', debit: 0, credit: 1000 },
+        { accountCode: '4770000', accountName: 'IVA', debit: 0, credit: 210 },
+        { accountCode: '4300001', accountName: 'Cliente', debit: 1210, credit: 0 },
+      ],
+    },
+    // Matches Entry #2 by (date + normalized document_number + amount)
+    {
+      id: 'ex-2',
+      organizationId: 'org-1',
+      entryDate: '2026-01-08',
+      date: '2026-01-08',
+      concept: 'Otro concepto distinto',
+      documentNumber: 'LUZ-01',
+      source: 'imported',
+      sourceType: 'imported',
+      lines: [
+        { accountCode: '6280000', accountName: 'Suministros', debit: 100, credit: 0 },
+        { accountCode: '4100001', accountName: 'Acreedor', debit: 0, credit: 100 },
+      ],
+    },
+  ];
+
+  const { newEntries, skippedDuplicatesCount } = filterNewContaSolEntries(
+    parsed.validEntries,
+    existingEntries
+  );
+
+  assert.equal(skippedDuplicatesCount, 2);
+  assert.equal(newEntries.length, 1);
+  assert.equal(newEntries[0].entry_number, '3');
+  assert.equal(newEntries[0].concept, 'COBRO NUEVO CLIENTE');
+});
+
 
 

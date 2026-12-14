@@ -38,7 +38,7 @@ import { InvoiceEditorModal } from './components/InvoiceEditorModal';
 import { AiExpenseModal } from './components/AiExpenseModal';
 import { SettingsModal } from './components/SettingsModal';
 import { MigrationWizardModal } from './components/MigrationWizardModal';
-import type { HistoricalImportTab } from './components/HistoricalImportModal';
+import type { HistoricalImportTab, JournalImportOptions } from './components/HistoricalImportModal';
 import { ClientDashboardView } from './components/ClientDashboardView';
 import { ManualJournalModal } from './components/ManualJournalModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -104,7 +104,12 @@ import {
   updateManualJournalEntry,
   deleteManualJournalEntry,
   bulkImportManualJournalEntries,
+  replaceImportedJournalEntriesForYear,
 } from './services/manualJournalService';
+import {
+  filterNewContaSolEntries,
+  detectPrimaryYearFromEntries,
+} from './utils/historicalImport';
 import type { CreateManualJournalEntryInput } from './types/database';
 import { supabase } from './lib/supabase';
 import { isValidUuid, normalizeTaxId } from './services/databaseErrors';
@@ -1678,23 +1683,23 @@ function MainApp() {
     }
   };
 
-  const handleHistoricalImportManualEntries = async (entries: CreateManualJournalEntryInput[]) => {
-    if (isConfigured && organization) {
-      await bulkImportManualJournalEntries(
-        organization.id,
-        entries.map((e) => ({ ...e, organization_id: organization.id }))
-      );
-      const fresh = await fetchManualJournalEntries(organization.id);
-      setManualEntries(fresh);
-      showToast(`Se han importado ${entries.length} asientos contables históricos.`);
-    } else {
-      const mockEntries: ManualJournalEntry[] = entries.map((e, idx) => ({
+  const handleHistoricalImportManualEntries = async (
+    entries: CreateManualJournalEntryInput[],
+    options?: JournalImportOptions
+  ) => {
+    const mode = options?.mode ?? 'append_new';
+    const targetYear = options?.targetYear ?? detectPrimaryYearFromEntries(entries);
+
+    const toMockEntries = (list: CreateManualJournalEntryInput[]): ManualJournalEntry[] =>
+      list.map((e, idx) => ({
         id: `man-mig-${Date.now()}-${idx}`,
         organizationId: 'demo-org',
         entryNumber: e.entry_number || String(manualEntries.length + idx + 1),
+        date: e.entry_date,
         entryDate: e.entry_date,
         concept: e.concept,
         documentNumber: e.document_number || undefined,
+        source: 'imported',
         sourceType: 'imported',
         isManual: true,
         lines: e.lines.map((l) => ({
@@ -1708,11 +1713,69 @@ function MainApp() {
         })),
         totalDebe: e.lines.reduce((s, l) => s + (l.debe ?? l.debit ?? 0), 0),
         totalHaber: e.lines.reduce((s, l) => s + (l.haber ?? l.credit ?? 0), 0),
+        totalDebit: e.lines.reduce((s, l) => s + (l.debit ?? l.debe ?? 0), 0),
+        totalCredit: e.lines.reduce((s, l) => s + (l.credit ?? l.haber ?? 0), 0),
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       }));
+
+    if (mode === 'replace_year' && targetYear) {
+      if (isConfigured && organization) {
+        await replaceImportedJournalEntriesForYear(
+          organization.id,
+          targetYear,
+          entries.map((e) => ({ ...e, organization_id: organization.id }))
+        );
+        const fresh = await fetchManualJournalEntries(organization.id);
+        setManualEntries(fresh);
+        showToast(
+          `Reemplazados los asientos importados de ${targetYear} por ${entries.length} asientos exactos.`
+        );
+      } else {
+        const yearPrefix = `${targetYear}-`;
+        const mockEntries = toMockEntries(entries);
+        setManualEntries((prev) => [
+          ...mockEntries,
+          ...prev.filter((m) => {
+            const isImported = m.source === 'imported' || m.sourceType === 'imported';
+            const dateStr = String(m.entryDate || m.date || '');
+            return !(isImported && dateStr.startsWith(yearPrefix));
+          }),
+        ]);
+        showToast(
+          `Reemplazados los asientos importados de ${targetYear} por ${entries.length} asientos exactos.`
+        );
+      }
+      return;
+    }
+
+    // Mode 'append_new': strictly filter out entries already present in Contabilidad
+    const { newEntries, skippedDuplicatesCount } = filterNewContaSolEntries(entries, manualEntries);
+    if (newEntries.length === 0) {
+      showToast(
+        `No había asientos nuevos por importar (${skippedDuplicatesCount} duplicados omitidos).`
+      );
+      return;
+    }
+
+    if (isConfigured && organization) {
+      await bulkImportManualJournalEntries(
+        organization.id,
+        newEntries.map((e) => ({ ...e, organization_id: organization.id }))
+      );
+      const fresh = await fetchManualJournalEntries(organization.id);
+      setManualEntries(fresh);
+    } else {
+      const mockEntries = toMockEntries(newEntries);
       setManualEntries((prev) => [...mockEntries, ...prev]);
-      showToast(`Se han importado ${entries.length} asientos contables históricos.`);
+    }
+
+    if (skippedDuplicatesCount > 0) {
+      showToast(
+        `Se han añadido ${newEntries.length} asientos nuevos (${skippedDuplicatesCount} duplicados omitidos).`
+      );
+    } else {
+      showToast(`Se han importado ${newEntries.length} asientos contables históricos.`);
     }
   };
 
