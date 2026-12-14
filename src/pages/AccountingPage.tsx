@@ -28,6 +28,7 @@ import {
 } from '../utils/pgcAccounting';
 import { formatCurrency, formatDateES, round2 } from '../utils/finance';
 import { matchClientForAccount } from '../utils/clientReports';
+import { detectDuplicateFlags } from '../utils/duplicateDetector';
 import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { REFERENCE_DATE } from '../data/mockData';
 import { SegmentedControl } from '../components/SegmentedControl';
@@ -376,6 +377,12 @@ export function AccountingPage({
         String(r.accountName ?? '').toLowerCase().includes(code)
     );
   }, [snapshot.trialBalance.rows, trialAccountFilter]);
+
+  // Cross-duplicate detection across invoices, expenses, and manual entries
+  const duplicateFlags = useMemo(
+    () => detectDuplicateFlags(issuedInvoices, receivedInvoices, manualEntries),
+    [issuedInvoices, receivedInvoices, manualEntries]
+  );
 
   // Filter journal entries for account combobox + text search
   const filteredJournalEntries = useMemo(() => {
@@ -1375,11 +1382,16 @@ export function AccountingPage({
                   entry.isManual || entry.sourceType === 'manual' || entry.sourceType === 'imported';
                 const isIssuedSource = entry.sourceType === 'emitida' || entry.sourceType === 'cobro';
                 const isReceivedSource = entry.sourceType === 'recibida' || entry.sourceType === 'pago';
+                const cleanEntryId = entry.id.startsWith('man-') ? entry.id.slice(4) : entry.id;
+                const duplicateReason =
+                  duplicateFlags.journal[entry.id] || duplicateFlags.journal[cleanEntryId];
 
                 return (
                   <article
                     key={entry.id}
-                    className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]"
+                    className={`rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border ${
+                      duplicateReason ? 'border-[#FFB8B8]' : 'border-black/[0.03]'
+                    }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-black/[0.05]">
                       <div className="flex flex-wrap items-center gap-2.5 text-[13px]">
@@ -1396,6 +1408,15 @@ export function AccountingPage({
                           ·
                         </span>
                         <span className="font-medium text-[#1D1D1F]">{entry.concept}</span>
+                        {duplicateReason && (
+                          <span
+                            title={duplicateReason}
+                            className="inline-flex items-center gap-1 rounded-full bg-[#FFF2F2] border border-[#FFB8B8] px-2 py-0.5 text-[11px] font-semibold text-[#C92A2A]"
+                          >
+                            <AlertCircle className="h-3 w-3 shrink-0" />
+                            Posible duplicado
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-2">
                         {entry.sourceType === 'manual' && (

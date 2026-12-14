@@ -7,6 +7,7 @@ import type {
   ReceivedInvoice,
 } from '../types';
 import { formatCurrency, formatDateES, getIssuedInvoiceTotals } from '../utils/finance';
+import { installWinAnsiTextSanitizer, sanitizePdfText } from '../utils/pdfText';
 import {
   buildAccountingReportDataset,
   buildClientsReportDataset,
@@ -62,14 +63,14 @@ function triggerPdfDownload(doc: jsPDF, fileName: string): { success: boolean; f
 }
 
 function truncateText(doc: jsPDF, text: string, maxWidth: number): string {
-  const clean = (text || '').replace(/\s+/g, ' ').trim();
-  if (!clean) return '—';
+  const clean = sanitizePdfText(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '-';
   if (doc.getTextWidth(clean) <= maxWidth) return clean;
   let truncated = clean;
-  while (truncated.length > 1 && doc.getTextWidth(`${truncated}…`) > maxWidth) {
+  while (truncated.length > 1 && doc.getTextWidth(`${truncated}...`) > maxWidth) {
     truncated = truncated.slice(0, -1);
   }
-  return `${truncated}…`;
+  return `${truncated}...`;
 }
 
 function formatDateRangeLabel(dateFrom?: string, dateTo?: string): string {
@@ -226,7 +227,7 @@ export function generateClientsReportPdf(params: GenerateClientsReportPdfParams)
     onlyWithPendingBalance: params.onlyWithPendingBalance,
   });
 
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const doc = installWinAnsiTextSanitizer(new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' }));
   const pageWidth = 210;
   const pageHeight = 297;
   const marginX = 14;
@@ -397,7 +398,7 @@ export function generateInvoicesReportPdf(params: GenerateInvoicesReportPdfParam
     clientId: params.clientId,
   });
 
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const doc = installWinAnsiTextSanitizer(new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' }));
   const pageWidth = 210;
   const pageHeight = 297;
   const marginX = 14;
@@ -586,7 +587,7 @@ export function generateAccountingReportPdf(params: GenerateAccountingReportPdfP
     selectedAccountCodes: params.selectedAccountCodes,
   });
 
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const doc = installWinAnsiTextSanitizer(new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' }));
   const pageWidth = 210;
   const pageHeight = 297;
   const marginX = 14;
@@ -891,7 +892,7 @@ export function generateClientDossierPdf(params: GenerateClientDossierPdfParams)
     suppliers: params.suppliers,
   });
 
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const doc = installWinAnsiTextSanitizer(new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' }));
   const pageWidth = 210;
   const pageHeight = 297;
   const marginX = 14;

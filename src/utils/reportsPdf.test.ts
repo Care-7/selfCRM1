@@ -442,3 +442,49 @@ test('all 3 executive PDF reports and client 360° dossier generate valid %PDF- 
   assert.equal(String.fromCharCode(...dossierBytes.slice(0, 5)), '%PDF-');
   assert.ok(dossierBytes.byteLength > 1000);
 });
+
+test('PDF reports preserve clean Spanish tildes and WinAnsi encoding without broken UTF-16BE sequences', () => {
+  const org = {
+    name: 'Asesoría Económica España SL',
+    taxId: 'B12345678',
+    email: 'administracion@asesoria.es',
+  };
+
+  const clientsDoc = generateClientsReportPdf({
+    clients: SAMPLE_CLIENTS,
+    issuedInvoices: SAMPLE_ISSUED,
+    organization: org,
+  });
+  const clientsRaw = Buffer.from(
+    clientsDoc.output('datauristring').split(',')[1],
+    'base64'
+  ).toString('latin1');
+
+  // Verify proper Spanish accented labels in WinAnsi (Latin-1 byte encoding)
+  assert.ok(clientsRaw.includes('RAZÓN SOCIAL'), 'Clients PDF must include accented RAZÓN SOCIAL');
+  assert.ok(clientsRaw.includes('FACTURACIÓN ACUMULADA'), 'Clients PDF must include accented FACTURACIÓN ACUMULADA');
+  assert.ok(clientsRaw.includes('Página 1 de'), 'Clients PDF footer must include accented Página');
+  // Ensure no broken UTF-16BE null-spaced strings (e.g. \x00F\x00A\x00C) were triggered
+  assert.equal(clientsRaw.includes('\x00P\x00'), false, 'PDF must not contain corrupted UTF-16BE text runs');
+  assert.equal(clientsRaw.includes('\x001\x00'), false, 'Currency amounts must not trigger UTF-16BE fallback');
+
+  const tbDoc = generateAccountingReportPdf({
+    issuedInvoices: SAMPLE_ISSUED,
+    receivedInvoices: SAMPLE_RECEIVED,
+    manualEntries: SAMPLE_MANUAL,
+    clients: SAMPLE_CLIENTS,
+    suppliers: SAMPLE_SUPPLIERS,
+    dateFrom: '2026-01-01',
+    dateTo: '2026-12-31',
+    mode: 'sumas_saldos',
+    organization: org,
+  });
+  const tbRaw = Buffer.from(
+    tbDoc.output('datauristring').split(',')[1],
+    'base64'
+  ).toString('latin1');
+  assert.ok(tbRaw.includes('DESCRIPCIÓN'), 'Accounting PDF must include accented DESCRIPCIÓN');
+  assert.ok(tbRaw.includes('COMPROBACIÓN'), 'Accounting PDF must include accented COMPROBACIÓN');
+  assert.equal(tbRaw.includes('\x00D\x00'), false, 'Accounting PDF must not contain broken UTF-16BE text runs');
+});
+

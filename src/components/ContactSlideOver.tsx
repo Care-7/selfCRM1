@@ -12,6 +12,10 @@ import type {
 } from '../types';
 import { formatCurrency, formatDateES, getIssuedInvoiceTotals, getReceivedInvoiceTotals } from '../utils/finance';
 import { validateSpanishTaxId, validateOptionalEmail } from '../utils/validators';
+import {
+  generateNextClientAccountCode,
+  generateNextSupplierAccountCode,
+} from '../utils/pgcAccounting';
 import { StatusBadge } from './StatusBadge';
 
 interface ContactSlideOverProps {
@@ -20,6 +24,8 @@ interface ContactSlideOverProps {
   contact: Contact | null; // null = create new
   defaultActivity: ActivityType;
   availableActivities?: Array<{ id: string; name: string }>;
+  existingContacts?: Contact[];
+  usedAccountCodes?: string[];
   issuedInvoices: IssuedInvoice[];
   receivedInvoices: ReceivedInvoice[];
   onClose: () => void;
@@ -35,6 +41,8 @@ export function ContactSlideOver({
   contact,
   defaultActivity,
   availableActivities = [],
+  existingContacts = [],
+  usedAccountCodes = [],
   issuedInvoices,
   receivedInvoices,
   onClose,
@@ -87,7 +95,11 @@ export function ContactSlideOver({
     } else {
       setName('');
       setNif('');
-      setAccountCode('');
+      const nextSubaccount =
+        kind === 'cliente'
+          ? generateNextClientAccountCode(existingContacts, usedAccountCodes)
+          : generateNextSupplierAccountCode(existingContacts, undefined, usedAccountCodes);
+      setAccountCode(nextSubaccount);
       setEmail('');
       setPhone('');
       setAddress('');
@@ -104,6 +116,7 @@ export function ContactSlideOver({
     setConfirmDelete(false);
     setIsSubmitting(false);
     setIsDeleting(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, contact, defaultActivity, kind]);
 
   if (!isOpen) return null;

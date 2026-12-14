@@ -71,34 +71,46 @@ export function getPgcAccountName(code: string): string {
 }
 
 /**
- * Deterministically generates the next PGC supplier/creditor subaccount code.
- * Uses prefix '400' for merchandise purchases (pgcExpenseCode === '600') and '410' otherwise.
- * Preserves the digit length of existing subaccounts under that prefix (defaulting to 8 digits, e.g. 41000001).
+ * Internal helper to compute the next free sequential PGC subaccount code for a given prefix
+ * (e.g., '410', '400', '430'), inspecting both existing contacts and any extra used account codes
+ * from the General Ledger or manual journal entries.
  */
-export function generateNextSupplierAccountCode(
-  existingSuppliers: Contact[],
-  pgcExpenseCode?: string
+function generateNextSequentialSubaccount(
+  prefix: string,
+  existingContacts: Contact[],
+  extraUsedAccountCodes: string[] = []
 ): string {
-  const prefix = String(pgcExpenseCode ?? '').trim() === '600' ? '400' : '410';
-  const safeSuppliers = Array.isArray(existingSuppliers) ? existingSuppliers : [];
+  const safeContacts = Array.isArray(existingContacts) ? existingContacts : [];
+  const safeExtra = Array.isArray(extraUsedAccountCodes) ? extraUsedAccountCodes : [];
 
   const existingCodeSet = new Set<string>();
   const lengthCounts = new Map<number, number>();
   let maxSuffix = 0;
 
-  for (const sup of safeSuppliers) {
-    const rawCode = String(sup?.accountCode ?? '').trim();
-    if (!rawCode) continue;
-    existingCodeSet.add(rawCode);
+  const inspectCode = (raw?: string | null) => {
+    const cleanCode = String(raw ?? '').trim();
+    if (!cleanCode) return;
+    existingCodeSet.add(cleanCode);
 
-    if (rawCode.startsWith(prefix) && rawCode.length > prefix.length && /^\d+$/.test(rawCode)) {
-      const suffixStr = rawCode.slice(prefix.length);
+    if (
+      cleanCode.startsWith(prefix) &&
+      cleanCode.length > prefix.length &&
+      /^\d+$/.test(cleanCode)
+    ) {
+      const suffixStr = cleanCode.slice(prefix.length);
       const suffixVal = parseInt(suffixStr, 10);
       if (Number.isFinite(suffixVal) && suffixVal > maxSuffix) {
         maxSuffix = suffixVal;
       }
-      lengthCounts.set(rawCode.length, (lengthCounts.get(rawCode.length) ?? 0) + 1);
+      lengthCounts.set(cleanCode.length, (lengthCounts.get(cleanCode.length) ?? 0) + 1);
     }
+  };
+
+  for (const contact of safeContacts) {
+    inspectCode(contact?.accountCode);
+  }
+  for (const extra of safeExtra) {
+    inspectCode(extra);
   }
 
   // Detect modal digit length for this prefix (tie-break to larger length); default to 8 digits
@@ -121,6 +133,33 @@ export function generateNextSupplierAccountCode(
   }
 
   return candidate;
+}
+
+/**
+ * Deterministically generates the next free PGC supplier/creditor subaccount code.
+ * Uses prefix '400' for merchandise purchases (pgcExpenseCode === '600') and '410' otherwise.
+ * Preserves the digit length of existing subaccounts under that prefix (defaulting to 8 digits, e.g. 41000001)
+ * and avoids collisions with both existing suppliers and any codes already used in manual journal entries.
+ */
+export function generateNextSupplierAccountCode(
+  existingSuppliers: Contact[],
+  pgcExpenseCode?: string,
+  extraUsedAccountCodes: string[] = []
+): string {
+  const prefix = String(pgcExpenseCode ?? '').trim() === '600' ? '400' : '410';
+  return generateNextSequentialSubaccount(prefix, existingSuppliers, extraUsedAccountCodes);
+}
+
+/**
+ * Deterministically generates the next free PGC client subaccount code (prefix '430').
+ * Preserves the digit length of existing 430* subaccounts (defaulting to 8 digits, e.g. 43000001)
+ * and avoids collisions with existing clients and manual journal entries.
+ */
+export function generateNextClientAccountCode(
+  existingClients: Contact[],
+  extraUsedAccountCodes: string[] = []
+): string {
+  return generateNextSequentialSubaccount('430', existingClients, extraUsedAccountCodes);
 }
 
 export interface PgcJournalLine {

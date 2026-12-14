@@ -17,11 +17,17 @@ import {
   Sparkles,
   RotateCcw,
 } from 'lucide-react';
-import { findDuplicateIssuedInvoice, type DuplicateInvoiceResult } from '../utils/duplicateDetector';
+import {
+  findCrossDuplicateJournalForIssued,
+  findDuplicateIssuedInvoice,
+  type CrossJournalDuplicateMatch,
+  type DuplicateInvoiceResult,
+} from '../utils/duplicateDetector';
 import { downloadInvoicePdf } from '../services/invoicePdfService';
 import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { validateOptionalEmail } from '../utils/validators';
 import { matchClientForInvoice } from '../utils/clientReports';
+import { generateNextClientAccountCode } from '../utils/pgcAccounting';
 import {
   getMergedConceptSuggestions,
   saveConceptToHistory,
@@ -36,6 +42,7 @@ import type {
   IvaRate,
   IssuedInvoice,
   IssuedInvoiceStatus,
+  ManualJournalEntry,
   ReceivedInvoice,
 } from '../types';
 import type { BusinessActivity } from '../types/database';
@@ -49,6 +56,7 @@ import {
 import { VerifactuBadgeCard } from './VerifactuBadgeCard';
 import { StatusBadge } from './StatusBadge';
 import { SegmentedControl } from './SegmentedControl';
+import { PAYMENT_METHOD_SUGGESTIONS, PaymentDateModal } from './PaymentDateModal';
 
 function getTodayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
@@ -67,6 +75,8 @@ interface InvoiceEditorModalProps {
   clients: Contact[];
   allIssuedInvoices: IssuedInvoice[];
   allReceivedInvoices?: ReceivedInvoice[];
+  manualEntries?: ManualJournalEntry[];
+  usedAccountCodes?: string[];
   activities?: BusinessActivity[];
   defaultActivity: ActivityType;
   veriFactuEnabled?: boolean;
@@ -79,7 +89,11 @@ interface InvoiceEditorModalProps {
     rectifiedInvoiceId?: string,
     rectificationReason?: string
   ) => Promise<void> | void;
-  onMarkPaid: (invoiceId: string) => Promise<void> | void;
+  onMarkPaid: (
+    invoiceId: string,
+    paidDate?: string,
+    paymentMethod?: string
+  ) => Promise<void> | void;
   onConvertToInvoice?: (doc: IssuedInvoice) => Promise<void> | void;
   onDeleteDocument?: (doc: IssuedInvoice) => Promise<void> | void;
   onEmitRectificativa?: (invoice: IssuedInvoice) => void;
@@ -102,6 +116,8 @@ export function InvoiceEditorModal({
   clients = [],
   allIssuedInvoices = [],
   allReceivedInvoices = [],
+  manualEntries = [],
+  usedAccountCodes = [],
   activities = [],
   defaultActivity,
   veriFactuEnabled = false,
@@ -121,6 +137,8 @@ export function InvoiceEditorModal({
   const safeClients = Array.isArray(clients) ? clients : [];
   const safeAllIssuedInvoices = Array.isArray(allIssuedInvoices) ? allIssuedInvoices : [];
   const safeAllReceivedInvoices = Array.isArray(allReceivedInvoices) ? allReceivedInvoices : [];
+  const safeManualEntries = Array.isArray(manualEntries) ? manualEntries : [];
+  const safeUsedAccountCodes = Array.isArray(usedAccountCodes) ? usedAccountCodes : [];
   const safeActivities = Array.isArray(activities) ? activities : [];
 
   // When VeriFactu is on-hold (false), ALL invoices can be edited freely
@@ -138,6 +156,7 @@ export function InvoiceEditorModal({
   const [activity, setActivity] = useState<ActivityType>(defaultActivity);
   const [issueDate, setIssueDate] = useState(() => getTodayIsoDate());
   const [dueDate, setDueDate] = useState(() => addDaysToIsoDate(getTodayIsoDate(), 30));
+  const [paymentMethod, setPaymentMethod] = useState<string>('');
   const [ivaRate, setIvaRate] = useState<IvaRate>(21);
   const [irpfRate, setIrpfRate] = useState<IrpfRate>(15);
   const [statusValue, setStatusValue] = useState<IssuedInvoiceStatus>('Pendiente');
@@ -149,8 +168,10 @@ export function InvoiceEditorModal({
   const [errorMsg, setErrorMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [showPaymentDateModal, setShowPaymentDateModal] = useState(false);
   const [duplicateWarning, setDuplicateWarning] = useState<{
-    result: DuplicateInvoiceResult;
+    result?: DuplicateInvoiceResult;
+    crossJournal?: CrossJournalDuplicateMatch;
     pendingEmit: boolean;
   } | null>(null);
 
@@ -212,6 +233,7 @@ export function InvoiceEditorModal({
     setErrorMsg('');
     setDuplicateWarning(null);
     setIsSubmitting(false);
+    setShowPaymentDateModal(false);
     setShowInlineNewClient(false);
     setClientSearch('');
     setActiveConceptLineId(null);
@@ -257,6 +279,7 @@ export function InvoiceEditorModal({
       setActivity(invoice.activity || defaultActivity);
       setIssueDate(invoice.issueDate || today);
       setDueDate(invoice.dueDate || invoice.issueDate || today);
+      setPaymentMethod(String(invoice.paymentMethod ?? '').trim());
       setIvaRate((Number(invoice.ivaRate ?? 21) as IvaRate));
       setIrpfRate((Number(invoice.irpfRate ?? 0) as IrpfRate));
       setStatusValue(invoice.status || 'Pendiente');
@@ -300,6 +323,7 @@ export function InvoiceEditorModal({
       setActivity(initialRectifiedInvoice.activity || defaultActivity);
       setIssueDate(today);
       setDueDate(today);
+      setPaymentMethod(String(initialRectifiedInvoice.paymentMethod ?? '').trim());
       setIvaRate((Number(initialRectifiedInvoice.ivaRate ?? 21) as IvaRate));
       setIrpfRate((Number(initialRectifiedInvoice.irpfRate ?? 0) as IrpfRate));
       setStatusValue('Pendiente');
@@ -350,6 +374,7 @@ export function InvoiceEditorModal({
       setIsCustomNumberDirty(false);
       setIssueDate(today);
       setDueDate(addDaysToIsoDate(today, 30));
+      setPaymentMethod('');
       setStatusValue('Pendiente');
       setNotes('');
       setIvaRate(
@@ -544,6 +569,7 @@ export function InvoiceEditorModal({
         resolvedStatus === 'Cobrada'
           ? invoice?.paidAt || new Date().toISOString()
           : undefined,
+      paymentMethod: paymentMethod.trim() || undefined,
       lines: cleanLines,
       ivaRate,
       irpfRate,
@@ -588,22 +614,42 @@ export function InvoiceEditorModal({
     }
   };
 
+  const checkForDuplicates = (built: IssuedInvoice, pendingEmit: boolean): boolean => {
+    const dup = findDuplicateIssuedInvoice({
+      invoiceNumber: built.number,
+      clientName: built.clientName,
+      issueDate: built.issueDate,
+      total: built.totalAmount ?? totals.total,
+      existingInvoices: safeAllIssuedInvoices,
+      currentInvoiceId: !isNew ? invoice?.id : undefined,
+    });
+    if (dup) {
+      setDuplicateWarning({ result: dup, pendingEmit });
+      return true;
+    }
+
+    const crossDups = findCrossDuplicateJournalForIssued(
+      {
+        invoiceNumber: built.number,
+        issueDate: built.issueDate,
+        totalAmount: built.totalAmount ?? totals.total,
+        clientName: built.clientName,
+      },
+      safeManualEntries
+    );
+    if (crossDups.length > 0) {
+      setDuplicateWarning({ crossJournal: crossDups[0], pendingEmit });
+      return true;
+    }
+
+    return false;
+  };
+
   const handleSaveDraft = async () => {
     const built = validateAndBuild(false);
     if (!built) return;
-    if (!duplicateWarning) {
-      const dup = findDuplicateIssuedInvoice({
-        invoiceNumber: built.number,
-        clientName: built.clientName,
-        issueDate: built.issueDate,
-        total: built.totalAmount ?? totals.total,
-        existingInvoices: allIssuedInvoices,
-        currentInvoiceId: !isNew ? invoice?.id : undefined,
-      });
-      if (dup) {
-        setDuplicateWarning({ result: dup, pendingEmit: false });
-        return;
-      }
+    if (!duplicateWarning && checkForDuplicates(built, false)) {
+      return;
     }
     await doSaveInvoice(false);
   };
@@ -611,19 +657,8 @@ export function InvoiceEditorModal({
   const handleEmitInvoice = async () => {
     const built = validateAndBuild(true);
     if (!built) return;
-    if (!duplicateWarning) {
-      const dup = findDuplicateIssuedInvoice({
-        invoiceNumber: built.number,
-        clientName: built.clientName,
-        issueDate: built.issueDate,
-        total: built.totalAmount ?? totals.total,
-        existingInvoices: allIssuedInvoices,
-        currentInvoiceId: !isNew ? invoice?.id : undefined,
-      });
-      if (dup) {
-        setDuplicateWarning({ result: dup, pendingEmit: true });
-        return;
-      }
+    if (!duplicateWarning && checkForDuplicates(built, true)) {
+      return;
     }
     await doSaveInvoice(true);
   };
@@ -875,18 +910,28 @@ export function InvoiceEditorModal({
             {duplicateWarning && (
               <div
                 role="alert"
-                className="rounded-xl bg-[#FFF8E6] p-4 text-[13px] border border-[#FFE0B2] space-y-3"
+                className="rounded-xl bg-[#FFF2F2] p-4 text-[13px] border border-[#FFB8B8] space-y-3"
               >
                 <div className="flex items-start gap-2.5">
-                  <AlertTriangle className="h-5 w-5 shrink-0 text-[#B25E00] mt-0.5" />
+                  <AlertTriangle className="h-5 w-5 shrink-0 text-[#D32F2F] mt-0.5" />
                   <div>
-                    <p className="font-semibold text-[#8A4800]">Aviso de posible factura duplicada</p>
-                    <p className="mt-1 text-[#8A4800] leading-relaxed">
-                      {duplicateWarning.result.reason}. Ya existe la factura{' '}
-                      <strong>{duplicateWarning.result.duplicateInvoice.number}</strong> (
-                      {duplicateWarning.result.duplicateInvoice.clientName}) de fecha{' '}
-                      {formatDateES(duplicateWarning.result.duplicateInvoice.issueDate)}.
+                    <p className="font-semibold text-[#9B1C1C]">
+                      Error: Posible duplicado detectado
                     </p>
+                    {duplicateWarning.result ? (
+                      <p className="mt-1 text-[#7F1D1D] leading-relaxed">
+                        {duplicateWarning.result.reason}. Ya existe la factura{' '}
+                        <strong>{duplicateWarning.result.duplicateInvoice.number}</strong> (
+                        {duplicateWarning.result.duplicateInvoice.clientName}) de fecha{' '}
+                        {formatDateES(duplicateWarning.result.duplicateInvoice.issueDate)}.
+                      </p>
+                    ) : duplicateWarning.crossJournal ? (
+                      <p className="mt-1 text-[#7F1D1D] leading-relaxed">
+                        {duplicateWarning.crossJournal.reason} Asiento coincidente:{' '}
+                        <strong>{duplicateWarning.crossJournal.concept}</strong> (
+                        {formatCurrency(duplicateWarning.crossJournal.amount)}).
+                      </p>
+                    ) : null}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 pt-1 justify-end">
@@ -904,7 +949,7 @@ export function InvoiceEditorModal({
                       setDuplicateWarning(null);
                       await doSaveInvoice(emit);
                     }}
-                    className="rounded-lg bg-[#B25E00] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#8A4800]"
+                    className="rounded-lg bg-[#D32F2F] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#B71C1C]"
                   >
                     Guardar de todas formas
                   </button>
@@ -945,7 +990,12 @@ export function InvoiceEditorModal({
                   {!isLocked && onQuickCreateClient && !showInlineNewClient && (
                     <button
                       type="button"
-                      onClick={() => setShowInlineNewClient(true)}
+                      onClick={() => {
+                        setNewCliAccountCode(
+                          generateNextClientAccountCode(safeClients, safeUsedAccountCodes)
+                        );
+                        setShowInlineNewClient(true);
+                      }}
                       className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0071E3] hover:underline"
                     >
                       <Plus className="h-3 w-3" />
@@ -1555,20 +1605,42 @@ export function InvoiceEditorModal({
               </div>
             </div>
 
-            {/* Editable Notes */}
-            <div>
-              <label htmlFor="inv-notes" className="block text-[12px] font-medium text-[#6E6E73] mb-1">
-                Notas u observaciones <span className="font-normal text-[#86868B]">(opcional)</span>
-              </label>
-              <textarea
-                id="inv-notes"
-                rows={2}
-                disabled={isLocked}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Condiciones de pago, cuenta bancaria o aclaraciones…"
-                className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2 text-[13px] text-[#1D1D1F] placeholder:text-[#86868B] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-65 resize-none"
-              />
+            {/* Payment Method (Optional, blank by default) & Editable Notes */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
+              <div className="sm:col-span-5">
+                <label htmlFor="inv-payment-method" className="block text-[12px] font-medium text-[#6E6E73] mb-1">
+                  Método de pago <span className="font-normal text-[#86868B]">(opcional)</span>
+                </label>
+                <input
+                  id="inv-payment-method"
+                  type="text"
+                  list="inv-payment-method-options"
+                  disabled={isLocked}
+                  value={paymentMethod}
+                  onChange={(e) => setPaymentMethod(e.target.value)}
+                  placeholder="Sin especificar (en blanco)"
+                  className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2 text-[13px] text-[#1D1D1F] placeholder:text-[#86868B] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-65"
+                />
+                <datalist id="inv-payment-method-options">
+                  {PAYMENT_METHOD_SUGGESTIONS.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </div>
+              <div className="sm:col-span-7">
+                <label htmlFor="inv-notes" className="block text-[12px] font-medium text-[#6E6E73] mb-1">
+                  Notas u observaciones <span className="font-normal text-[#86868B]">(opcional)</span>
+                </label>
+                <textarea
+                  id="inv-notes"
+                  rows={2}
+                  disabled={isLocked}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Condiciones de pago, cuenta bancaria o aclaraciones…"
+                  className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2 text-[13px] text-[#1D1D1F] placeholder:text-[#86868B] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-65 resize-none"
+                />
+              </div>
             </div>
 
             {/* Real-time Totals Breakdown */}
@@ -1814,18 +1886,7 @@ export function InvoiceEditorModal({
                       <button
                         type="button"
                         disabled={isSubmitting || isGeneratingPdf}
-                        onClick={async () => {
-                          try {
-                            setIsSubmitting(true);
-                            setErrorMsg('');
-                            await onMarkPaid(invoice.id);
-                            onClose();
-                          } catch (err: any) {
-                            setErrorMsg(err.message || 'Error al registrar el cobro.');
-                          } finally {
-                            setIsSubmitting(false);
-                          }
-                        }}
+                        onClick={() => setShowPaymentDateModal(true)}
                         className="flex w-full items-center justify-center gap-2 rounded-xl bg-white border border-black/[0.08] px-4 py-2.5 text-[14px] font-medium text-[#1D1D1F] shadow-[0_1px_3px_rgba(0,0,0,0.03)] transition-colors hover:bg-black/[0.03] disabled:opacity-50"
                       >
                         {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4 text-[#1D7A3F]" />}
@@ -1875,18 +1936,7 @@ export function InvoiceEditorModal({
                       <button
                         type="button"
                         disabled={isSubmitting || isGeneratingPdf}
-                        onClick={async () => {
-                          try {
-                            setIsSubmitting(true);
-                            setErrorMsg('');
-                            await onMarkPaid(invoice.id);
-                            onClose();
-                          } catch (err: any) {
-                            setErrorMsg(err.message || 'Error al registrar el cobro.');
-                          } finally {
-                            setIsSubmitting(false);
-                          }
-                        }}
+                        onClick={() => setShowPaymentDateModal(true)}
                         className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#E8F8EE] border border-[#1D7A3F]/20 px-4 py-2.5 text-[14px] font-semibold text-[#1D7A3F] shadow-[0_1px_2px_rgba(29,122,63,0.1)] transition-colors hover:bg-[#D5F3E0] disabled:opacity-50"
                       >
                         {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4 text-[#1D7A3F]" />}
@@ -2093,6 +2143,33 @@ export function InvoiceEditorModal({
           </div>
         </div>
       </div>
+
+      {invoice && (
+        <PaymentDateModal
+          isOpen={showPaymentDateModal}
+          mode="cobro"
+          documentNumber={invoice.number}
+          counterpartyName={clientNameInput || invoice.clientName}
+          counterpartyAccountCode={selectedClient?.accountCode}
+          amount={totals.total}
+          initialPaymentMethod={paymentMethod || invoice.paymentMethod}
+          onClose={() => setShowPaymentDateModal(false)}
+          onConfirm={async (paidDate, selectedMethod) => {
+            try {
+              setIsSubmitting(true);
+              setErrorMsg('');
+              await onMarkPaid(invoice.id, paidDate, selectedMethod);
+              setShowPaymentDateModal(false);
+              onClose();
+            } catch (err: any) {
+              setErrorMsg(err.message || 'Error al registrar el cobro.');
+              throw err;
+            } finally {
+              setIsSubmitting(false);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

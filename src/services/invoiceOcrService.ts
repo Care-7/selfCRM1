@@ -3,11 +3,28 @@ import type { Contact } from '../types';
 import { round2 } from '../utils/finance';
 import { normalizeTaxId } from './databaseErrors';
 
+export interface ExtractedExpenseLine {
+  description: string;
+  quantity: number;
+  unit_price: number;
+  vat_rate: number;
+  tax_base: number;
+}
+
 export interface ExtractedExpenseData {
   supplier_name: string;
   supplier_tax_id: string;
   supplier_invoice_number: string;
   issue_date: string;
+  due_date?: string | null;
+  payment_method?: string | null;
+  supplier_address?: string | null;
+  supplier_postal_code?: string | null;
+  supplier_city?: string | null;
+  supplier_email?: string | null;
+  supplier_phone?: string | null;
+  supplier_iban?: string | null;
+  lines?: ExtractedExpenseLine[];
   tax_base: number;
   vat_rate: number;
   vat_total: number;
@@ -163,8 +180,29 @@ export async function extractFunctionErrorMessage(error: any): Promise<string> {
   return 'Error al procesar el documento con el servicio de IA de Supabase. Revisa el archivo e inténtalo de nuevo.';
 }
 
+function sanitizeOptionalText(val: unknown): string | null {
+  if (val == null) return null;
+  const cleaned = String(val).trim();
+  if (!cleaned || cleaned.toLowerCase() === 'null' || cleaned.toLowerCase() === 'undefined') {
+    return null;
+  }
+  return cleaned;
+}
+
+function normalizeOptionalIsoDate(raw: unknown): string | null {
+  const clean = sanitizeOptionalText(raw);
+  if (!clean) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
+  const euMatch = clean.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (euMatch) {
+    return `${euMatch[3]}-${euMatch[2].padStart(2, '0')}-${euMatch[1].padStart(2, '0')}`;
+  }
+  return null;
+}
+
 /**
  * Normalizes raw OCR output from Gemini, handling null/undefined fields typical of tickets and receipts.
+ * Preserves payment_method strictly as null when not present in the document (never invents a value).
  */
 export function normalizeExtractedOcrData(raw: any): ExtractedExpenseData {
   if (!raw || typeof raw !== 'object') {
@@ -173,6 +211,15 @@ export function normalizeExtractedOcrData(raw: any): ExtractedExpenseData {
       supplier_tax_id: '',
       supplier_invoice_number: '',
       issue_date: new Date().toISOString().split('T')[0],
+      due_date: null,
+      payment_method: null,
+      supplier_address: null,
+      supplier_postal_code: null,
+      supplier_city: null,
+      supplier_email: null,
+      supplier_phone: null,
+      supplier_iban: null,
+      lines: [],
       tax_base: 0,
       vat_rate: 21,
       vat_total: 0,
@@ -219,11 +266,50 @@ export function normalizeExtractedOcrData(raw: any): ExtractedExpenseData {
     totalAmount = round2(taxBase + vatTotal - irpfTotal);
   }
 
+  const rawIban = sanitizeOptionalText(raw.supplier_iban);
+  const normalizedIban = rawIban ? rawIban.replace(/\s+/g, '').toUpperCase() : null;
+
+  const lines: ExtractedExpenseLine[] = [];
+  if (Array.isArray(raw.lines)) {
+    for (const item of raw.lines) {
+      if (!item || typeof item !== 'object') continue;
+      const desc = sanitizeOptionalText(item.description);
+      if (!desc) continue;
+      const qty = typeof item.quantity === 'number' && Number.isFinite(item.quantity) ? item.quantity : 1;
+      const unitPrice =
+        typeof item.unit_price === 'number' && Number.isFinite(item.unit_price)
+          ? round2(item.unit_price)
+          : 0;
+      const lineVatRate =
+        typeof item.vat_rate === 'number' && Number.isFinite(item.vat_rate) ? item.vat_rate : vatRate;
+      const lineBase =
+        typeof item.tax_base === 'number' && Number.isFinite(item.tax_base)
+          ? round2(item.tax_base)
+          : round2(qty * unitPrice);
+      lines.push({
+        description: desc,
+        quantity: qty,
+        unit_price: unitPrice,
+        vat_rate: lineVatRate,
+        tax_base: lineBase,
+      });
+    }
+  }
+
   return {
     supplier_name: String(raw.supplier_name ?? '').trim(),
     supplier_tax_id: normalizeTaxId(String(raw.supplier_tax_id ?? '')),
     supplier_invoice_number: String(raw.supplier_invoice_number ?? '').trim(),
-    issue_date: String(raw.issue_date || new Date().toISOString().split('T')[0]).trim(),
+    issue_date: normalizeOptionalIsoDate(raw.issue_date) || new Date().toISOString().split('T')[0],
+    due_date: normalizeOptionalIsoDate(raw.due_date),
+    payment_method: sanitizeOptionalText(raw.payment_method),
+    supplier_address: sanitizeOptionalText(raw.supplier_address),
+    supplier_postal_code: sanitizeOptionalText(raw.supplier_postal_code),
+    supplier_city: sanitizeOptionalText(raw.supplier_city),
+    supplier_email: sanitizeOptionalText(raw.supplier_email),
+    supplier_phone: sanitizeOptionalText(raw.supplier_phone),
+    supplier_iban: normalizedIban,
+    lines,
     tax_base: taxBase,
     vat_rate: vatRate,
     vat_total: vatTotal,

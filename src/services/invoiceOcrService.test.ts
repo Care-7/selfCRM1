@@ -242,5 +242,56 @@ test('normalizeExtractedOcrData handles tickets with null or missing fields safe
   assert.equal(normalizedNull.supplier_name, '');
   assert.equal(normalizedNull.total_amount, 0);
   assert.equal(normalizedNull.suggested_pgc_category, '629');
+  assert.equal(normalizedNull.payment_method, null);
+  assert.equal(normalizedNull.due_date, null);
+  assert.deepEqual(normalizedNull.lines, []);
 });
+
+test('normalizeExtractedOcrData extracts extended supplier details, due_date, lines and keeps payment_method null when unspecified', () => {
+  // 1. Document without payment_method -> strictly null (never invented)
+  const withoutMethod = normalizeExtractedOcrData({
+    supplier_name: 'Suministros Norte SL',
+    supplier_tax_id: 'B11223344',
+    supplier_invoice_number: 'SN-2026-88',
+    issue_date: '2026-12-01',
+    due_date: '31/12/2026',
+    payment_method: null,
+    supplier_address: 'Calle Serrano 100',
+    supplier_postal_code: '28006',
+    supplier_city: 'Madrid',
+    supplier_email: 'cobros@suministrosnorte.es',
+    supplier_phone: '+34 910 111 222',
+    supplier_iban: 'es91 2100 0418 4502 0005 1332',
+    tax_base: 500,
+    vat_rate: 21,
+    vat_total: 105,
+    total_amount: 605,
+    lines: [
+      { description: 'Servicio mantenimiento anual', quantity: 1, unit_price: 500, vat_rate: 21, tax_base: 500 },
+    ],
+  });
+
+  assert.equal(withoutMethod.payment_method, null, 'Unspecified payment_method must stay null');
+  assert.equal(withoutMethod.due_date, '2026-12-31', 'DD/MM/YYYY due_date must normalize to YYYY-MM-DD');
+  assert.equal(withoutMethod.supplier_address, 'Calle Serrano 100');
+  assert.equal(withoutMethod.supplier_postal_code, '28006');
+  assert.equal(withoutMethod.supplier_city, 'Madrid');
+  assert.equal(withoutMethod.supplier_email, 'cobros@suministrosnorte.es');
+  assert.equal(withoutMethod.supplier_phone, '+34 910 111 222');
+  assert.equal(withoutMethod.supplier_iban, 'ES9121000418450200051332');
+  assert.equal(withoutMethod.lines?.length, 1);
+  assert.equal(withoutMethod.lines?.[0].description, 'Servicio mantenimiento anual');
+
+  // 2. Document WITH explicit payment_method -> preserved accurately
+  const withMethod = normalizeExtractedOcrData({
+    supplier_name: 'Telefónica España SAU',
+    payment_method: 'Domiciliación bancaria',
+    tax_base: 100,
+    vat_rate: 21,
+    vat_total: 21,
+    total_amount: 121,
+  });
+  assert.equal(withMethod.payment_method, 'Domiciliación bancaria');
+});
+
 

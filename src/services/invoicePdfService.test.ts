@@ -255,4 +255,40 @@ test('generateInvoicePdf includes full issuer fiscal address (snapshot and fallb
   );
 });
 
+test('generateInvoicePdf prints Forma de pago ONLY when paymentMethod is specified and encodes Spanish tildes cleanly', () => {
+  const blankMethodInvoice = createMockInvoice({
+    paymentMethod: undefined,
+    notes: 'Operación económica sujeta a régimen general · Dirección técnica',
+  });
+  const blankDoc = generateInvoicePdf(blankMethodInvoice, { verifactuEnabled: false });
+  const blankRaw = Buffer.from(
+    blankDoc.output('datauristring').split(',')[1],
+    'base64'
+  ).toString('latin1');
+
+  assert.equal(
+    blankRaw.includes('Forma de pago:'),
+    false,
+    'PDF must NOT print "Forma de pago:" when paymentMethod is blank/undefined'
+  );
+  assert.ok(blankRaw.includes('Fecha de emisión:'), 'PDF must include accented Fecha de emisión');
+  assert.ok(blankRaw.includes('Página 1 de 1'), 'PDF footer must include accented Página');
+  assert.equal(blankRaw.includes('\x00F\x00'), false, 'Invoice PDF must not trigger broken UTF-16BE mode');
+
+  const withMethodInvoice = createMockInvoice({
+    paymentMethod: 'Transferencia bancaria',
+  });
+  const withDoc = generateInvoicePdf(withMethodInvoice, { verifactuEnabled: false });
+  const withRaw = Buffer.from(
+    withDoc.output('datauristring').split(',')[1],
+    'base64'
+  ).toString('latin1');
+
+  assert.ok(
+    withRaw.includes('Forma de pago: Transferencia bancaria'),
+    'PDF must print Forma de pago when paymentMethod is provided'
+  );
+});
+
+
 

@@ -120,9 +120,16 @@ export function receivedInvoiceRowToReceivedInvoice(
     supplierId: row.supplier_id || '',
     supplierName: supplierSnapshot?.name || 'Proveedor desconocido',
     supplierNif: supplierSnapshot?.tax_id || '',
+    supplierAddress: supplierSnapshot?.address || undefined,
+    supplierPostalCode: supplierSnapshot?.postal_code || undefined,
+    supplierCity: supplierSnapshot?.city || undefined,
+    supplierEmail: supplierSnapshot?.email || undefined,
+    supplierPhone: supplierSnapshot?.phone || undefined,
+    supplierIban: supplierSnapshot?.iban || undefined,
     activity: activityName as ActivityType,
     activityId: row.activity_id || undefined,
     issueDate: row.issue_date,
+    dueDate: row.due_date || undefined,
     accountingDate: row.accounting_date || row.issue_date,
     concept: row.description || pgcName,
     pgcAccountCode: pgcCode,
@@ -138,7 +145,7 @@ export function receivedInvoiceRowToReceivedInvoice(
     deductibleExpenseAmount: deductibleExpense,
     paymentStatus: row.payment_status,
     paidAt: row.paid_at,
-    paymentMethod: row.payment_method,
+    paymentMethod: row.payment_method?.trim() || null,
     attachmentPath: row.attachment_path,
     attachmentName: row.attachment_name,
     notes: row.notes,
@@ -166,16 +173,25 @@ export function receivedInvoiceToCreateInput(
   const paymentStatus: ReceivedInvoicePaymentStatus =
     invoice.paymentStatus || (invoice.status === 'Contabilizada' ? 'paid' : 'pending');
 
+  const supplierSnapshot: CreateReceivedInvoiceInput['supplier_snapshot'] = {
+    name: invoice.supplierName.trim(),
+    tax_id: invoice.supplierNif.trim().toUpperCase(),
+  };
+  if (invoice.supplierAddress?.trim()) supplierSnapshot.address = invoice.supplierAddress.trim();
+  if (invoice.supplierPostalCode?.trim()) supplierSnapshot.postal_code = invoice.supplierPostalCode.trim();
+  if (invoice.supplierCity?.trim()) supplierSnapshot.city = invoice.supplierCity.trim();
+  if (invoice.supplierEmail?.trim()) supplierSnapshot.email = invoice.supplierEmail.trim();
+  if (invoice.supplierPhone?.trim()) supplierSnapshot.phone = invoice.supplierPhone.trim();
+  if (invoice.supplierIban?.trim()) supplierSnapshot.iban = invoice.supplierIban.trim().toUpperCase();
+
   return {
     organization_id: organizationId,
     activity_id: invoice.activityId || null,
     supplier_id: invoice.supplierId || null,
-    supplier_snapshot: {
-      name: invoice.supplierName.trim(),
-      tax_id: invoice.supplierNif.trim().toUpperCase(),
-    },
+    supplier_snapshot: supplierSnapshot,
     supplier_invoice_number: invoice.number.trim(),
     issue_date: invoice.issueDate,
+    due_date: invoice.dueDate?.trim() || null,
     accounting_date: invoice.accountingDate || invoice.issueDate,
     expense_category: invoice.pgcAccountCode || '629',
     description: invoice.concept.trim(),
@@ -190,7 +206,7 @@ export function receivedInvoiceToCreateInput(
     deductible_expense_pct: invoice.deductibleExpensePct ?? 100,
     payment_status: paymentStatus,
     paid_at: paymentStatus === 'paid' ? (invoice.paidAt || new Date().toISOString()) : null,
-    payment_method: invoice.paymentMethod || null,
+    payment_method: invoice.paymentMethod?.trim() || null,
     attachment_path: invoice.attachmentPath || null,
     attachment_name: invoice.attachmentName || null,
     notes: invoice.notes || null,

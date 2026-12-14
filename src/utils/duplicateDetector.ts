@@ -4,7 +4,7 @@ import type {
   ReceivedInvoice,
 } from '../types';
 import type { PgcJournalEntry } from './pgcAccounting';
-import { formatCurrency, round2 } from './finance';
+import { formatCurrency, getIssuedInvoiceTotals, round2 } from './finance';
 
 export interface DuplicateJournalMatch {
   existingId: string;
@@ -343,4 +343,319 @@ export function findDuplicateIssuedInvoice(
   result.existingId = first.existingId;
 
   return isSingleArg ? Object.assign(first, { matches }) : result;
+}
+
+export interface CrossJournalDuplicateMatch {
+  entryId: string;
+  date: string;
+  documentNumber: string;
+  concept: string;
+  amount: number;
+  confidence: 'high' | 'medium';
+  reason: string;
+}
+
+function getManualEntryTotalDebit(entry: ManualJournalEntry): number {
+  const rawLines = Array.isArray(entry.lines) ? entry.lines : [];
+  if (rawLines.length > 0) {
+    const sum = rawLines.reduce((acc, l) => acc + (Number(l.debit ?? l.debe) || 0), 0);
+    return round2(sum);
+  }
+  return round2(Number(entry.totalDebit ?? entry.totalDebe) || 0);
+}
+
+function getManualEntryAccounts(entry: ManualJournalEntry): string[] {
+  const rawLines = Array.isArray(entry.lines) ? entry.lines : [];
+  return rawLines
+    .map((l) => String(l.accountCode ?? l.account_code ?? '').trim())
+    .filter(Boolean);
+}
+
+function getManualEntryDate(entry: ManualJournalEntry): string {
+  return String(entry.date || entry.entryDate || '').slice(0, 10);
+}
+
+function normalizeDocToken(val?: string | null): string {
+  return String(val ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s._/-]/g, '');
+}
+
+function conceptContainsDocumentNumber(concept: string, docNumber: string): boolean {
+  const cleanDoc = String(docNumber ?? '').trim().toUpperCase();
+  if (cleanDoc.length < 3) return false;
+  const upperConcept = String(concept ?? '').toUpperCase();
+  if (upperConcept.includes(cleanDoc)) return true;
+
+  const compactDoc = normalizeDocToken(cleanDoc);
+  if (compactDoc.length < 4) return false;
+  const compactConcept = normalizeDocToken(upperConcept);
+  return compactConcept.includes(compactDoc);
+}
+
+/**
+ * Checks whether an issued invoice duplicates a prior manual or imported journal entry.
+ */
+export function findCrossDuplicateJournalForIssued(
+  candidate: {
+    invoiceNumber?: string;
+    issueDate: string;
+    totalAmount: number;
+    clientName?: string;
+  },
+  manualEntries: ManualJournalEntry[]
+): CrossJournalDuplicateMatch[] {
+  if (!Array.isArray(manualEntries) || manualEntries.length === 0) return [];
+
+  const candNum = normalizeDocToken(candidate.invoiceNumber);
+  const candDate = String(candidate.issueDate || '').slice(0, 10);
+  const candTotal = round2(Number(candidate.totalAmount || 0));
+
+  const matches: CrossJournalDuplicateMatch[] = [];
+
+  for (const entry of manualEntries) {
+    const entryDate = getManualEntryDate(entry);
+    const entryDoc = normalizeDocToken(entry.documentNumber);
+    const entryConcept = String(entry.concept ?? '').trim();
+    const entryTotal = getManualEntryTotalDebit(entry);
+    const accounts = getManualEntryAccounts(entry);
+
+    const hasIssuedAccount = accounts.some(
+      (c) => c.startsWith('430') || c.startsWith('7')
+    );
+
+    const sameDocNumber = Boolean(candNum && entryDoc && candNum === entryDoc);
+    const docInConcept = Boolean(
+      candidate.invoiceNumber && conceptContainsDocumentNumber(entryConcept, candidate.invoiceNumber)
+    );
+    const sameDate = Boolean(candDate && entryDate && candDate === entryDate);
+    const sameAmount = candTotal > 0 && Math.abs(entryTotal - candTotal) <= 0.05;
+
+    if (sameDocNumber || (docInConcept && (sameAmount || hasIssuedAccount))) {
+      matches.push({
+        entryId: entry.id,
+        date: entryDate,
+        documentNumber: entry.documentNumber || '',
+        concept: entryConcept,
+        amount: entryTotal,
+        confidence: 'high',
+        reason: `Existe un asiento contable previo (${entryDate}) con el mismo nº de factura (${entry.documentNumber || candidate.invoiceNumber}).`,
+      });
+    } else if (sameDate && sameAmount && hasIssuedAccount) {
+      matches.push({
+        entryId: entry.id,
+        date: entryDate,
+        documentNumber: entry.documentNumber || '',
+        concept: entryConcept,
+        amount: entryTotal,
+        confidence: 'medium',
+        reason: `Existe un asiento contable previo en la misma fecha (${entryDate}) con importe idéntico (${formatCurrency(entryTotal)}) en cuentas de clientes/ingresos.`,
+      });
+    }
+  }
+
+  return matches;
+}
+
+/**
+ * Checks whether a received expense invoice duplicates a prior manual or imported journal entry.
+ */
+export function findCrossDuplicateJournalForReceived(
+  candidate: {
+    invoiceNumber?: string;
+    issueDate: string;
+    accountingDate?: string;
+    totalAmount: number;
+    supplierName?: string;
+  },
+  manualEntries: ManualJournalEntry[]
+): CrossJournalDuplicateMatch[] {
+  if (!Array.isArray(manualEntries) || manualEntries.length === 0) return [];
+
+  const candNum = normalizeDocToken(candidate.invoiceNumber);
+  const candIssueDate = String(candidate.issueDate || '').slice(0, 10);
+  const candAccDate = String(candidate.accountingDate || candidate.issueDate || '').slice(0, 10);
+  const candTotal = round2(Number(candidate.totalAmount || 0));
+
+  const matches: CrossJournalDuplicateMatch[] = [];
+
+  for (const entry of manualEntries) {
+    const entryDate = getManualEntryDate(entry);
+    const entryDoc = normalizeDocToken(entry.documentNumber);
+    const entryConcept = String(entry.concept ?? '').trim();
+    const entryTotal = getManualEntryTotalDebit(entry);
+    const accounts = getManualEntryAccounts(entry);
+
+    const hasReceivedAccount = accounts.some(
+      (c) => c.startsWith('410') || c.startsWith('400') || c.startsWith('6')
+    );
+
+    const sameDocNumber = Boolean(candNum && entryDoc && candNum === entryDoc);
+    const docInConcept = Boolean(
+      candidate.invoiceNumber && conceptContainsDocumentNumber(entryConcept, candidate.invoiceNumber)
+    );
+    const sameDate = Boolean(
+      entryDate && (entryDate === candIssueDate || entryDate === candAccDate)
+    );
+    const sameAmount = candTotal > 0 && Math.abs(entryTotal - candTotal) <= 0.05;
+
+    if (sameDocNumber || (docInConcept && (sameAmount || hasReceivedAccount))) {
+      matches.push({
+        entryId: entry.id,
+        date: entryDate,
+        documentNumber: entry.documentNumber || '',
+        concept: entryConcept,
+        amount: entryTotal,
+        confidence: 'high',
+        reason: `Existe un asiento contable previo (${entryDate}) con el mismo nº de documento (${entry.documentNumber || candidate.invoiceNumber}).`,
+      });
+    } else if (sameDate && sameAmount && hasReceivedAccount) {
+      matches.push({
+        entryId: entry.id,
+        date: entryDate,
+        documentNumber: entry.documentNumber || '',
+        concept: entryConcept,
+        amount: entryTotal,
+        confidence: 'medium',
+        reason: `Existe un asiento contable previo en la misma fecha (${entryDate}) con importe idéntico (${formatCurrency(entryTotal)}) en cuentas de proveedores/gastos.`,
+      });
+    }
+  }
+
+  return matches;
+}
+
+export interface DuplicateFlagsResult {
+  /** Map of IssuedInvoice.id -> explanatory duplicate reason */
+  issued: Record<string, string>;
+  /** Map of ReceivedInvoice.id -> explanatory duplicate reason */
+  received: Record<string, string>;
+  /** Map of journal entry id (ManualJournalEntry.id or auto-generated `entry-iss-*`/`entry-exp-*`) -> reason */
+  journal: Record<string, string>;
+}
+
+/**
+ * Pure scanner across issued invoices, received expenses, and manual/imported journal entries.
+ * Flags all suspicious duplicates (same-type and cross-duplicates with manual entries).
+ */
+export function detectDuplicateFlags(
+  issuedInvoices: IssuedInvoice[],
+  receivedInvoices: ReceivedInvoice[],
+  manualEntries: ManualJournalEntry[] = []
+): DuplicateFlagsResult {
+  const safeIssued = Array.isArray(issuedInvoices) ? issuedInvoices : [];
+  const safeReceived = Array.isArray(receivedInvoices) ? receivedInvoices : [];
+  const safeManual = Array.isArray(manualEntries) ? manualEntries : [];
+
+  const issued: Record<string, string> = {};
+  const received: Record<string, string> = {};
+  const journal: Record<string, string> = {};
+
+  // 1. Issued invoices vs issued invoices & manual entries
+  for (const inv of safeIssued) {
+    const totals = getIssuedInvoiceTotals(inv);
+    const invDups = findDuplicateIssuedInvoice(
+      {
+        clientId: inv.clientId,
+        clientNif: inv.clientNif,
+        clientName: inv.clientName,
+        invoiceNumber: inv.number,
+        issueDate: inv.issueDate,
+        totalAmount: totals.total,
+        currentInvoiceId: inv.id,
+      },
+      safeIssued
+    );
+    if (Array.isArray(invDups) && invDups.length > 0) {
+      const reason = `Duplicada con factura ${invDups[0].number} (${invDups[0].reason})`;
+      issued[inv.id] = reason;
+      journal[`entry-inv-${inv.id}`] = reason;
+    }
+
+    const crossDups = findCrossDuplicateJournalForIssued(
+      {
+        invoiceNumber: inv.number,
+        issueDate: inv.issueDate,
+        totalAmount: totals.total,
+        clientName: inv.clientName,
+      },
+      safeManual
+    );
+    if (crossDups.length > 0) {
+      const reason = crossDups[0].reason;
+      if (!issued[inv.id]) issued[inv.id] = reason;
+      journal[`entry-inv-${inv.id}`] = reason;
+      for (const m of crossDups) {
+        journal[m.entryId] = `Posible duplicado con la factura emitida ${inv.number} (${inv.clientName}).`;
+      }
+    }
+  }
+
+  // 2. Received expenses vs received expenses & manual entries
+  for (const exp of safeReceived) {
+    const expTotal =
+      exp.totalAmount != null
+        ? round2(exp.totalAmount)
+        : round2(
+            Number(exp.baseAmount || 0) *
+              (1 + Number(exp.ivaRate || 0) / 100 - Number(exp.irpfRetainedRate || 0) / 100)
+          );
+
+    const expDups = findDuplicateReceivedInvoice(
+      {
+        supplierNif: exp.supplierNif,
+        supplierName: exp.supplierName,
+        invoiceNumber: exp.number,
+        issueDate: exp.issueDate,
+        totalAmount: expTotal,
+        currentInvoiceId: exp.id,
+      },
+      safeReceived
+    );
+    if (Array.isArray(expDups) && expDups.length > 0) {
+      const reason = `Duplicado con gasto ${expDups[0].number} (${expDups[0].reason})`;
+      received[exp.id] = reason;
+      journal[`entry-exp-${exp.id}`] = reason;
+    }
+
+    const crossDups = findCrossDuplicateJournalForReceived(
+      {
+        invoiceNumber: exp.number,
+        issueDate: exp.issueDate,
+        accountingDate: exp.accountingDate,
+        totalAmount: expTotal,
+        supplierName: exp.supplierName,
+      },
+      safeManual
+    );
+    if (crossDups.length > 0) {
+      const reason = crossDups[0].reason;
+      if (!received[exp.id]) received[exp.id] = reason;
+      journal[`entry-exp-${exp.id}`] = reason;
+      for (const m of crossDups) {
+        journal[m.entryId] = `Posible duplicado con la factura recibida ${exp.number} (${exp.supplierName}).`;
+      }
+    }
+  }
+
+  // 3. Manual entries vs manual entries
+  for (const entry of safeManual) {
+    if (journal[entry.id]) continue;
+    const entryDups = findDuplicateJournalEntries(
+      {
+        date: getManualEntryDate(entry),
+        concept: entry.concept,
+        documentNumber: entry.documentNumber,
+        lines: entry.lines || [],
+        currentEntryId: entry.id,
+      },
+      safeManual
+    );
+    if (entryDups.length > 0) {
+      journal[entry.id] = entryDups[0].reason;
+    }
+  }
+
+  return { issued, received, journal };
 }

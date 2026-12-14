@@ -24,6 +24,7 @@ import type {
   DocumentType,
   IssuedInvoice,
   IssuedInvoiceStatus,
+  ManualJournalEntry,
   ReceivedInvoice,
 } from '../types';
 import {
@@ -38,6 +39,7 @@ import {
   type MinimalVerifactuInvoice,
   type ChainVerificationResult,
 } from '../utils/verifactu';
+import { detectDuplicateFlags } from '../utils/duplicateDetector';
 import { matchClientForInvoice } from '../utils/clientReports';
 import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { SegmentedControl } from '../components/SegmentedControl';
@@ -53,6 +55,7 @@ interface InvoicesPageProps {
   onChangeTab: (tab: InvoicesTab) => void;
   issuedInvoices: IssuedInvoice[];
   receivedInvoices: ReceivedInvoice[];
+  manualEntries?: ManualJournalEntry[];
   clients?: Contact[];
   activityFilter: ActivityFilter;
   veriFactuEnabled?: boolean;
@@ -84,6 +87,7 @@ export function InvoicesPage({
   onChangeTab,
   issuedInvoices,
   receivedInvoices,
+  manualEntries = [],
   clients = [],
   activityFilter,
   veriFactuEnabled = false,
@@ -104,6 +108,11 @@ export function InvoicesPage({
   const [chainStatus, setChainStatus] = useState<ChainVerificationResult | null>(null);
   const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
   const [isInvoicesPdfModalOpen, setIsInvoicesPdfModalOpen] = useState(false);
+
+  const duplicateFlags = useMemo(
+    () => detectDuplicateFlags(issuedInvoices, receivedInvoices, manualEntries),
+    [issuedInvoices, receivedInvoices, manualEntries]
+  );
 
   const handleSort = (field: InvoiceSortField) => {
     if (sortField === field) {
@@ -544,13 +553,24 @@ export function InvoicesPage({
                       >
                         {/* Number */}
                         <td className="py-4 pl-6 pr-4 whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => onSelectIssuedInvoice(inv)}
-                            className="font-mono text-[13px] font-semibold text-[#1D1D1F] group-hover:text-[#0071E3] transition-colors"
-                          >
-                            {inv.number}
-                          </button>
+                          <div className="flex flex-col items-start gap-1">
+                            <button
+                              type="button"
+                              onClick={() => onSelectIssuedInvoice(inv)}
+                              className="font-mono text-[13px] font-semibold text-[#1D1D1F] group-hover:text-[#0071E3] transition-colors"
+                            >
+                              {inv.number}
+                            </button>
+                            {duplicateFlags.issued[inv.id] && (
+                              <span
+                                title={duplicateFlags.issued[inv.id]}
+                                className="inline-flex items-center gap-1 rounded-full bg-[#FFF2F2] border border-[#FFB8B8] px-2 py-0.5 text-[10.5px] font-semibold text-[#C92A2A]"
+                              >
+                                <AlertTriangle className="h-3 w-3 shrink-0" />
+                                Posible duplicado
+                              </span>
+                            )}
+                          </div>
                         </td>
 
                         {/* Client & Activity */}
@@ -881,14 +901,25 @@ export function InvoicesPage({
                       }`}
                     >
                       <td className="py-4 pl-6 pr-4 font-mono text-[13px] font-medium text-[#1D1D1F] whitespace-nowrap">
-                        <div className="flex items-center gap-2">
-                          <span>{rec.number}</span>
-                          {rec.attachmentPath && (
+                        <div className="flex flex-col items-start gap-1">
+                          <div className="flex items-center gap-2">
+                            <span>{rec.number}</span>
+                            {rec.attachmentPath && (
+                              <span
+                                title="Justificante adjunto en almacenamiento privado"
+                                className="inline-flex items-center rounded-md bg-[#0071E3]/[0.08] p-1 text-[#0071E3]"
+                              >
+                                <FileCheck2 className="h-3 w-3" />
+                              </span>
+                            )}
+                          </div>
+                          {duplicateFlags.received[rec.id] && (
                             <span
-                              title="Justificante adjunto en almacenamiento privado"
-                              className="inline-flex items-center rounded-md bg-[#0071E3]/[0.08] p-1 text-[#0071E3]"
+                              title={duplicateFlags.received[rec.id]}
+                              className="inline-flex items-center gap-1 rounded-full bg-[#FFF2F2] border border-[#FFB8B8] px-2 py-0.5 font-sans text-[10.5px] font-semibold text-[#C92A2A]"
                             >
-                              <FileCheck2 className="h-3 w-3" />
+                              <AlertTriangle className="h-3 w-3 shrink-0" />
+                              Posible duplicado
                             </span>
                           )}
                         </div>

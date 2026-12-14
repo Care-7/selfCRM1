@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { Menu, CheckCircle2 } from 'lucide-react';
 import type {
   ActivityFilter,
@@ -587,6 +587,7 @@ function MainApp() {
             issue_date: saved.issueDate,
             due_date: saved.dueDate || null,
             payment_status: saved.status === 'Cobrada' ? 'paid' : 'pending',
+            payment_method: saved.paymentMethod?.trim() || null,
             notes: saved.notes || null,
             rectified_invoice_id: rectifiedInvoiceId || saved.rectifiedInvoiceId || null,
             rectification_reason: rectificationReason || saved.rectificationReason || null,
@@ -637,6 +638,7 @@ function MainApp() {
           issue_date: saved.issueDate,
           due_date: saved.dueDate || null,
           payment_status: saved.status === 'Cobrada' ? 'paid' : 'pending',
+          payment_method: saved.paymentMethod?.trim() || null,
           notes: saved.notes || null,
           rectified_invoice_id: rectifiedInvoiceId || saved.rectifiedInvoiceId || null,
           rectification_reason: rectificationReason || saved.rectificationReason || null,
@@ -692,27 +694,49 @@ function MainApp() {
     }
   };
 
-  const handleMarkInvoicePaid = async (invoiceId: string) => {
+  const handleMarkInvoicePaid = async (
+    invoiceId: string,
+    paidDate?: string,
+    paymentMethod?: string
+  ) => {
+    const cleanDate = paidDate && /^\d{4}-\d{2}-\d{2}$/.test(paidDate) ? paidDate : undefined;
+    const paidAtIso = cleanDate ? `${cleanDate}T12:00:00.000Z` : new Date().toISOString();
+    const cleanMethod = paymentMethod !== undefined ? paymentMethod.trim() || null : undefined;
+
     if (isConfigured) {
       if (!session || !organization?.id) {
         throw new Error('No hay una organización activa en Supabase.');
       }
-      const row = await updateInvoicePaymentStatus(invoiceId, organization.id, 'paid');
+      const row = await updateInvoicePaymentStatus(
+        invoiceId,
+        organization.id,
+        'paid',
+        paidAtIso,
+        cleanMethod
+      );
       const mapped = invoiceRowToIssuedInvoice(row, activities);
       setIssuedInvoices((prev) =>
         prev.map((inv) => (inv.id === invoiceId ? mapped : inv))
       );
-      showToast(`Cobro de ${mapped.number} registrado y asiento contable generado (572 → 430).`);
+      showToast(
+        `Cobro de ${mapped.number} registrado (${cleanDate || paidAtIso.slice(0, 10)}) y asiento contable generado (572 → 430).`
+      );
     } else {
-      const nowIso = new Date().toISOString();
       const target = issuedInvoices.find((inv) => inv.id === invoiceId);
       setIssuedInvoices((prev) =>
         prev.map((inv) =>
-          inv.id === invoiceId ? { ...inv, status: 'Cobrada', paidAt: nowIso } : inv
+          inv.id === invoiceId
+            ? {
+                ...inv,
+                status: 'Cobrada',
+                paidAt: paidAtIso,
+                paymentMethod: cleanMethod !== undefined ? cleanMethod || undefined : inv.paymentMethod,
+              }
+            : inv
         )
       );
       showToast(
-        `Cobro de ${target?.number || 'factura'} registrado y asiento contable generado (572 → 430).`
+        `Cobro de ${target?.number || 'factura'} registrado (${cleanDate || paidAtIso.slice(0, 10)}) y asiento contable generado (572 → 430).`
       );
     }
   };
@@ -845,6 +869,18 @@ function MainApp() {
     showToast(`Borrador duplicado a partir de ${source.number}.`);
   };
 
+  const usedAccountCodes = useMemo(() => {
+    const codes = new Set<string>();
+    for (const entry of manualEntries) {
+      if (!Array.isArray(entry.lines)) continue;
+      for (const line of entry.lines) {
+        const code = String(line.accountCode ?? line.account_code ?? '').trim();
+        if (code) codes.add(code);
+      }
+    }
+    return Array.from(codes);
+  }, [manualEntries]);
+
   const handleSaveReceivedExpense = async (expense: ReceivedInvoice, file?: File | null) => {
     const isNew = !expenseModal.expense;
 
@@ -856,6 +892,21 @@ function MainApp() {
         (normNif && normalizeTaxId(s.nif || '') === normNif) ||
         (!normNif && normName && (s.name || '').trim().toLowerCase() === normName)
     );
+
+    // Validate edited supplierAccountCode is not duplicated on another supplier
+    const desiredAccountCode = expense.supplierAccountCode?.trim() || '';
+    if (desiredAccountCode) {
+      const conflictingSupplier = suppliers.find(
+        (s) =>
+          s.id !== matchedSupplier?.id &&
+          s.accountCode?.trim() === desiredAccountCode
+      );
+      if (conflictingSupplier) {
+        throw new Error(
+          `La subcuenta PGC ${desiredAccountCode} ya está asignada al proveedor «${conflictingSupplier.name}». Introduce otra subcuenta libre.`
+        );
+      }
+    }
 
     const matchedAct = activities.find(
       (a) => a.id === expense.activityId || a.name === expense.activity
@@ -876,15 +927,23 @@ function MainApp() {
         throw new Error('No hay una organización activa o sesión válida en Supabase.');
       }
 
-      // Case A: Supplier does not exist yet -> auto-create with next PGC subaccount (410xxxx / 400xxxx)
+      // Case A: Supplier does not exist yet -> auto-create with edited or next free PGC subaccount + OCR details
       if (!matchedSupplier && (expense.supplierName || '').trim()) {
-        const nextAccountCode = generateNextSupplierAccountCode(suppliers, expense.pgcAccountCode);
+        const nextAccountCode =
+          desiredAccountCode ||
+          generateNextSupplierAccountCode(suppliers, expense.pgcAccountCode, usedAccountCodes);
         const createdRow = await createSupplier({
           organization_id: organization.id,
           activity_id: supplierActivityId,
           name: expense.supplierName.trim(),
           tax_id: normNif || null,
           account_code: nextAccountCode,
+          address: expense.supplierAddress?.trim() || null,
+          postal_code: expense.supplierPostalCode?.trim() || null,
+          city: expense.supplierCity?.trim() || null,
+          email: expense.supplierEmail?.trim() || null,
+          phone: expense.supplierPhone?.trim() || null,
+          iban: expense.supplierIban?.trim().toUpperCase() || null,
           default_vat_rate: expense.ivaRate ?? 21,
           default_irpf_rate: expense.irpfRetainedRate ?? 0,
           default_expense_category: expense.pgcAccountCode || '629',
@@ -894,18 +953,53 @@ function MainApp() {
         setSuppliers((prev) => [mappedSupplier, ...prev]);
         resolvedSupplierId = mappedSupplier.id;
         createdSupplierForToast = mappedSupplier;
-      } else if (matchedSupplier && !matchedSupplier.accountCode?.trim()) {
-        // Case B: Supplier exists without accountCode -> assign next PGC subaccount
-        const nextAccountCode = generateNextSupplierAccountCode(suppliers, expense.pgcAccountCode);
-        const updatedRow = await updateSupplier(matchedSupplier.id, organization.id, {
-          account_code: nextAccountCode,
-        });
-        const mappedSupplier = supplierRowToContact(updatedRow, activities);
-        setSuppliers((prev) =>
-          prev.map((s) => (s.id === matchedSupplier.id ? mappedSupplier : s))
-        );
+      } else if (matchedSupplier) {
+        // Case B: Existing supplier -> update subaccount (if missing or user edited it) and fill missing OCR details
+        const supplierPatch: Record<string, any> = {};
+        let assignedAccountCode = false;
+
+        if (desiredAccountCode && desiredAccountCode !== (matchedSupplier.accountCode?.trim() || '')) {
+          supplierPatch.account_code = desiredAccountCode;
+          assignedAccountCode = true;
+        } else if (!matchedSupplier.accountCode?.trim()) {
+          supplierPatch.account_code = generateNextSupplierAccountCode(
+            suppliers,
+            expense.pgcAccountCode,
+            usedAccountCodes
+          );
+          assignedAccountCode = true;
+        }
+
+        if (!matchedSupplier.address?.trim() && expense.supplierAddress?.trim()) {
+          supplierPatch.address = expense.supplierAddress.trim();
+        }
+        if (!matchedSupplier.postalCode?.trim() && expense.supplierPostalCode?.trim()) {
+          supplierPatch.postal_code = expense.supplierPostalCode.trim();
+        }
+        if (!matchedSupplier.city?.trim() && expense.supplierCity?.trim()) {
+          supplierPatch.city = expense.supplierCity.trim();
+        }
+        if (!matchedSupplier.email?.trim() && expense.supplierEmail?.trim()) {
+          supplierPatch.email = expense.supplierEmail.trim();
+        }
+        if (!matchedSupplier.phone?.trim() && expense.supplierPhone?.trim()) {
+          supplierPatch.phone = expense.supplierPhone.trim();
+        }
+        if (!matchedSupplier.iban?.trim() && expense.supplierIban?.trim()) {
+          supplierPatch.iban = expense.supplierIban.trim().toUpperCase();
+        }
+
+        if (Object.keys(supplierPatch).length > 0) {
+          const updatedRow = await updateSupplier(matchedSupplier.id, organization.id, supplierPatch);
+          const mappedSupplier = supplierRowToContact(updatedRow, activities);
+          setSuppliers((prev) =>
+            prev.map((s) => (s.id === matchedSupplier.id ? mappedSupplier : s))
+          );
+          if (assignedAccountCode) {
+            assignedAccountSupplierForToast = mappedSupplier;
+          }
+        }
         resolvedSupplierId = matchedSupplier.id;
-        assignedAccountSupplierForToast = mappedSupplier;
       }
 
       let attachmentPath = expense.attachmentPath || null;
@@ -957,15 +1051,21 @@ function MainApp() {
     } else {
       // In-memory demo mode fallback
       if (!matchedSupplier && (expense.supplierName || '').trim()) {
-        const nextAccountCode = generateNextSupplierAccountCode(suppliers, expense.pgcAccountCode);
+        const nextAccountCode =
+          desiredAccountCode ||
+          generateNextSupplierAccountCode(suppliers, expense.pgcAccountCode, usedAccountCodes);
         const createdDemoSupplier: Contact = {
           id: `sup-${Date.now()}`,
           kind: 'proveedor',
           name: expense.supplierName.trim(),
           nif: normNif || (expense.supplierNif || '').trim().toUpperCase(),
           accountCode: nextAccountCode,
-          email: '',
-          address: '',
+          address: expense.supplierAddress?.trim() || '',
+          postalCode: expense.supplierPostalCode?.trim() || undefined,
+          city: expense.supplierCity?.trim() || undefined,
+          email: expense.supplierEmail?.trim() || '',
+          phone: expense.supplierPhone?.trim() || undefined,
+          iban: expense.supplierIban?.trim().toUpperCase() || undefined,
           activity: expense.activity || defaultActivity,
           activityId: expense.activityId,
           defaultIva: expense.ivaRate ?? 21,
@@ -976,17 +1076,29 @@ function MainApp() {
         setSuppliers((prev) => [createdDemoSupplier, ...prev]);
         resolvedSupplierId = createdDemoSupplier.id;
         createdSupplierForToast = createdDemoSupplier;
-      } else if (matchedSupplier && !matchedSupplier.accountCode?.trim()) {
-        const nextAccountCode = generateNextSupplierAccountCode(suppliers, expense.pgcAccountCode);
+      } else if (matchedSupplier) {
+        const nextAccountCode =
+          desiredAccountCode ||
+          matchedSupplier.accountCode?.trim() ||
+          generateNextSupplierAccountCode(suppliers, expense.pgcAccountCode, usedAccountCodes);
+        const accountChanged = nextAccountCode !== (matchedSupplier.accountCode?.trim() || '');
         const updatedDemoSupplier: Contact = {
           ...matchedSupplier,
           accountCode: nextAccountCode,
+          address: matchedSupplier.address?.trim() || expense.supplierAddress?.trim() || '',
+          postalCode: matchedSupplier.postalCode?.trim() || expense.supplierPostalCode?.trim(),
+          city: matchedSupplier.city?.trim() || expense.supplierCity?.trim(),
+          email: matchedSupplier.email?.trim() || expense.supplierEmail?.trim() || '',
+          phone: matchedSupplier.phone?.trim() || expense.supplierPhone?.trim(),
+          iban: matchedSupplier.iban?.trim() || expense.supplierIban?.trim().toUpperCase(),
         };
         setSuppliers((prev) =>
           prev.map((s) => (s.id === matchedSupplier.id ? updatedDemoSupplier : s))
         );
         resolvedSupplierId = matchedSupplier.id;
-        assignedAccountSupplierForToast = updatedDemoSupplier;
+        if (accountChanged) {
+          assignedAccountSupplierForToast = updatedDemoSupplier;
+        }
       }
 
       const linkedExpense: ReceivedInvoice = {
@@ -1037,10 +1149,22 @@ function MainApp() {
     showToast(`Gasto «${expense.number}» eliminado.`);
   };
 
-  const handleToggleReceivedPaymentStatus = async (expense: ReceivedInvoice) => {
+  const handleToggleReceivedPaymentStatus = async (
+    expense: ReceivedInvoice,
+    paidDate?: string,
+    paymentMethod?: string
+  ) => {
     const nextPaymentStatus = expense.paymentStatus === 'paid' ? 'pending' : 'paid';
     const nextStatusLabel: ReceivedInvoiceStatus =
       nextPaymentStatus === 'paid' ? 'Contabilizada' : 'Pendiente';
+    const cleanDate = paidDate && /^\d{4}-\d{2}-\d{2}$/.test(paidDate) ? paidDate : undefined;
+    const paidAtIso =
+      nextPaymentStatus === 'paid'
+        ? cleanDate
+          ? `${cleanDate}T12:00:00.000Z`
+          : new Date().toISOString()
+        : null;
+    const cleanMethod = paymentMethod !== undefined ? paymentMethod.trim() || null : undefined;
     let savedNumber = expense.number;
 
     if (isConfigured) {
@@ -1050,24 +1174,31 @@ function MainApp() {
       const row = await updateReceivedInvoicePaymentStatus(
         expense.id,
         organization.id,
-        nextPaymentStatus
+        nextPaymentStatus,
+        paidAtIso,
+        cleanMethod
       );
       const mapped = receivedInvoiceRowToReceivedInvoice(row, activities);
       savedNumber = mapped.number;
       setReceivedInvoices((prev) => prev.map((r) => (r.id === expense.id ? mapped : r)));
     } else {
-      const nowIso = nextPaymentStatus === 'paid' ? new Date().toISOString() : null;
       setReceivedInvoices((prev) =>
         prev.map((r) =>
           r.id === expense.id
-            ? { ...r, status: nextStatusLabel, paymentStatus: nextPaymentStatus, paidAt: nowIso }
+            ? {
+                ...r,
+                status: nextStatusLabel,
+                paymentStatus: nextPaymentStatus,
+                paidAt: paidAtIso,
+                paymentMethod: cleanMethod !== undefined ? cleanMethod : r.paymentMethod,
+              }
             : r
         )
       );
     }
     showToast(
       nextPaymentStatus === 'paid'
-        ? `Gasto «${savedNumber}» marcado como pagado y asiento registrado (410 → 572).`
+        ? `Gasto «${savedNumber}» marcado como pagado (${cleanDate || paidAtIso?.slice(0, 10)}) y asiento registrado (410 → 572).`
         : `Gasto «${savedNumber}» marcado como pendiente.`
     );
   };
@@ -1804,6 +1935,7 @@ function MainApp() {
               onChangeTab={setInvoicesTab}
               issuedInvoices={issuedInvoices}
               receivedInvoices={receivedInvoices}
+              manualEntries={manualEntries}
               clients={clients}
               activityFilter={activityFilter}
               veriFactuEnabled={effectiveVeriFactuEnabled}
@@ -1873,6 +2005,8 @@ function MainApp() {
         contact={contactModal.contact}
         defaultActivity={defaultActivity}
         availableActivities={activities.map((a) => ({ id: a.id, name: a.name }))}
+        existingContacts={contactModal.kind === 'cliente' ? clients : suppliers}
+        usedAccountCodes={usedAccountCodes}
         issuedInvoices={issuedInvoices}
         receivedInvoices={receivedInvoices}
         onClose={() => setContactModal((prev) => ({ ...prev, open: false }))}
@@ -1897,6 +2031,8 @@ function MainApp() {
           clients={clients}
           allIssuedInvoices={issuedInvoices}
           allReceivedInvoices={receivedInvoices}
+          manualEntries={manualEntries}
+          usedAccountCodes={usedAccountCodes}
           activities={activities}
           defaultActivity={defaultActivity}
           veriFactuEnabled={effectiveVeriFactuEnabled}
@@ -1926,6 +2062,8 @@ function MainApp() {
           suppliers={suppliers}
           allReceivedInvoices={receivedInvoices}
           allIssuedInvoices={issuedInvoices}
+          manualEntries={manualEntries}
+          usedAccountCodes={usedAccountCodes}
           activities={activities}
           defaultActivity={defaultActivity}
           onClose={() => setExpenseModal({ open: false, expense: null })}

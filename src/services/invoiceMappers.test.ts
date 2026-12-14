@@ -407,3 +407,70 @@ test('non-optimistic invoice issuance guarantee: failures do not mutate state', 
   assert.equal(state[0].id, 'success-inv');
 });
 
+test('invoiceRowToIssuedInvoice maps payment_method as undefined when null/blank and preserves explicit values', () => {
+  const baseRow: IssuedInvoiceRow = {
+    id: 'pm-uuid-1',
+    organization_id: 'org-1',
+    activity_id: null,
+    client_id: null,
+    document_type: 'normal',
+    series: 'F-2026',
+    sequence_number: 10,
+    invoice_number: 'F-2026-0010',
+    issue_date: '2026-12-10',
+    due_date: '2027-01-09',
+    paid_at: null,
+    issuer_snapshot: { name: 'Emisor SL', tax_id: 'B12345678' },
+    client_snapshot: { name: 'Cliente SL', tax_id: 'B87654321' },
+    lines: [
+      {
+        id: 'l-pm-1',
+        description: 'Asesoría fiscal',
+        quantity: 1,
+        unit_price: 200,
+        vat_rate: 21,
+        irpf_rate: 0,
+        tax_base: 200,
+        vat_amount: 42,
+        irpf_amount: 0,
+        total: 242,
+      },
+    ],
+    tax_base: 200,
+    vat_total: 42,
+    irpf_total: 0,
+    total_amount: 242,
+    payment_status: 'pending',
+    payment_method: null,
+    notes: null,
+    verifactu_locked: false,
+    verifactu_hash: null,
+    verifactu_prev_hash: null,
+    verifactu_timestamp: null,
+    verifactu_qr_url: null,
+    verifactu_status: 'not_applicable',
+    rectified_invoice_id: null,
+    rectification_reason: null,
+    converted_from_id: null,
+    is_migrated: false,
+    created_at: '2026-12-10T10:00:00Z',
+    updated_at: '2026-12-10T10:00:00Z',
+  };
+
+  // Null -> undefined (blank)
+  const invNull = invoiceRowToIssuedInvoice(baseRow, []);
+  assert.equal(invNull.paymentMethod, undefined);
+
+  // Whitespace-only -> undefined (blank)
+  const invBlank = invoiceRowToIssuedInvoice({ ...baseRow, payment_method: '   ' }, []);
+  assert.equal(invBlank.paymentMethod, undefined);
+
+  // Explicit value -> preserved trimmed
+  const invExplicit = invoiceRowToIssuedInvoice(
+    { ...baseRow, payment_method: '  Transferencia bancaria  ' },
+    []
+  );
+  assert.equal(invExplicit.paymentMethod, 'Transferencia bancaria');
+});
+
+

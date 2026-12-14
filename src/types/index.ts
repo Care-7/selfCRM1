@@ -79,6 +79,7 @@ export interface IssuedInvoice {
   issueDate: string; // YYYY-MM-DD
   dueDate: string; // YYYY-MM-DD
   paidAt?: string; // ISO date or timestamp when marked paid
+  paymentMethod?: string; // Blank/undefined when not specified
   lines: InvoiceLine[];
   ivaRate: IvaRate;
   irpfRate: IrpfRate;
@@ -111,9 +112,17 @@ export interface ReceivedInvoice {
   supplierId: string;
   supplierName: string;
   supplierNif: string;
+  supplierAccountCode?: string;
+  supplierAddress?: string;
+  supplierPostalCode?: string;
+  supplierCity?: string;
+  supplierEmail?: string;
+  supplierPhone?: string;
+  supplierIban?: string;
   activity: ActivityType;
   activityId?: string;
   issueDate: string; // YYYY-MM-DD
+  dueDate?: string; // YYYY-MM-DD
   accountingDate?: string; // YYYY-MM-DD (registro/deducción contable)
   concept: string;
   pgcAccountCode: string;
@@ -134,7 +143,16 @@ export interface ReceivedInvoice {
   attachmentName?: string | null;
   notes?: string | null;
   lines?: any[];
-  supplierSnapshot?: { name: string; tax_id: string };
+  supplierSnapshot?: {
+    name: string;
+    tax_id: string;
+    address?: string;
+    postal_code?: string;
+    city?: string;
+    email?: string;
+    phone?: string;
+    iban?: string;
+  };
   isMigrated?: boolean;
   totalAmount?: number;
 }

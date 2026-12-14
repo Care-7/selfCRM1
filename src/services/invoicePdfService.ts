@@ -10,6 +10,7 @@ import {
   buildVerifactuQrUrl,
   generateQrMatrix,
 } from '../utils/verifactu';
+import { installWinAnsiTextSanitizer } from '../utils/pdfText';
 
 export interface GenerateInvoicePdfOptions {
   organizationName?: string;
@@ -53,11 +54,13 @@ export function generateInvoicePdf(
   invoice: IssuedInvoice,
   options?: GenerateInvoicePdfOptions
 ): jsPDF {
-  const doc = new jsPDF({
-    orientation: 'portrait',
-    unit: 'mm',
-    format: 'a4',
-  });
+  const doc = installWinAnsiTextSanitizer(
+    new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    })
+  );
 
   const pageWidth = 210;
   const pageHeight = 297;
@@ -403,11 +406,12 @@ export function generateInvoicePdf(
   const notesWidth = 88;
   let notesY = currentY + 2;
 
+  const paymentMethod = invoice.paymentMethod?.trim() || '';
   const paymentTerms =
     invoice.notes || (invoice as any).paymentTerms || (invoice as any).payment_terms || options?.notes;
   const iban = issuer.iban || options?.organizationIban;
 
-  if (iban || paymentTerms || invoice.dueDate) {
+  if (paymentMethod || iban || paymentTerms || invoice.dueDate) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7);
     doc.setTextColor(...colorMuted);
@@ -418,6 +422,11 @@ export function generateInvoicePdf(
     doc.setFontSize(8);
     doc.setTextColor(...colorSecondary);
 
+    if (paymentMethod) {
+      const pmLines = doc.splitTextToSize(`Forma de pago: ${paymentMethod}`, notesWidth) as string[];
+      doc.text(pmLines, notesX, notesY);
+      notesY += pmLines.length * 4.2;
+    }
     if (iban) {
       const ibanLines = doc.splitTextToSize(`IBAN: ${iban}`, notesWidth) as string[];
       doc.text(ibanLines, notesX, notesY);

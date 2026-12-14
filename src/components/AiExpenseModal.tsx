@@ -22,6 +22,7 @@ import type {
   IrpfRate,
   IvaRate,
   IssuedInvoice,
+  ManualJournalEntry,
   OcrSampleInvoice,
   ReceivedInvoice,
   ReceivedInvoiceStatus,
@@ -39,9 +40,12 @@ import {
   parseExpenseDocument,
   validateExtractedAmounts,
   matchSupplierByTaxId,
+  type ExtractedExpenseLine,
 } from '../services/invoiceOcrService';
 import {
+  findCrossDuplicateJournalForReceived,
   findDuplicateReceivedInvoice,
+  type CrossJournalDuplicateMatch,
   type DuplicateReceivedInvoiceResult,
 } from '../utils/duplicateDetector';
 import { generateNextSupplierAccountCode } from '../utils/pgcAccounting';
@@ -51,6 +55,7 @@ import {
   saveConceptToHistory,
   type SavedConceptSuggestion,
 } from '../utils/conceptHistory';
+import { PAYMENT_METHOD_SUGGESTIONS, PaymentDateModal } from './PaymentDateModal';
 
 function getTodayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
@@ -62,12 +67,18 @@ interface AiExpenseModalProps {
   suppliers: Contact[];
   allReceivedInvoices?: ReceivedInvoice[];
   allIssuedInvoices?: IssuedInvoice[];
+  manualEntries?: ManualJournalEntry[];
+  usedAccountCodes?: string[];
   activities?: BusinessActivity[];
   defaultActivity?: ActivityType;
   onClose: () => void;
   onSaveExpense: (expense: ReceivedInvoice, file?: File | null) => Promise<void>;
   onDeleteExpense?: (expense: ReceivedInvoice) => Promise<void>;
-  onTogglePaymentStatus?: (expense: ReceivedInvoice) => Promise<void>;
+  onTogglePaymentStatus?: (
+    expense: ReceivedInvoice,
+    paidDate?: string,
+    paymentMethod?: string
+  ) => Promise<void>;
   onQuickCreateSupplier?: (contact: Contact) => Promise<Contact | void> | void;
 }
 
@@ -77,6 +88,8 @@ export function AiExpenseModal({
   suppliers = [],
   allReceivedInvoices = [],
   allIssuedInvoices = [],
+  manualEntries = [],
+  usedAccountCodes = [],
   activities = [],
   defaultActivity = 'Actividad Principal',
   onClose,
@@ -89,6 +102,8 @@ export function AiExpenseModal({
   const safeActivities = Array.isArray(activities) ? activities : [];
   const safeReceivedInvoices = Array.isArray(allReceivedInvoices) ? allReceivedInvoices : [];
   const safeIssuedInvoices = Array.isArray(allIssuedInvoices) ? allIssuedInvoices : [];
+  const safeManualEntries = Array.isArray(manualEntries) ? manualEntries : [];
+  const safeUsedAccountCodes = Array.isArray(usedAccountCodes) ? usedAccountCodes : [];
   const isEditing = Boolean(expense);
 
   const [step, setStep] = useState<'upload' | 'scanning' | 'review'>(() =>
@@ -107,9 +122,21 @@ export function AiExpenseModal({
   const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
   const [supplierName, setSupplierName] = useState('');
   const [supplierNif, setSupplierNif] = useState('');
+  const [supplierAccountCode, setSupplierAccountCode] = useState('');
+  const [isSupplierAccountCodeDirty, setIsSupplierAccountCodeDirty] = useState(false);
+  const [supplierAddress, setSupplierAddress] = useState('');
+  const [supplierPostalCode, setSupplierPostalCode] = useState('');
+  const [supplierCity, setSupplierCity] = useState('');
+  const [supplierEmail, setSupplierEmail] = useState('');
+  const [supplierPhone, setSupplierPhone] = useState('');
+  const [supplierIban, setSupplierIban] = useState('');
+  const [showSupplierDetails, setShowSupplierDetails] = useState(false);
+  const [extractedLines, setExtractedLines] = useState<ExtractedExpenseLine[]>([]);
   const [number, setNumber] = useState('');
   const [issueDate, setIssueDate] = useState(() => getTodayIsoDate());
+  const [dueDate, setDueDate] = useState('');
   const [accountingDate, setAccountingDate] = useState(() => getTodayIsoDate());
+  const [paymentMethod, setPaymentMethod] = useState('');
   const [activity, setActivity] = useState<ActivityType>(defaultActivity);
   const [conceptSuggestionsOpen, setConceptSuggestionsOpen] = useState(false);
   const [activityId, setActivityId] = useState<string | undefined>(undefined);
@@ -125,8 +152,10 @@ export function AiExpenseModal({
   const [existingAttachmentName, setExistingAttachmentName] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
+  const [showPaymentDateModal, setShowPaymentDateModal] = useState(false);
   const [duplicateWarning, setDuplicateWarning] = useState<{
-    result: DuplicateReceivedInvoiceResult;
+    result?: DuplicateReceivedInvoiceResult;
+    crossJournal?: CrossJournalDuplicateMatch;
     pendingInvoice: ReceivedInvoice;
   } | null>(null);
 
@@ -152,19 +181,63 @@ export function AiExpenseModal({
     setHasAnalyzed(false);
     setAnalysisWarnings([]);
     setShowInlineNewSupplier(false);
+    setShowPaymentDateModal(false);
     setSupplierSearch('');
     setConceptSuggestionsOpen(false);
     const today = getTodayIsoDate();
 
     if (expense) {
       // Editing existing expense
+      const matched = safeSuppliers.find(
+        (s) =>
+          (expense.supplierId && s.id === expense.supplierId) ||
+          (expense.supplierNif &&
+            s.nif &&
+            normalizeTaxId(s.nif) === normalizeTaxId(expense.supplierNif))
+      );
       setStep('review');
-      setSelectedSupplierId(expense.supplierId || '__custom__');
+      setSelectedSupplierId(expense.supplierId || matched?.id || '__custom__');
       setSupplierName(String(expense.supplierName ?? ''));
       setSupplierNif(String(expense.supplierNif ?? ''));
+      setSupplierAccountCode(
+        String(expense.supplierAccountCode || matched?.accountCode || '').trim()
+      );
+      setIsSupplierAccountCodeDirty(Boolean(expense.supplierAccountCode || matched?.accountCode));
+      setSupplierAddress(
+        String(expense.supplierAddress || expense.supplierSnapshot?.address || matched?.address || '')
+      );
+      setSupplierPostalCode(
+        String(
+          expense.supplierPostalCode || expense.supplierSnapshot?.postal_code || matched?.postalCode || ''
+        )
+      );
+      setSupplierCity(
+        String(expense.supplierCity || expense.supplierSnapshot?.city || matched?.city || '')
+      );
+      setSupplierEmail(
+        String(expense.supplierEmail || expense.supplierSnapshot?.email || matched?.email || '')
+      );
+      setSupplierPhone(
+        String(expense.supplierPhone || expense.supplierSnapshot?.phone || matched?.phone || '')
+      );
+      setSupplierIban(
+        String(expense.supplierIban || expense.supplierSnapshot?.iban || matched?.iban || '')
+      );
+      setShowSupplierDetails(
+        Boolean(
+          expense.supplierAddress ||
+            expense.supplierCity ||
+            expense.supplierIban ||
+            expense.supplierEmail ||
+            expense.supplierPhone
+        )
+      );
+      setExtractedLines(Array.isArray(expense.lines) ? expense.lines : []);
       setNumber(String(expense.number ?? ''));
       setIssueDate(expense.issueDate || today);
+      setDueDate(expense.dueDate || '');
       setAccountingDate(expense.accountingDate || expense.issueDate || today);
+      setPaymentMethod(String(expense.paymentMethod ?? '').trim());
       setActivity(expense.activity || defaultActivity);
       setActivityId(expense.activityId);
       setConcept(String(expense.concept ?? ''));
@@ -184,9 +257,21 @@ export function AiExpenseModal({
       setSelectedSupplierId('');
       setSupplierName('');
       setSupplierNif('');
+      setSupplierAccountCode('');
+      setIsSupplierAccountCodeDirty(false);
+      setSupplierAddress('');
+      setSupplierPostalCode('');
+      setSupplierCity('');
+      setSupplierEmail('');
+      setSupplierPhone('');
+      setSupplierIban('');
+      setShowSupplierDetails(false);
+      setExtractedLines([]);
       setNumber('');
       setIssueDate(today);
+      setDueDate('');
       setAccountingDate(today);
+      setPaymentMethod('');
       setActivity(defaultActivity);
       const matchedAct = safeActivities.find((a) => a.name === defaultActivity) || safeActivities[0];
       setActivityId(matchedAct?.id);
@@ -202,7 +287,8 @@ export function AiExpenseModal({
       setExistingAttachmentName(null);
       setSelectedFileName('');
     }
-  }, [isOpen, expense, defaultActivity, safeActivities]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, expense, defaultActivity]);
 
   // IMPORTANT: All hooks MUST execute unconditionally before any early return
   const filteredSuppliers = useMemo(() => {
@@ -230,12 +316,21 @@ export function AiExpenseModal({
     );
   }, [safeSuppliers, selectedSupplierId, supplierNif, supplierName]);
 
-  const projectedSupplierAccountCode = useMemo(() => {
+  const suggestedSupplierAccountCode = useMemo(() => {
     if (matchedSupplier?.accountCode?.trim()) {
       return matchedSupplier.accountCode.trim();
     }
-    return generateNextSupplierAccountCode(safeSuppliers, pgcCode);
-  }, [matchedSupplier, safeSuppliers, pgcCode]);
+    return generateNextSupplierAccountCode(safeSuppliers, pgcCode, safeUsedAccountCodes);
+  }, [matchedSupplier, safeSuppliers, pgcCode, safeUsedAccountCodes]);
+
+  // Keep editable supplierAccountCode pre-filled with the next free correlative unless user manually edited it
+  useEffect(() => {
+    if (!isOpen || isSupplierAccountCodeDirty) return;
+    setSupplierAccountCode(suggestedSupplierAccountCode);
+  }, [isOpen, isSupplierAccountCodeDirty, suggestedSupplierAccountCode]);
+
+  const projectedSupplierAccountCode =
+    supplierAccountCode.trim() || suggestedSupplierAccountCode;
 
   const conceptSuggestions = useMemo<SavedConceptSuggestion[]>(
     () => getMergedConceptSuggestions(safeIssuedInvoices, safeReceivedInvoices),
@@ -257,12 +352,25 @@ export function AiExpenseModal({
   const handleSupplierSelect = (supId: string) => {
     setSelectedSupplierId(supId);
     if (!supId || supId === '__custom__') {
+      setIsSupplierAccountCodeDirty(false);
       return;
     }
     const sup = safeSuppliers.find((s) => s.id === supId);
     if (sup) {
       setSupplierName(String(sup.name ?? ''));
       setSupplierNif(String(sup.nif ?? ''));
+      if (sup.accountCode?.trim()) {
+        setSupplierAccountCode(sup.accountCode.trim());
+        setIsSupplierAccountCodeDirty(true);
+      } else {
+        setIsSupplierAccountCodeDirty(false);
+      }
+      if (sup.address) setSupplierAddress(sup.address);
+      if (sup.postalCode) setSupplierPostalCode(sup.postalCode);
+      if (sup.city) setSupplierCity(sup.city);
+      if (sup.email) setSupplierEmail(sup.email);
+      if (sup.phone) setSupplierPhone(sup.phone);
+      if (sup.iban) setSupplierIban(sup.iban);
       if (sup.defaultIva === 21 || sup.defaultIva === 10 || sup.defaultIva === 4 || sup.defaultIva === 0) {
         setIvaRate(sup.defaultIva as IvaRate);
       }
@@ -306,6 +414,12 @@ export function AiExpenseModal({
           setSelectedSupplierId(matched.id);
           setSupplierName(matched.name);
           setSupplierNif(matched.nif);
+          if (matched.accountCode?.trim()) {
+            setSupplierAccountCode(matched.accountCode.trim());
+            setIsSupplierAccountCodeDirty(true);
+          } else {
+            setIsSupplierAccountCodeDirty(false);
+          }
           if (matched.activity) {
             setActivity(matched.activity);
             const act = safeActivities.find((a) => a.name === matched.activity);
@@ -315,6 +429,24 @@ export function AiExpenseModal({
           setSelectedSupplierId('__custom__');
           setSupplierName(extracted.supplier_name || '');
           setSupplierNif(extracted.supplier_tax_id || '');
+          setIsSupplierAccountCodeDirty(false);
+        }
+
+        // Load all extracted supplier metadata & extended invoice fields
+        const nextAddr = extracted.supplier_address || matched?.address || '';
+        const nextCp = extracted.supplier_postal_code || matched?.postalCode || '';
+        const nextCity = extracted.supplier_city || matched?.city || '';
+        const nextEmail = extracted.supplier_email || matched?.email || '';
+        const nextPhone = extracted.supplier_phone || matched?.phone || '';
+        const nextIban = extracted.supplier_iban || matched?.iban || '';
+        setSupplierAddress(nextAddr);
+        setSupplierPostalCode(nextCp);
+        setSupplierCity(nextCity);
+        setSupplierEmail(nextEmail);
+        setSupplierPhone(nextPhone);
+        setSupplierIban(nextIban);
+        if (nextAddr || nextCp || nextCity || nextEmail || nextPhone || nextIban) {
+          setShowSupplierDetails(true);
         }
 
         setNumber(extracted.supplier_invoice_number || '');
@@ -322,6 +454,11 @@ export function AiExpenseModal({
           setIssueDate(extracted.issue_date);
           setAccountingDate(extracted.issue_date);
         }
+        setDueDate(extracted.due_date || '');
+        // Payment method strictly blank unless explicitly extracted from document
+        setPaymentMethod(extracted.payment_method || '');
+        setExtractedLines(Array.isArray(extracted.lines) ? extracted.lines : []);
+
         setBaseAmount(extracted.tax_base);
         if (
           extracted.vat_rate === 21 ||
@@ -349,7 +486,7 @@ export function AiExpenseModal({
         }
 
         setHasAnalyzed(true);
-        setInfoMsg('Datos fiscales extraídos con IA. Por favor, revisa y confirma antes de guardar.');
+        setInfoMsg('Datos fiscales y de proveedor extraídos con IA. Revisa y confirma antes de guardar.');
       } else {
         // In-memory demo simulation
         const sample = OCR_SAMPLE_INVOICES[0];
@@ -358,6 +495,8 @@ export function AiExpenseModal({
         setNumber(sample.number);
         setIssueDate(sample.issueDate);
         setAccountingDate(sample.issueDate);
+        setDueDate('');
+        setPaymentMethod('');
         setActivity(sample.activity);
         setConcept(sample.concept);
         setBaseAmount(sample.baseAmount);
@@ -391,6 +530,8 @@ export function AiExpenseModal({
       setNumber(sample.number);
       setIssueDate(sample.issueDate);
       setAccountingDate(sample.issueDate);
+      setDueDate('');
+      setPaymentMethod('');
       setActivity(sample.activity);
       const act = safeActivities.find((a) => a.name === sample.activity);
       if (act) setActivityId(act.id);
@@ -476,15 +617,25 @@ export function AiExpenseModal({
     const invoiceStatus: ReceivedInvoiceStatus =
       paymentStatus === 'paid' ? 'Contabilizada' : 'Pendiente';
 
+    const cleanSubaccount = supplierAccountCode.trim() || projectedSupplierAccountCode;
+
     const built: ReceivedInvoice = {
       id: expense ? expense.id : `rec-${Date.now()}`,
       number: number.trim(),
       supplierId: targetSupplierId || (expense?.supplierId ?? ''),
       supplierName: supplierName.trim(),
       supplierNif: supplierNif.trim().toUpperCase(),
+      supplierAccountCode: cleanSubaccount || undefined,
+      supplierAddress: supplierAddress.trim() || undefined,
+      supplierPostalCode: supplierPostalCode.trim() || undefined,
+      supplierCity: supplierCity.trim() || undefined,
+      supplierEmail: supplierEmail.trim() || undefined,
+      supplierPhone: supplierPhone.trim() || undefined,
+      supplierIban: supplierIban.trim().toUpperCase() || undefined,
       activity,
       activityId,
       issueDate,
+      dueDate: dueDate.trim() || undefined,
       accountingDate: accountingDate || issueDate,
       concept: concept.trim() || pgcName,
       pgcAccountCode: pgcCode,
@@ -499,6 +650,8 @@ export function AiExpenseModal({
       deductibleVatAmount: deductibleVat,
       deductibleExpenseAmount: deductibleExpense,
       paymentStatus,
+      paymentMethod: paymentMethod.trim() || null,
+      lines: extractedLines,
       attachmentPath: existingAttachmentPath || undefined,
       attachmentName: attachedFile ? attachedFile.name : existingAttachmentName || undefined,
     };
@@ -515,6 +668,21 @@ export function AiExpenseModal({
       });
       if (dup) {
         setDuplicateWarning({ result: dup, pendingInvoice: built });
+        return;
+      }
+
+      const crossDups = findCrossDuplicateJournalForReceived(
+        {
+          invoiceNumber: built.number,
+          issueDate: built.issueDate,
+          accountingDate: built.accountingDate,
+          totalAmount,
+          supplierName: built.supplierName,
+        },
+        safeManualEntries
+      );
+      if (crossDups.length > 0) {
+        setDuplicateWarning({ crossJournal: crossDups[0], pendingInvoice: built });
         return;
       }
     }
@@ -563,6 +731,11 @@ export function AiExpenseModal({
 
   const handleTogglePaid = async () => {
     if (!expense || !onTogglePaymentStatus) return;
+    // When transitioning Pending -> Paid, open PaymentDateModal so user chooses exact payment date
+    if (expense.status !== 'Contabilizada') {
+      setShowPaymentDateModal(true);
+      return;
+    }
     try {
       setIsSubmitting(true);
       setErrorMsg('');
@@ -619,18 +792,28 @@ export function AiExpenseModal({
           {duplicateWarning && (
             <div
               role="alert"
-              className="rounded-xl bg-[#FFF8E6] p-4 text-[13px] border border-[#FFE0B2] space-y-3"
+              className="rounded-xl bg-[#FFF2F2] p-4 text-[13px] border border-[#FFB8B8] space-y-3"
             >
               <div className="flex items-start gap-2.5">
-                <AlertTriangle className="h-5 w-5 shrink-0 text-[#B25E00] mt-0.5" />
+                <AlertTriangle className="h-5 w-5 shrink-0 text-[#D32F2F] mt-0.5" />
                 <div>
-                  <p className="font-semibold text-[#8A4800]">Aviso de posible factura/gasto duplicado</p>
-                  <p className="mt-1 text-[#8A4800] leading-relaxed">
-                    {duplicateWarning.result.reason}. Ya existe el gasto{' '}
-                    <strong>{duplicateWarning.result.duplicateInvoice.number}</strong> (
-                    {duplicateWarning.result.duplicateInvoice.supplierName}) de fecha{' '}
-                    {formatDateES(duplicateWarning.result.duplicateInvoice.issueDate)}.
+                  <p className="font-semibold text-[#9B1C1C]">
+                    Error: Posible duplicado detectado
                   </p>
+                  {duplicateWarning.result ? (
+                    <p className="mt-1 text-[#7F1D1D] leading-relaxed">
+                      {duplicateWarning.result.reason}. Ya existe el gasto{' '}
+                      <strong>{duplicateWarning.result.duplicateInvoice.number}</strong> (
+                      {duplicateWarning.result.duplicateInvoice.supplierName}) de fecha{' '}
+                      {formatDateES(duplicateWarning.result.duplicateInvoice.issueDate)}.
+                    </p>
+                  ) : duplicateWarning.crossJournal ? (
+                    <p className="mt-1 text-[#7F1D1D] leading-relaxed">
+                      {duplicateWarning.crossJournal.reason} Asiento coincidente:{' '}
+                      <strong>{duplicateWarning.crossJournal.concept}</strong> (
+                      {formatCurrency(duplicateWarning.crossJournal.amount)}).
+                    </p>
+                  ) : null}
                 </div>
               </div>
               <div className="flex items-center gap-2 pt-1 justify-end">
@@ -648,7 +831,7 @@ export function AiExpenseModal({
                     setDuplicateWarning(null);
                     await executeSaveExpense(inv);
                   }}
-                  className="rounded-lg bg-[#B25E00] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#8A4800]"
+                  className="rounded-lg bg-[#D32F2F] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#B71C1C]"
                 >
                   Guardar de todas formas
                 </button>
@@ -842,7 +1025,12 @@ export function AiExpenseModal({
                   {!isEditing && onQuickCreateSupplier && !showInlineNewSupplier && (
                     <button
                       type="button"
-                      onClick={() => setShowInlineNewSupplier(true)}
+                      onClick={() => {
+                        setNewSupAccountCode(
+                          generateNextSupplierAccountCode(safeSuppliers, pgcCode, safeUsedAccountCodes)
+                        );
+                        setShowInlineNewSupplier(true);
+                      }}
                       className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0071E3] hover:underline"
                     >
                       <Plus className="h-3 w-3" />
@@ -927,6 +1115,10 @@ export function AiExpenseModal({
                             setSelectedSupplierId(persistedId);
                             setSupplierName(newContact.name);
                             setSupplierNif(newContact.nif);
+                            if (newContact.accountCode) {
+                              setSupplierAccountCode(newContact.accountCode);
+                              setIsSupplierAccountCodeDirty(true);
+                            }
                             setShowInlineNewSupplier(false);
                             setNewSupName('');
                             setNewSupNif('');
@@ -976,8 +1168,8 @@ export function AiExpenseModal({
                   </>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-5">
                     <label htmlFor="expense-supplier-name" className="block text-[12px] font-medium text-[#6E6E73] mb-1">
                       Razón social / Nombre del proveedor *
                     </label>
@@ -991,7 +1183,7 @@ export function AiExpenseModal({
                       className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2 text-[14px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
                     />
                   </div>
-                  <div>
+                  <div className="sm:col-span-4">
                     <label htmlFor="expense-supplier-nif" className="block text-[12px] font-medium text-[#6E6E73] mb-1">
                       NIF / CIF del proveedor *
                     </label>
@@ -1005,10 +1197,121 @@ export function AiExpenseModal({
                       className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2 text-[14px] font-mono text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
                     />
                   </div>
+                  <div className="sm:col-span-3">
+                    <label htmlFor="expense-supplier-account" className="block text-[12px] font-medium text-[#6E6E73] mb-1">
+                      Subcuenta PGC del proveedor
+                    </label>
+                    <input
+                      id="expense-supplier-account"
+                      type="text"
+                      value={supplierAccountCode}
+                      onChange={(e) => {
+                        setSupplierAccountCode(e.target.value.replace(/\s+/g, ''));
+                        setIsSupplierAccountCodeDirty(true);
+                      }}
+                      placeholder={suggestedSupplierAccountCode}
+                      className="w-full rounded-xl bg-[#F5F5F7] px-3 py-2 text-[13px] font-mono tabular-nums text-[#0071E3] font-medium border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Collapsible OCR-extracted Supplier Contact, Address & IBAN Details */}
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowSupplierDetails((prev) => !prev)}
+                    className="text-[12px] font-medium text-[#0071E3] hover:underline"
+                  >
+                    {showSupplierDetails
+                      ? '▾ Ocultar dirección, contacto e IBAN del proveedor'
+                      : '▸ Ver / completar dirección, contacto e IBAN del proveedor'}
+                  </button>
+                  {showSupplierDetails && (
+                    <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-6 gap-2.5 rounded-xl border border-black/[0.05] bg-[#FBFBFD] p-3">
+                      <div className="sm:col-span-4">
+                        <label htmlFor="expense-sup-address" className="block text-[11px] font-medium text-[#6E6E73] mb-1">
+                          Dirección fiscal
+                        </label>
+                        <input
+                          id="expense-sup-address"
+                          type="text"
+                          value={supplierAddress}
+                          onChange={(e) => setSupplierAddress(e.target.value)}
+                          placeholder="Calle, número, piso"
+                          className="w-full rounded-lg bg-white px-2.5 py-1.5 text-[12.5px] text-[#1D1D1F] border border-black/[0.06] focus:border-[#0071E3] focus:outline-none"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label htmlFor="expense-sup-cp" className="block text-[11px] font-medium text-[#6E6E73] mb-1">
+                          Código postal
+                        </label>
+                        <input
+                          id="expense-sup-cp"
+                          type="text"
+                          value={supplierPostalCode}
+                          onChange={(e) => setSupplierPostalCode(e.target.value)}
+                          placeholder="28001"
+                          className="w-full rounded-lg bg-white px-2.5 py-1.5 text-[12.5px] font-mono text-[#1D1D1F] border border-black/[0.06] focus:border-[#0071E3] focus:outline-none"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label htmlFor="expense-sup-city" className="block text-[11px] font-medium text-[#6E6E73] mb-1">
+                          Población
+                        </label>
+                        <input
+                          id="expense-sup-city"
+                          type="text"
+                          value={supplierCity}
+                          onChange={(e) => setSupplierCity(e.target.value)}
+                          placeholder="Madrid"
+                          className="w-full rounded-lg bg-white px-2.5 py-1.5 text-[12.5px] text-[#1D1D1F] border border-black/[0.06] focus:border-[#0071E3] focus:outline-none"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label htmlFor="expense-sup-email" className="block text-[11px] font-medium text-[#6E6E73] mb-1">
+                          Correo electrónico
+                        </label>
+                        <input
+                          id="expense-sup-email"
+                          type="email"
+                          value={supplierEmail}
+                          onChange={(e) => setSupplierEmail(e.target.value)}
+                          placeholder="facturacion@proveedor.es"
+                          className="w-full rounded-lg bg-white px-2.5 py-1.5 text-[12.5px] text-[#1D1D1F] border border-black/[0.06] focus:border-[#0071E3] focus:outline-none"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label htmlFor="expense-sup-phone" className="block text-[11px] font-medium text-[#6E6E73] mb-1">
+                          Teléfono
+                        </label>
+                        <input
+                          id="expense-sup-phone"
+                          type="text"
+                          value={supplierPhone}
+                          onChange={(e) => setSupplierPhone(e.target.value)}
+                          placeholder="+34 910 000 000"
+                          className="w-full rounded-lg bg-white px-2.5 py-1.5 text-[12.5px] text-[#1D1D1F] border border-black/[0.06] focus:border-[#0071E3] focus:outline-none"
+                        />
+                      </div>
+                      <div className="sm:col-span-6">
+                        <label htmlFor="expense-sup-iban" className="block text-[11px] font-medium text-[#6E6E73] mb-1">
+                          IBAN del proveedor
+                        </label>
+                        <input
+                          id="expense-sup-iban"
+                          type="text"
+                          value={supplierIban}
+                          onChange={(e) => setSupplierIban(e.target.value.toUpperCase())}
+                          placeholder="ES00 0000 0000 0000 0000 0000"
+                          className="w-full rounded-lg bg-white px-2.5 py-1.5 text-[12.5px] font-mono text-[#1D1D1F] border border-black/[0.06] focus:border-[#0071E3] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {/* 2. Document Number, Dates & Activity */}
+              {/* 2. Document Number, Dates & Payment Method */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label htmlFor="expense-number" className="block text-[13px] font-medium text-[#1D1D1F] mb-1.5">
@@ -1055,6 +1358,71 @@ export function AiExpenseModal({
                   />
                 </div>
               </div>
+
+              {/* Due date & Payment Method (blank by default) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="expense-due-date" className="block text-[13px] font-medium text-[#1D1D1F] mb-1.5">
+                    Fecha de vencimiento <span className="text-[12px] font-normal text-[#86868B]">(opcional)</span>
+                  </label>
+                  <input
+                    id="expense-due-date"
+                    type="date"
+                    value={dueDate}
+                    onChange={(e) => setDueDate(e.target.value)}
+                    className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2.5 text-[14px] tabular-nums text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="expense-payment-method" className="block text-[13px] font-medium text-[#1D1D1F] mb-1.5">
+                    Método de pago <span className="text-[12px] font-normal text-[#86868B]">(opcional)</span>
+                  </label>
+                  <input
+                    id="expense-payment-method"
+                    type="text"
+                    list="expense-payment-method-options"
+                    value={paymentMethod}
+                    onChange={(e) => setPaymentMethod(e.target.value)}
+                    placeholder="Sin especificar (en blanco)"
+                    className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2.5 text-[14px] text-[#1D1D1F] placeholder:text-[#86868B] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
+                  />
+                  <datalist id="expense-payment-method-options">
+                    {PAYMENT_METHOD_SUGGESTIONS.map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                  </datalist>
+                </div>
+              </div>
+
+              {/* Extracted Detail Lines from OCR (when present) */}
+              {extractedLines.length > 0 && (
+                <div className="rounded-xl border border-black/[0.05] bg-[#FBFBFD] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[12px] font-semibold text-[#1D1D1F]">
+                      Líneas extraídas de la factura ({extractedLines.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setExtractedLines([])}
+                      className="text-[11px] text-[#6E6E73] hover:text-[#C92A2A]"
+                    >
+                      Limpiar desglose
+                    </button>
+                  </div>
+                  <div className="divide-y divide-black/[0.04] text-[12px]">
+                    {extractedLines.map((ln, idx) => (
+                      <div key={idx} className="flex items-center justify-between gap-2 py-1.5">
+                        <span className="truncate text-[#1D1D1F]">
+                          {ln.quantity !== 1 ? `${ln.quantity} × ` : ''}{ln.description}
+                        </span>
+                        <span className="shrink-0 font-mono tabular-nums text-[#6E6E73]">
+                          {formatCurrency(ln.tax_base || ln.unit_price)} ({ln.vat_rate}% IVA)
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Activity & PGC Account */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1451,6 +1819,33 @@ export function AiExpenseModal({
           </div>
         </div>
       </div>
+
+      {expense && onTogglePaymentStatus && (
+        <PaymentDateModal
+          isOpen={showPaymentDateModal}
+          mode="pago"
+          documentNumber={expense.number}
+          counterpartyName={supplierName || expense.supplierName}
+          counterpartyAccountCode={projectedSupplierAccountCode}
+          amount={totalAmount}
+          initialPaymentMethod={paymentMethod || expense.paymentMethod}
+          onClose={() => setShowPaymentDateModal(false)}
+          onConfirm={async (paidDate, selectedMethod) => {
+            try {
+              setIsSubmitting(true);
+              setErrorMsg('');
+              await onTogglePaymentStatus(expense, paidDate, selectedMethod);
+              setShowPaymentDateModal(false);
+              onClose();
+            } catch (err: any) {
+              setErrorMsg(err.message || 'Error al registrar el pago.');
+              throw err;
+            } finally {
+              setIsSubmitting(false);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

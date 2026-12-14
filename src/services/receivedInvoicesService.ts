@@ -151,6 +151,7 @@ export async function createReceivedInvoice(
     supplier_snapshot: input.supplier_snapshot,
     supplier_invoice_number: input.supplier_invoice_number.trim(),
     issue_date: input.issue_date || new Date().toISOString().split('T')[0],
+    due_date: input.due_date || null,
     accounting_date: input.accounting_date || input.issue_date || new Date().toISOString().split('T')[0],
     expense_category: input.expense_category || '629',
     description: input.description?.trim() || null,
@@ -165,7 +166,7 @@ export async function createReceivedInvoice(
     deductible_expense_pct: Number(input.deductible_expense_pct ?? 100),
     payment_status: input.payment_status || 'pending',
     paid_at: input.paid_at || null,
-    payment_method: input.payment_method || null,
+    payment_method: input.payment_method?.trim() || null,
     attachment_path: input.attachment_path || null,
     attachment_name: input.attachment_name || null,
     notes: input.notes?.trim() || null,
@@ -215,6 +216,9 @@ export async function updateReceivedInvoice(
   if (input.issue_date !== undefined) {
     payload.issue_date = input.issue_date;
   }
+  if (input.due_date !== undefined) {
+    payload.due_date = input.due_date || null;
+  }
   if (input.accounting_date !== undefined) {
     payload.accounting_date = input.accounting_date;
   }
@@ -258,7 +262,7 @@ export async function updateReceivedInvoice(
     payload.paid_at = input.paid_at;
   }
   if (input.payment_method !== undefined) {
-    payload.payment_method = input.payment_method;
+    payload.payment_method = input.payment_method?.trim() || null;
   }
   if (input.attachment_path !== undefined) {
     payload.attachment_path = input.attachment_path;
@@ -326,10 +330,15 @@ export async function updateReceivedInvoicePaymentStatus(
   id: string,
   organizationId: string,
   status: ReceivedInvoicePaymentStatus,
-  paidAt?: string | null
+  paidAt?: string | null,
+  paymentMethod?: string | null
 ): Promise<ReceivedInvoiceRow> {
-  return updateReceivedInvoice(id, organizationId, {
+  const updateInput: UpdateReceivedInvoiceInput = {
     payment_status: status,
     paid_at: status === 'paid' ? (paidAt || new Date().toISOString()) : null,
-  });
+  };
+  if (paymentMethod !== undefined) {
+    updateInput.payment_method = paymentMethod?.trim() || null;
+  }
+  return updateReceivedInvoice(id, organizationId, updateInput);
 }

@@ -7,6 +7,7 @@ import {
   generateGeneralLedger,
   exportGeneralLedgerCsv,
   generateNextSupplierAccountCode,
+  generateNextClientAccountCode,
 } from './pgcAccounting';
 import type { Contact, IssuedInvoice, ReceivedInvoice } from '../types';
 import {
@@ -1193,6 +1194,113 @@ test('generatePgcJournalEntries uses paidAt date for issued invoice collection e
   assert.equal(cobro.lines[1].accountCode, '4300009');
   assert.equal(cobro.lines[1].haber, 605);
 });
+
+test('generateNextSupplierAccountCode advances 4100050 -> 4100051 and avoids collisions with manualEntries account codes', () => {
+  const suppliers: Contact[] = [
+    {
+      id: 'sup-50',
+      kind: 'proveedor',
+      name: 'Proveedor Cincuenta SL',
+      nif: 'B50505050',
+      accountCode: '4100050',
+      email: '',
+      address: '',
+      activity: 'General',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Activo',
+      historicalVolume: 0,
+    },
+  ];
+
+  // Without manual entries -> next free correlative is 4100051
+  assert.equal(generateNextSupplierAccountCode(suppliers, '629', []), '4100051');
+
+  // If 4100051 is already used in a manual journal entry -> skips directly to 4100052
+  assert.equal(
+    generateNextSupplierAccountCode(suppliers, '629', ['4100051', '572']),
+    '4100052'
+  );
+
+  // Client correlative generator 4300010 -> 4300011 (skipping 4300011 if present in manualEntries)
+  const clients: Contact[] = [
+    {
+      id: 'cli-10',
+      kind: 'cliente',
+      name: 'Cliente Diez SL',
+      nif: 'B10101010',
+      accountCode: '4300010',
+      email: '',
+      address: '',
+      activity: 'General',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Activo',
+      historicalVolume: 0,
+    },
+  ];
+  assert.equal(generateNextClientAccountCode(clients, []), '4300011');
+  assert.equal(generateNextClientAccountCode(clients, ['4300011']), '4300012');
+});
+
+test('generatePgcJournalEntries generates received expense payment entry (410xxxx -> 572) on exact user-chosen paidAt date', () => {
+  const paidExpense: ReceivedInvoice = {
+    id: 'exp-paid-date-1',
+    number: 'PROV-2026-44',
+    supplierId: 'sup-51',
+    supplierName: 'Notaría Central',
+    supplierNif: 'B51515151',
+    activity: 'General',
+    issueDate: '2026-11-05',
+    accountingDate: '2026-11-05',
+    concept: 'Escritura pública',
+    pgcAccountCode: '623',
+    pgcAccountName: 'Servicios de profesionales independientes',
+    baseAmount: 200,
+    ivaRate: 21,
+    irpfRetainedRate: 0,
+    status: 'Contabilizada',
+    deductible: true,
+    paymentStatus: 'paid',
+    paidAt: '2026-12-14T12:00:00.000Z',
+    paymentMethod: 'Transferencia bancaria',
+  };
+
+  const entries = generatePgcJournalEntries(
+    [],
+    [paidExpense],
+    'Todas las actividades',
+    [],
+    [
+      {
+        id: 'sup-51',
+        kind: 'proveedor',
+        name: 'Notaría Central',
+        nif: 'B51515151',
+        accountCode: '4100051',
+        email: '',
+        address: '',
+        activity: 'General',
+        defaultIva: 21,
+        defaultIrpf: 0,
+        status: 'Activo',
+        historicalVolume: 0,
+      },
+    ]
+  );
+
+  const registro = entries.find((e) => e.id === 'entry-exp-exp-paid-date-1');
+  const pago = entries.find((e) => e.id === 'entry-exppay-exp-paid-date-1');
+  assert.ok(registro);
+  assert.ok(pago);
+  assert.equal(registro.date, '2026-11-05');
+  assert.equal(pago.date, '2026-12-14', 'Payment entry must use custom paidAt date');
+  assert.equal(pago.lines[0].accountCode, '4100051');
+  assert.equal(pago.lines[0].debe, 242);
+  assert.equal(pago.lines[1].accountCode, '572');
+  assert.equal(pago.lines[1].haber, 242);
+});
+
 
 
 

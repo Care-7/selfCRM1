@@ -122,6 +122,7 @@ export function invoiceRowToIssuedInvoice(
     issueDate: row.issue_date,
     dueDate: row.due_date || row.issue_date,
     paidAt: row.paid_at || undefined,
+    paymentMethod: row.payment_method?.trim() || undefined,
     lines,
     ivaRate: ivaRate === 10 || ivaRate === 4 || ivaRate === 0 ? ivaRate : 21,
     irpfRate: irpfRate === 7 || irpfRate === 0 ? irpfRate : 15,

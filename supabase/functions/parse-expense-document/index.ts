@@ -133,27 +133,36 @@ Deno.serve(async (req: Request) => {
     // 5. Prepare Gemini payload with tolerant responseSchema for tickets and receipts
     const promptText = `
 Actúa como un experto contable y fiscal español homologado por la AEAT.
-Extrae los datos fiscales de este documento español (factura o ticket simplificado). Si un dato no aparece en el documento, devuelve null. Normaliza fechas a YYYY-MM-DD e importes como números decimales.
+Extrae TODOS los datos fiscales y comerciales disponibles de este documento español (factura o ticket simplificado). Si un dato NO aparece explícitamente en el documento, devuelve null (NUNCA inventes datos ni supongas el método de pago si no figura en la factura). Normaliza fechas a YYYY-MM-DD e importes como números decimales.
 
 REGLAS FISCALES OBLIGATORIAS:
 1. "supplier_name": Razón social o nombre comercial del PROVEEDOR o EMISOR (quien vende o presta el servicio, NUNCA el cliente receptor). Si no aparece, null.
 2. "supplier_tax_id": NIF, CIF o NIE del proveedor emisor en mayúsculas sin espacios, puntos ni guiones (ej. B12345678, 12345678Z). Si es un ticket simplificado sin NIF, devuelve null.
 3. "supplier_invoice_number": Número de serie y factura o código identificativo del ticket. Si no aparece, null.
 4. "issue_date": Fecha de expedición en formato ISO YYYY-MM-DD. Si no aparece, null.
-5. "tax_base": Base imponible total en euros (número decimal con hasta 2 decimales). Si no está desglosada, calcúlala a partir del total y el tipo de IVA (ej. Total / 1.21).
-6. "vat_rate": Tipo de IVA predominante en porcentaje (21, 10, 4 o 0).
-7. "vat_total": Cuota total de IVA en euros.
-8. "irpf_rate": Tipo de retención de IRPF si aplica en profesionales/alquileres (15, 7, 19, 2, 1 o 0). Si no aplica, 0 o null.
-9. "irpf_total": Importe retenido en euros (0 o null si no aplica).
-10. "total_amount": Importe total de la factura o ticket a pagar.
-11. "suggested_pgc_category": Código de cuenta PGC sugerido según la naturaleza del gasto:
+5. "due_date": Fecha de vencimiento o pago en formato ISO YYYY-MM-DD si aparece en la factura. Si no consta, null.
+6. "payment_method": Forma o método de pago indicada explícitamente en el documento (ej. "Transferencia bancaria", "Domiciliación bancaria", "Tarjeta", "Efectivo", "Bizum", "Pagaré"). Si NO figura explícitamente en la factura, devuelve OBLIGATORIAMENTE null.
+7. "supplier_address": Dirección postal completa del proveedor emisor (calle, número, piso) o null si no aparece.
+8. "supplier_postal_code": Código postal del proveedor (ej. "28001") o null si no aparece.
+9. "supplier_city": Ciudad, localidad o provincia del proveedor o null si no aparece.
+10. "supplier_email": Correo electrónico del proveedor o null si no aparece.
+11. "supplier_phone": Teléfono del proveedor o null si no aparece.
+12. "supplier_iban": IBAN o cuenta bancaria del proveedor para realizar el pago (en mayúsculas sin espacios si aparece) o null si no consta.
+13. "tax_base": Base imponible total en euros (número decimal con hasta 2 decimales). Si no está desglosada, calcúlala a partir del total y el tipo de IVA (ej. Total / 1.21).
+14. "vat_rate": Tipo de IVA predominante en porcentaje (21, 10, 4 o 0).
+15. "vat_total": Cuota total de IVA en euros.
+16. "irpf_rate": Tipo de retención de IRPF si aplica en profesionales/alquileres (15, 7, 19, 2, 1 o 0). Si no aplica, 0 o null.
+17. "irpf_total": Importe retenido en euros (0 o null si no aplica).
+18. "total_amount": Importe total de la factura o ticket a pagar.
+19. "suggested_pgc_category": Código de cuenta PGC sugerido según la naturaleza del gasto:
     - '600': Compras de mercaderías para la reventa.
     - '621': Arrendamientos y cánones (alquiler de local u oficina).
     - '623': Servicios de profesionales independientes (abogados, gestores, notarios, consultores).
     - '628': Suministros (electricidad, agua, gas, telefonía e internet).
     - '629': Otros servicios (software profesional, hosting, material de oficina, comidas y viajes).
-12. "description": Breve resumen descriptivo y profesional del concepto.
-13. "has_multiple_vat_rates": true si el documento desglosa más de un tipo de IVA distinto, false si tiene un único tipo.
+20. "description": Breve resumen descriptivo y profesional del concepto.
+21. "has_multiple_vat_rates": true si el documento desglosa más de un tipo de IVA distinto, false si tiene un único tipo.
+22. "lines": Array opcional con las líneas o conceptos desglosados de la factura (description, quantity, unit_price, vat_rate, tax_base). Si no hay desglose de líneas, devuelve null o array vacío.
 `;
 
     const geminiPayload = {
@@ -196,6 +205,46 @@ REGLAS FISCALES OBLIGATORIAS:
             issue_date: {
               type: 'STRING',
               description: 'Fecha de emisión en formato YYYY-MM-DD o null si no aparece',
+              nullable: true,
+            },
+            due_date: {
+              type: 'STRING',
+              description: 'Fecha de vencimiento en formato YYYY-MM-DD o null si no aparece',
+              nullable: true,
+            },
+            payment_method: {
+              type: 'STRING',
+              description: 'Método o forma de pago explícita en el documento o null si no consta',
+              nullable: true,
+            },
+            supplier_address: {
+              type: 'STRING',
+              description: 'Dirección postal completa del proveedor o null si no aparece',
+              nullable: true,
+            },
+            supplier_postal_code: {
+              type: 'STRING',
+              description: 'Código postal del proveedor o null si no aparece',
+              nullable: true,
+            },
+            supplier_city: {
+              type: 'STRING',
+              description: 'Ciudad o población del proveedor o null si no aparece',
+              nullable: true,
+            },
+            supplier_email: {
+              type: 'STRING',
+              description: 'Correo electrónico del proveedor o null si no aparece',
+              nullable: true,
+            },
+            supplier_phone: {
+              type: 'STRING',
+              description: 'Teléfono del proveedor o null si no aparece',
+              nullable: true,
+            },
+            supplier_iban: {
+              type: 'STRING',
+              description: 'IBAN o cuenta bancaria del proveedor o null si no aparece',
               nullable: true,
             },
             tax_base: {
@@ -242,6 +291,21 @@ REGLAS FISCALES OBLIGATORIAS:
               type: 'BOOLEAN',
               description: 'true si contiene múltiples tipos de IVA, false si no',
               nullable: true,
+            },
+            lines: {
+              type: 'ARRAY',
+              description: 'Líneas de detalle de la factura o null si no hay desglose',
+              nullable: true,
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  description: { type: 'STRING', nullable: true },
+                  quantity: { type: 'NUMBER', nullable: true },
+                  unit_price: { type: 'NUMBER', nullable: true },
+                  vat_rate: { type: 'NUMBER', nullable: true },
+                  tax_base: { type: 'NUMBER', nullable: true },
+                },
+              },
             },
           },
           required: [
@@ -497,6 +561,31 @@ REGLAS FISCALES OBLIGATORIAS:
       totalAmount = Math.round((taxBase + vatTotal - irpfTotal) * 100) / 100;
     }
 
+    const sanitizeOptStr = (v: unknown): string | null => {
+      if (v == null) return null;
+      const s = String(v).trim();
+      if (!s || s.toLowerCase() === 'null' || s.toLowerCase() === 'undefined') return null;
+      return s;
+    };
+
+    const rawLines = Array.isArray(parsedOcr.lines) ? parsedOcr.lines : [];
+    const sanitizedLines = rawLines
+      .filter((item: any) => item && typeof item === 'object' && sanitizeOptStr(item.description))
+      .map((item: any) => ({
+        description: String(item.description).trim(),
+        quantity: typeof item.quantity === 'number' && Number.isFinite(item.quantity) ? item.quantity : 1,
+        unit_price:
+          typeof item.unit_price === 'number' && Number.isFinite(item.unit_price)
+            ? Math.round(item.unit_price * 100) / 100
+            : 0,
+        vat_rate:
+          typeof item.vat_rate === 'number' && Number.isFinite(item.vat_rate) ? item.vat_rate : vatRate,
+        tax_base:
+          typeof item.tax_base === 'number' && Number.isFinite(item.tax_base)
+            ? Math.round(item.tax_base * 100) / 100
+            : 0,
+      }));
+
     const sanitizedData = {
       supplier_name: parsedOcr.supplier_name ? String(parsedOcr.supplier_name).trim() : '',
       supplier_tax_id: parsedOcr.supplier_tax_id ? String(parsedOcr.supplier_tax_id).trim() : '',
@@ -504,6 +593,15 @@ REGLAS FISCALES OBLIGATORIAS:
         ? String(parsedOcr.supplier_invoice_number).trim()
         : '',
       issue_date: parsedOcr.issue_date ? String(parsedOcr.issue_date).trim() : '',
+      due_date: sanitizeOptStr(parsedOcr.due_date),
+      payment_method: sanitizeOptStr(parsedOcr.payment_method),
+      supplier_address: sanitizeOptStr(parsedOcr.supplier_address),
+      supplier_postal_code: sanitizeOptStr(parsedOcr.supplier_postal_code),
+      supplier_city: sanitizeOptStr(parsedOcr.supplier_city),
+      supplier_email: sanitizeOptStr(parsedOcr.supplier_email),
+      supplier_phone: sanitizeOptStr(parsedOcr.supplier_phone),
+      supplier_iban: sanitizeOptStr(parsedOcr.supplier_iban),
+      lines: sanitizedLines,
       tax_base: taxBase,
       vat_rate: vatRate,
       vat_total: vatTotal,

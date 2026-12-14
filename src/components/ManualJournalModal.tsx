@@ -363,31 +363,34 @@ export function ManualJournalModal({
               </div>
             )}
 
-            {/* Duplicate Warning Alert */}
+            {/* Duplicate Error Alert */}
             {duplicateWarning && (
-              <div className="rounded-2xl bg-[#FFF9DB] border border-[#FFE066] p-4 text-[13px] text-[#744210] flex flex-col gap-3">
+              <div
+                role="alert"
+                className="rounded-2xl bg-[#FFF2F2] border border-[#FFB8B8] p-4 text-[13px] text-[#9B1C1C] flex flex-col gap-3"
+              >
                 <div className="flex items-start gap-3">
-                  <AlertTriangle className="h-5 w-5 shrink-0 text-[#F59F00] mt-0.5" />
+                  <AlertTriangle className="h-5 w-5 shrink-0 text-[#D32F2F] mt-0.5" />
                   <div className="flex-1">
-                    <p className="font-semibold text-[#8C5B00]">
-                      Aviso preventivo: Posible asiento contable duplicado
+                    <p className="font-semibold text-[#9B1C1C]">
+                      Error: Posible duplicado detectado en el Libro Diario
                     </p>
-                    <p className="mt-0.5 text-[#5C3D00]">
+                    <p className="mt-0.5 text-[#7F1D1D]">
                       {duplicateWarning[0]?.reason}
                     </p>
-                    <div className="mt-2 text-[12px] bg-white/70 rounded-xl p-2.5 font-mono text-[#2B1D00]">
-                      Registro coincidente: {duplicateWarning[0]?.concept} (
+                    <div className="mt-2 text-[12px] bg-white/80 border border-[#FFD6D6] rounded-xl p-2.5 font-mono text-[#7F1D1D]">
+                      Asiento coincidente: {duplicateWarning[0]?.concept} (
                       {formatCurrency(duplicateWarning[0]?.amount || 0)}) · Fecha:{' '}
                       {duplicateWarning[0]?.date}
                     </div>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-end gap-3 pt-2 border-t border-[#F59F00]/20">
+                <div className="flex items-center justify-end gap-3 pt-2 border-t border-[#FFB8B8]/50">
                   <button
                     type="button"
                     onClick={() => setDuplicateWarning(null)}
-                    className="rounded-xl px-3 py-1.5 text-[12px] font-medium text-[#744210] hover:bg-black/[0.05]"
+                    className="rounded-xl px-3 py-1.5 text-[12px] font-medium text-[#7F1D1D] hover:bg-black/[0.05]"
                   >
                     Cancelar y revisar
                   </button>
@@ -395,7 +398,7 @@ export function ManualJournalModal({
                     type="button"
                     onClick={executeSave}
                     disabled={isSubmitting}
-                    className="rounded-xl bg-[#E67700] px-3.5 py-1.5 text-[12px] font-semibold text-white shadow-sm hover:bg-[#D9480F] transition-colors"
+                    className="rounded-xl bg-[#D32F2F] px-3.5 py-1.5 text-[12px] font-semibold text-white shadow-sm hover:bg-[#B71C1C] transition-colors"
                   >
                     Guardar de todas formas
                   </button>
