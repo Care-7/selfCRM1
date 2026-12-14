@@ -8,8 +8,10 @@ import {
   exportGeneralLedgerCsv,
   generateNextSupplierAccountCode,
   generateNextClientAccountCode,
+  getPgcAccountName,
 } from './pgcAccounting';
-import type { Contact, IssuedInvoice, ReceivedInvoice } from '../types';
+import { calculateModel115, calculateModel111 } from './aeatTaxModels';
+import type { Contact, IssuedInvoice, ManualJournalEntry, ReceivedInvoice } from '../types';
 import {
   buildAccountSearchOptions,
   filterAccountSearchOptions,
@@ -631,15 +633,21 @@ test('Balance Sheet properly groups multiple 430* and 410* subaccounts and keeps
   assert.equal(balanceSheet.isBalanced, true, 'Balance sheet must balance strictly');
   assert.equal(trialBalance.isBalanced, true, 'Trial balance must balance strictly');
 
-  // Total clients in Activo Corriente should be 2420 + 1210 = 3630
-  const clientAssetItem = balanceSheet.activoCorriente.find((i) => i.code === '430');
-  assert.ok(clientAssetItem);
-  assert.equal(clientAssetItem.amount, 3630);
+  // Total clients in Activo Corriente -> III. Deudores comerciales (AC-III) should be 2420 + 1210 = 3630
+  const debtorsItem = balanceSheet.activoCorriente.find((i) => i.code === 'AC-III');
+  assert.ok(debtorsItem);
+  assert.equal(debtorsItem.epigrafe, 'III.');
+  assert.equal(debtorsItem.amount, 3630);
+  assert.equal(debtorsItem.accounts?.find((a) => a.accountCode === '4300001')?.amount, 2420);
+  assert.equal(debtorsItem.accounts?.find((a) => a.accountCode === '4300002')?.amount, 1210);
 
-  // Total creditors in Pasivo Corriente should be 600 + 126 = 726
-  const provLiabilityItem = balanceSheet.pasivoCorriente.find((i) => i.code === '410');
-  assert.ok(provLiabilityItem);
-  assert.equal(provLiabilityItem.amount, 726);
+  // Total creditors + net VAT in Pasivo Corriente -> V. Acreedores comerciales (PC-V): 4100005 (726) + 4750 (504) = 1230
+  const creditorsItem = balanceSheet.pasivoCorriente.find((i) => i.code === 'PC-V');
+  assert.ok(creditorsItem);
+  assert.equal(creditorsItem.epigrafe, 'V.');
+  assert.equal(creditorsItem.accounts?.find((a) => a.accountCode === '4100005')?.amount, 726);
+  assert.equal(creditorsItem.accounts?.find((a) => a.accountCode === '4750')?.amount, 504);
+  assert.equal(creditorsItem.amount, 1230);
 
   assert.equal(
     balanceSheet.totalActivo,
@@ -1300,6 +1308,203 @@ test('generatePgcJournalEntries generates received expense payment entry (410xxx
   assert.equal(pago.lines[1].accountCode, '572');
   assert.equal(pago.lines[1].haber, 242);
 });
+
+test('getPgcAccountName resolves exact codes and 4-digit/3-digit prefixes for 7+ digit subaccounts', () => {
+  assert.equal(getPgcAccountName('2210000'), 'Inversiones en construcciones (2210000)');
+  assert.equal(getPgcAccountName('5720001'), 'Bancos e instituciones de crédito c/c (5720001)');
+  assert.equal(getPgcAccountName('4750000'), 'H.P., acreedora por IVA (Mod. 303) (4750000)');
+  assert.equal(getPgcAccountName('2060001'), 'Aplicaciones informáticas (2060001)');
+  assert.equal(getPgcAccountName('6400001'), 'Sueldos y salarios (6400001)');
+  assert.equal(getPgcAccountName('2820001'), 'Amortización acumulada de las inversiones inmobiliarias (2820001)');
+});
+
+test('Spanish PGC Balance Sheet classifies all official masses & epígrafes accurately and balances strictly across ALL, 1T, 2T, and 3T (YTD)', () => {
+  const manualEntries: ManualJournalEntry[] = [
+    // Opening entry (1T - 2026-01-01):
+    // Activo:
+    //   2170001 Equipos inf. +2500, 2810001 Amort. acum. -500  => ANC-II = 2000
+    //   2210000 Inversiones en construcciones +50000           => ANC-III = 50000
+    //   4070001 Anticipos a proveedores +1500                  => AC-II = 1500
+    //   4300001 Clientes +4000                                 => AC-III = 4000
+    //   5700001 Caja +1000, 5720001 Bancos +11500              => AC-VII = 12500
+    //   TOTAL ACTIVO APERTURA = 2000 + 50000 + 1500 + 4000 + 12500 = 70000
+    // Pasivo + PN:
+    //   1000000 Capital social +40000                          => PN-I = 40000
+    //   1200000 Remanente +3000, 1210000 Res. neg. -1000       => PN-V = 2000
+    //   1700001 Deudas LP entidades crédito +20000             => PNC-II = 20000
+    //   4000001 Proveedores +5000, 4100001 Acreedores +3000    => PC-V = 8000
+    //   TOTAL PN + PASIVO APERTURA = 40000 + 2000 + 20000 + 8000 = 70000
+    {
+      id: 'man-open-2026',
+      organizationId: 'org-1',
+      entryDate: '2026-01-01',
+      date: '2026-01-01',
+      concept: 'Asiento de apertura 2026',
+      documentNumber: 'AP-2026',
+      source: 'imported',
+      sourceType: 'imported',
+      lines: [
+        { accountCode: '2170001', accountName: 'Equipos informáticos', debit: 2500, credit: 0 },
+        { accountCode: '2810001', accountName: 'Amortización acumulada IM', debit: 0, credit: 500 },
+        { accountCode: '2210000', accountName: 'Inversiones en construcciones', debit: 50000, credit: 0 },
+        { accountCode: '4070001', accountName: 'Anticipos a proveedores', debit: 1500, credit: 0 },
+        { accountCode: '4300001', accountName: '4300001 - Comunidad Norte', debit: 4000, credit: 0 },
+        { accountCode: '5700001', accountName: 'Caja euros', debit: 1000, credit: 0 },
+        { accountCode: '5720001', accountName: 'Banco Principal', debit: 11500, credit: 0 },
+        { accountCode: '1000000', accountName: 'Capital social', debit: 0, credit: 40000 },
+        { accountCode: '1200000', accountName: 'Remanente', debit: 0, credit: 3000 },
+        { accountCode: '1210000', accountName: 'Resultados negativos', debit: 1000, credit: 0 },
+        { accountCode: '1700001', accountName: 'Préstamo hipotecario LP', debit: 0, credit: 20000 },
+        { accountCode: '4000001', accountName: '4000001 - Proveedor Uno', debit: 0, credit: 5000 },
+        { accountCode: '4100001', accountName: '4100001 - Acreedor Dos', debit: 0, credit: 3000 },
+      ],
+    },
+    // Q2 entry (2026-05-10): Service revenue +1000, VAT +210, Bank +1210, plus sales return 708 (-100)
+    {
+      id: 'man-q2-rev',
+      organizationId: 'org-1',
+      entryDate: '2026-05-10',
+      date: '2026-05-10',
+      concept: 'Ingresos 2T con devolución comercial',
+      documentNumber: 'V-Q2',
+      source: 'manual',
+      sourceType: 'manual',
+      lines: [
+        { accountCode: '5720001', accountName: 'Banco Principal', debit: 1089, credit: 0 },
+        { accountCode: '7080000', accountName: 'Devoluciones de ventas', debit: 100, credit: 0 },
+        { accountCode: '7050000', accountName: 'Prestaciones de servicios', debit: 0, credit: 1000 },
+        { accountCode: '4770000', accountName: 'IVA repercutido', debit: 0, credit: 189 },
+      ],
+    },
+    // Q3 entry (2026-08-15): Salary expense 640 (+2000) paid by bank
+    {
+      id: 'man-q3-exp',
+      organizationId: 'org-1',
+      entryDate: '2026-08-15',
+      date: '2026-08-15',
+      concept: 'Nómina agosto',
+      documentNumber: 'NOM-08',
+      source: 'manual',
+      sourceType: 'manual',
+      lines: [
+        { accountCode: '6400001', accountName: 'Sueldos y salarios', debit: 2000, credit: 0 },
+        { accountCode: '5720001', accountName: 'Banco Principal', debit: 0, credit: 2000 },
+      ],
+    },
+  ];
+
+  // Check strict balance across ALL, 1T, 2T, and 3T
+  for (const period of ['1T', '2T', '3T', 'ALL'] as const) {
+    const snap = generateAccountingSnapshot({
+      issuedInvoices: [],
+      receivedInvoices: [],
+      manualEntries,
+      year: 2026,
+      period,
+    });
+    assert.equal(snap.balanceSheet.isBalanced, true, `Balance must balance strictly in ${period}`);
+    assert.equal(
+      snap.balanceSheet.totalActivo,
+      snap.balanceSheet.totalPasivoYPatrimonio,
+      `Activo (${snap.balanceSheet.totalActivo}) === PN+Pasivo (${snap.balanceSheet.totalPasivoYPatrimonio}) in ${period}`
+    );
+    assert.equal(
+      snap.balanceSheet.totalActivo,
+      Math.round((snap.balanceSheet.totalActivoNoCorriente + snap.balanceSheet.totalActivoCorriente) * 100) / 100
+    );
+    assert.equal(
+      snap.balanceSheet.totalPasivoYPatrimonio,
+      Math.round(
+        (snap.balanceSheet.totalPatrimonioNeto +
+          snap.balanceSheet.totalPasivoNoCorriente +
+          snap.balanceSheet.totalPasivoCorriente) *
+          100
+      ) / 100
+    );
+  }
+
+  // Verify 2T specifically: Balance Sheet is YTD (keeps opening Fixed Assets & Capital from 1T + Q2 profit 900)
+  // while PyG shows Q2 net revenue (1000 - 100 return = 900)
+  const snapQ2 = generateAccountingSnapshot({
+    issuedInvoices: [],
+    receivedInvoices: [],
+    manualEntries,
+    year: 2026,
+    period: '2T',
+  });
+  assert.equal(snapQ2.profitAndLoss.operatingRevenue, 900, 'PyG must deduct 708 debit return from 705 revenue');
+  assert.equal(snapQ2.profitAndLoss.netOperatingProfit, 900);
+
+  const bs = snapQ2.balanceSheet;
+  // Activo No Corriente: II. Inmovilizado material (2500 - 500 = 2000) + III. Inversiones inmobiliarias (50000) = 52000
+  assert.equal(bs.totalActivoNoCorriente, 52000);
+  assert.equal(bs.activoNoCorriente.find((i) => i.code === 'ANC-II')?.amount, 2000);
+  assert.equal(bs.activoNoCorriente.find((i) => i.code === 'ANC-III')?.amount, 50000);
+
+  // Activo Corriente: II. Existencias (4070001 = 1500), III. Deudores (4300001 = 4000), VII. Efectivo (1000 + 11500 + 1089 = 13589)
+  assert.equal(bs.activoCorriente.find((i) => i.code === 'AC-II')?.amount, 1500);
+  assert.equal(bs.activoCorriente.find((i) => i.code === 'AC-III')?.amount, 4000);
+  assert.equal(bs.activoCorriente.find((i) => i.code === 'AC-VII')?.amount, 13589);
+  assert.equal(bs.totalActivoCorriente, 19089);
+  assert.equal(bs.totalActivo, 71089);
+
+  // Patrimonio Neto: I. Capital (40000), V. Resultados ejercicios anteriores (3000 - 1000 = 2000), VII. Resultado ejercicio (+900)
+  assert.equal(bs.patrimonioNeto.find((i) => i.code === 'PN-I')?.amount, 40000);
+  assert.equal(bs.patrimonioNeto.find((i) => i.code === 'PN-V')?.amount, 2000);
+  assert.equal(bs.patrimonioNeto.find((i) => i.code === 'PN-VII')?.amount, 900);
+  assert.equal(bs.totalPatrimonioNeto, 42900);
+
+  // Pasivo No Corriente: II. Deudas a largo plazo (1700001 = 20000)
+  assert.equal(bs.pasivoNoCorriente.find((i) => i.code === 'PNC-II')?.amount, 20000);
+  assert.equal(bs.totalPasivoNoCorriente, 20000);
+
+  // Pasivo Corriente: V. Acreedores comerciales (5000 + 3000 + 189 VAT = 8189)
+  assert.equal(bs.pasivoCorriente.find((i) => i.code === 'PC-V')?.amount, 8189);
+  assert.equal(bs.totalPasivoCorriente, 8189);
+  assert.equal(bs.totalPasivoYPatrimonio, 71089);
+
+  // Endeudamiento includes Pasivo No Corriente + Pasivo Corriente: (20000 + 8189) / 71089 * 100 = 39.65%
+  assert.equal(snapQ2.financialRatios.endeudamientoPct, 39.65);
+
+  // Verify Modelo 115 recognizes 621* subaccounts (e.g. 6210001) and Modelo 111 excludes them
+  const rentSubaccountExpense: ReceivedInvoice = {
+    id: 'rent-621-sub',
+    number: 'ALQ-2026-01',
+    supplierId: 'sup-landlord',
+    supplierName: 'Arrendador Inmuebles SL',
+    supplierNif: 'B12341234',
+    activity: 'General',
+    issueDate: '2026-02-01',
+    accountingDate: '2026-02-01',
+    concept: 'Alquiler oficina febrero',
+    pgcAccountCode: '6210001',
+    pgcAccountName: 'Arrendamientos y cánones (6210001)',
+    baseAmount: 1000,
+    ivaRate: 21,
+    irpfRetainedRate: 15,
+    status: 'Contabilizada',
+    deductible: true,
+    paymentStatus: 'paid',
+  };
+  const m115 = calculateModel115({
+    issuedInvoices: [],
+    receivedInvoices: [rentSubaccountExpense],
+    year: 2026,
+    quarter: '1T',
+  });
+  assert.equal(m115.perceptores, 1);
+  assert.equal(m115.baseRetenciones, 1000);
+  assert.equal(m115.retencionesIngresadas, 150);
+
+  const m111 = calculateModel111({
+    issuedInvoices: [],
+    receivedInvoices: [rentSubaccountExpense],
+    year: 2026,
+    quarter: '1T',
+  });
+  assert.equal(m111.perceptores, 0, 'Model 111 must not double-count 621* rent withholdings');
+});
+
 
 
 

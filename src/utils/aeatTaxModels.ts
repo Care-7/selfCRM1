@@ -487,11 +487,11 @@ export function calculateModel115(params: CommonTaxModelParams): Model115Result 
 
   const fiscalReceived = filterFiscalReceived(receivedInvoices, year, [quarter], activityFilter);
 
-  // Filter expenses belonging to 621 (rent) with IRPF withholdings
+  // Filter expenses belonging to 621* (rent) with IRPF withholdings
   const rentExpenses = fiscalReceived.filter((rec) => {
-    const code = rec.pgcAccountCode || '';
+    const code = String(rec.pgcAccountCode || '').trim();
     const hasWithholding = (rec.irpfRetainedRate && rec.irpfRetainedRate > 0) || (rec.baseAmount > 0 && rec.ivaRate !== undefined);
-    return code === '621' && hasWithholding;
+    return (code === '621' || code.startsWith('621')) && hasWithholding;
   });
 
   const distinctSuppliers = new Set<string>();
@@ -543,10 +543,10 @@ export function calculateModel111(params: CommonTaxModelParams): Model111Result 
 
   const fiscalReceived = filterFiscalReceived(receivedInvoices, year, [quarter], activityFilter);
 
-  // Filter expenses with IRPF withholdings NOT belonging to 621 (e.g. 623 professional services)
+  // Filter expenses with IRPF withholdings NOT belonging to 621* (e.g. 623 professional services)
   const nonRentExpenses = fiscalReceived.filter((rec) => {
-    const code = rec.pgcAccountCode || '';
-    return code !== '621';
+    const code = String(rec.pgcAccountCode || '').trim();
+    return !(code === '621' || code.startsWith('621'));
   });
 
   const distinctSuppliers = new Set<string>();

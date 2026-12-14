@@ -4,6 +4,8 @@ import {
   BarChart3,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Download,
   ExternalLink,
   FileText,
@@ -24,6 +26,7 @@ import {
   generateAccountingSnapshot,
   generateGeneralLedger,
   type PgcAccountingPeriod,
+  type PgcBalanceSheetItem,
   type PgcJournalEntry,
 } from '../utils/pgcAccounting';
 import { formatCurrency, formatDateES, round2 } from '../utils/finance';
@@ -258,6 +261,11 @@ export function AccountingPage({
   const [historicalImportInitialTab, setHistoricalImportInitialTab] =
     useState<HistoricalImportTab>('journal');
   const [isAccountingPdfModalOpen, setIsAccountingPdfModalOpen] = useState(false);
+  const [expandedBalanceCodes, setExpandedBalanceCodes] = useState<Record<string, boolean>>({});
+
+  const toggleBalanceEpigrafe = (code: string) => {
+    setExpandedBalanceCodes((prev) => ({ ...prev, [code]: !prev[code] }));
+  };
 
   useEffect(() => {
     if (autoOpenHistoricalImportTab) {
@@ -612,145 +620,250 @@ export function AccountingPage({
         </div>
       </div>
 
-      {/* Subview 1: Balance de Situación */}
-      {subView === 'balance' && (
-        <div className="space-y-5">
-          {/* Balance status banner */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white px-6 py-4 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
-            <div className="flex items-center gap-2.5 text-[14px]">
-              {snapshot.balanceSheet.isBalanced ? (
-                <CheckCircle2 className="h-4 w-4 text-[#1D7A3F] shrink-0" aria-hidden="true" />
-              ) : (
-                <AlertCircle className="h-4 w-4 text-[#D70015] shrink-0" aria-hidden="true" />
-              )}
-              <span className="font-medium text-[#1D1D1F]">
-                {snapshot.balanceSheet.isBalanced
-                  ? 'Cuadre contable automático verificado'
-                  : 'Descuadre contable detectado'}
-              </span>
-              <span className="text-[#6E6E73] hidden sm:inline">
-                · Ejercicio {selectedYear} ({selectedPeriod === 'ALL' ? 'Anual' : selectedPeriod})
-              </span>
+      {/* Subview 1: Balance de Situación (PGC España — RD 1514/2007 y RD 1515/2007) */}
+      {subView === 'balance' && (() => {
+        const renderBalanceEpigrafeItems = (
+          items: PgcBalanceSheetItem[],
+          emptyMessage: string
+        ) => {
+          if (!items || items.length === 0) {
+            return (
+              <p className="py-3 text-[13px] text-[#86868B] italic">
+                {emptyMessage}
+              </p>
+            );
+          }
+
+          return (
+            <div className="divide-y divide-black/[0.04]">
+              {items.map((item) => {
+                const subAccounts = item.accounts ?? [];
+                const hasBreakdown = subAccounts.length > 0;
+                const isExpanded = Boolean(expandedBalanceCodes[item.code]);
+
+                return (
+                  <div key={item.code} className="py-1">
+                    {hasBreakdown ? (
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        onClick={() => toggleBalanceEpigrafe(item.code)}
+                        className="flex w-full items-center justify-between gap-3 rounded-xl px-1.5 py-2.5 text-left text-[14px] transition-colors hover:bg-[#F5F5F7]/80"
+                      >
+                        <span className="flex items-start gap-2 min-w-0 text-[#1D1D1F]">
+                          {isExpanded ? (
+                            <ChevronDown className="h-4 w-4 shrink-0 text-[#0071E3] mt-0.5" aria-hidden="true" />
+                          ) : (
+                            <ChevronRight className="h-4 w-4 shrink-0 text-[#86868B] mt-0.5" aria-hidden="true" />
+                          )}
+                          <span className="min-w-0">
+                            <span className="font-mono text-[12px] font-semibold text-[#0071E3] mr-2">
+                              {item.epigrafe}
+                            </span>
+                            <span className="font-medium text-[#1D1D1F]">{item.label}</span>
+                            <span className="ml-2 inline-flex items-center rounded-md bg-black/[0.04] px-1.5 py-0.5 text-[10.5px] font-medium text-[#6E6E73] tabular-nums">
+                              {subAccounts.length} {subAccounts.length === 1 ? 'cta.' : 'ctas.'}
+                            </span>
+                          </span>
+                        </span>
+                        <span
+                          className={`tabular-nums font-medium shrink-0 ${
+                            item.amount < 0 ? 'text-[#C92A2A]' : 'text-[#1D1D1F]'
+                          }`}
+                        >
+                          {formatCurrency(item.amount)}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center justify-between gap-4 px-1.5 py-2.5 text-[14px]">
+                        <span className="text-[#1D1D1F]">
+                          <span className="font-mono text-[12px] font-semibold text-[#86868B] mr-2">
+                            {item.epigrafe}
+                          </span>
+                          {item.label}
+                        </span>
+                        <span className="tabular-nums font-medium text-[#1D1D1F] shrink-0">
+                          {formatCurrency(item.amount)}
+                        </span>
+                      </div>
+                    )}
+
+                    {hasBreakdown && isExpanded && (
+                      <div className="mb-2 ml-6 mt-1 rounded-xl bg-[#F5F5F7]/80 px-3 py-2 space-y-1.5 border border-black/[0.04]">
+                        {subAccounts.map((sub, subIdx) => (
+                          <div
+                            key={`${item.code}-${sub.accountCode}-${subIdx}`}
+                            className="flex items-center justify-between gap-3 text-[12.5px]"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLedgerAccountFilter(sub.accountCode);
+                                setSelectedAccountCodeState(sub.accountCode);
+                                handleSubViewChange('mayor');
+                              }}
+                              title={`Ver Libro Mayor de la cuenta ${sub.accountCode}`}
+                              className="flex items-center gap-2 min-w-0 text-left text-[#6E6E73] hover:text-[#0071E3] transition-colors"
+                            >
+                              <span className="font-mono text-[11.5px] font-medium text-[#0071E3] tabular-nums shrink-0">
+                                {sub.accountCode}
+                              </span>
+                              <span className="truncate">{sub.accountName}</span>
+                            </button>
+                            <span
+                              className={`tabular-nums font-medium shrink-0 ${
+                                sub.amount < 0 ? 'text-[#C92A2A]' : 'text-[#1D1D1F]'
+                              }`}
+                            >
+                              {formatCurrency(sub.amount)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-            <p className="text-[13px] tabular-nums text-[#6E6E73]">
-              Activo = Patrimonio Neto + Pasivo:{' '}
-              <strong className="font-semibold text-[#1D1D1F]">
-                {formatCurrency(snapshot.balanceSheet.totalActivo)}
-              </strong>
-            </p>
-          </div>
+          );
+        };
 
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 items-start">
-            {/* ACTIVO */}
-            <section className="rounded-2xl bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
-              <div className="flex items-baseline justify-between pb-4 border-b border-black/[0.06]">
-                <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
-                  Activo
-                </h2>
-                <span className="text-[18px] font-semibold tabular-nums text-[#1D1D1F]">
+        return (
+          <div className="space-y-5">
+            {/* Balance status banner */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white px-6 py-4 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
+              <div className="flex items-center gap-2.5 text-[14px]">
+                {snapshot.balanceSheet.isBalanced ? (
+                  <CheckCircle2 className="h-4 w-4 text-[#1D7A3F] shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertCircle className="h-4 w-4 text-[#D70015] shrink-0" aria-hidden="true" />
+                )}
+                <span className="font-medium text-[#1D1D1F]">
+                  {snapshot.balanceSheet.isBalanced
+                    ? 'Cuadre contable oficial PGC verificado'
+                    : 'Descuadre contable detectado'}
+                </span>
+                <span className="text-[#6E6E73] hidden sm:inline">
+                  · Ejercicio {selectedYear} (
+                  {selectedPeriod === 'ALL' ? 'Anual' : `Acumulado hasta ${selectedPeriod}`})
+                </span>
+              </div>
+              <p className="text-[13px] tabular-nums text-[#6E6E73]">
+                Activo = Patrimonio Neto + Pasivo:{' '}
+                <strong className="font-semibold text-[#1D1D1F]">
                   {formatCurrency(snapshot.balanceSheet.totalActivo)}
-                </span>
-              </div>
+                </strong>
+              </p>
+            </div>
 
-              {/* Activo Corriente */}
-              <div className="mt-5">
-                <div className="flex items-center justify-between text-[12px] font-semibold text-[#6E6E73] mb-2">
-                  <span>Activo Corriente</span>
-                  <span className="tabular-nums text-[#1D1D1F]">
-                    {formatCurrency(snapshot.balanceSheet.totalActivoCorriente)}
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 items-start">
+              {/* TARJETA IZQUIERDA: ACTIVO */}
+              <section className="rounded-2xl bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
+                <div className="flex items-baseline justify-between pb-4 border-b border-black/[0.06]">
+                  <div>
+                    <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
+                      Activo
+                    </h2>
+                    <p className="text-[11.5px] text-[#86868B] mt-0.5">
+                      Estructura oficial PGC · Haz clic en cada epígrafe para ver sus cuentas
+                    </p>
+                  </div>
+                  <span className="text-[18px] font-semibold tabular-nums text-[#1D1D1F]">
+                    {formatCurrency(snapshot.balanceSheet.totalActivo)}
                   </span>
                 </div>
-                <div className="divide-y divide-black/[0.04]">
-                  {snapshot.balanceSheet.activoCorriente.map((item) => (
-                    <div
-                      key={item.code}
-                      className="flex items-center justify-between gap-4 py-3 text-[14px]"
-                    >
-                      <span className="text-[#1D1D1F]">
-                        <span className="font-mono text-[12px] text-[#86868B] mr-2.5">
-                          {item.code}
-                        </span>
-                        {item.label}
-                      </span>
-                      <span className="tabular-nums font-medium text-[#1D1D1F] shrink-0">
-                        {formatCurrency(item.amount)}
-                      </span>
-                    </div>
-                  ))}
+
+                {/* Bloque A: Activo no corriente */}
+                <div className="mt-5">
+                  <div className="flex items-center justify-between text-[12px] font-semibold uppercase tracking-wide text-[#6E6E73] mb-2">
+                    <span>A) Activo no corriente</span>
+                    <span className="tabular-nums text-[13px] text-[#1D1D1F]">
+                      {formatCurrency(snapshot.balanceSheet.totalActivoNoCorriente)}
+                    </span>
+                  </div>
+                  {renderBalanceEpigrafeItems(
+                    snapshot.balanceSheet.activoNoCorriente,
+                    'Sin inmovilizado ni inversiones a largo plazo'
+                  )}
                 </div>
-              </div>
-            </section>
 
-            {/* PATRIMONIO NETO Y PASIVO */}
-            <section className="rounded-2xl bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
-              <div className="flex items-baseline justify-between pb-4 border-b border-black/[0.06]">
-                <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
-                  Patrimonio Neto y Pasivo
-                </h2>
-                <span className="text-[18px] font-semibold tabular-nums text-[#1D1D1F]">
-                  {formatCurrency(snapshot.balanceSheet.totalPasivoYPatrimonio)}
-                </span>
-              </div>
+                {/* Bloque B: Activo corriente */}
+                <div className="mt-6 pt-5 border-t border-black/[0.06]">
+                  <div className="flex items-center justify-between text-[12px] font-semibold uppercase tracking-wide text-[#6E6E73] mb-2">
+                    <span>B) Activo corriente</span>
+                    <span className="tabular-nums text-[13px] text-[#1D1D1F]">
+                      {formatCurrency(snapshot.balanceSheet.totalActivoCorriente)}
+                    </span>
+                  </div>
+                  {renderBalanceEpigrafeItems(
+                    snapshot.balanceSheet.activoCorriente,
+                    'Sin activos corrientes registrados'
+                  )}
+                </div>
+              </section>
 
-              {/* Patrimonio Neto */}
-              <div className="mt-5">
-                <div className="flex items-center justify-between text-[12px] font-semibold text-[#6E6E73] mb-2">
-                  <span>Patrimonio Neto</span>
-                  <span className="tabular-nums text-[#1D1D1F]">
-                    {formatCurrency(snapshot.balanceSheet.totalPatrimonioNeto)}
+              {/* TARJETA DERECHA: PATRIMONIO NETO Y PASIVO */}
+              <section className="rounded-2xl bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
+                <div className="flex items-baseline justify-between pb-4 border-b border-black/[0.06]">
+                  <div>
+                    <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
+                      Patrimonio Neto y Pasivo
+                    </h2>
+                    <p className="text-[11.5px] text-[#86868B] mt-0.5">
+                      Financiación propia y ajena · Real Decreto 1514/2007 y 1515/2007
+                    </p>
+                  </div>
+                  <span className="text-[18px] font-semibold tabular-nums text-[#1D1D1F]">
+                    {formatCurrency(snapshot.balanceSheet.totalPasivoYPatrimonio)}
                   </span>
                 </div>
-                <div className="divide-y divide-black/[0.04]">
-                  {snapshot.balanceSheet.patrimonioNeto.map((item) => (
-                    <div
-                      key={item.code}
-                      className="flex items-center justify-between gap-4 py-3 text-[14px]"
-                    >
-                      <span className="text-[#1D1D1F]">
-                        <span className="font-mono text-[12px] text-[#86868B] mr-2.5">
-                          {item.code}
-                        </span>
-                        {item.label}
-                      </span>
-                      <span className="tabular-nums font-medium text-[#1D1D1F] shrink-0">
-                        {formatCurrency(item.amount)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
 
-              {/* Pasivo Corriente */}
-              <div className="mt-6 pt-5 border-t border-black/[0.06]">
-                <div className="flex items-center justify-between text-[12px] font-semibold text-[#6E6E73] mb-2">
-                  <span>Pasivo Corriente</span>
-                  <span className="tabular-nums text-[#1D1D1F]">
-                    {formatCurrency(snapshot.balanceSheet.totalPasivoCorriente)}
-                  </span>
+                {/* Bloque A: Patrimonio Neto */}
+                <div className="mt-5">
+                  <div className="flex items-center justify-between text-[12px] font-semibold uppercase tracking-wide text-[#6E6E73] mb-2">
+                    <span>A) Patrimonio Neto</span>
+                    <span className="tabular-nums text-[13px] text-[#1D1D1F]">
+                      {formatCurrency(snapshot.balanceSheet.totalPatrimonioNeto)}
+                    </span>
+                  </div>
+                  {renderBalanceEpigrafeItems(
+                    snapshot.balanceSheet.patrimonioNeto,
+                    'Sin fondos propios ni resultados acumulados'
+                  )}
                 </div>
-                <div className="divide-y divide-black/[0.04]">
-                  {snapshot.balanceSheet.pasivoCorriente.map((item) => (
-                    <div
-                      key={item.code}
-                      className="flex items-center justify-between gap-4 py-3 text-[14px]"
-                    >
-                      <span className="text-[#1D1D1F]">
-                        <span className="font-mono text-[12px] text-[#86868B] mr-2.5">
-                          {item.code}
-                        </span>
-                        {item.label}
-                      </span>
-                      <span className="tabular-nums font-medium text-[#1D1D1F] shrink-0">
-                        {formatCurrency(item.amount)}
-                      </span>
-                    </div>
-                  ))}
+
+                {/* Bloque B: Pasivo no corriente (siempre visible) */}
+                <div className="mt-6 pt-5 border-t border-black/[0.06]">
+                  <div className="flex items-center justify-between text-[12px] font-semibold uppercase tracking-wide text-[#6E6E73] mb-2">
+                    <span>B) Pasivo no corriente</span>
+                    <span className="tabular-nums text-[13px] text-[#1D1D1F]">
+                      {formatCurrency(snapshot.balanceSheet.totalPasivoNoCorriente)}
+                    </span>
+                  </div>
+                  {renderBalanceEpigrafeItems(
+                    snapshot.balanceSheet.pasivoNoCorriente,
+                    'Sin deudas o provisiones a largo plazo'
+                  )}
                 </div>
-              </div>
-            </section>
+
+                {/* Bloque C: Pasivo corriente */}
+                <div className="mt-6 pt-5 border-t border-black/[0.06]">
+                  <div className="flex items-center justify-between text-[12px] font-semibold uppercase tracking-wide text-[#6E6E73] mb-2">
+                    <span>C) Pasivo corriente</span>
+                    <span className="tabular-nums text-[13px] text-[#1D1D1F]">
+                      {formatCurrency(snapshot.balanceSheet.totalPasivoCorriente)}
+                    </span>
+                  </div>
+                  {renderBalanceEpigrafeItems(
+                    snapshot.balanceSheet.pasivoCorriente,
+                    'Sin deudas ni acreedores a corto plazo'
+                  )}
+                </div>
+              </section>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Subview 2: Pérdidas y Ganancias (P&L) */}
       {subView === 'pyg' && (
