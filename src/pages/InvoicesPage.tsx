@@ -16,6 +16,7 @@ import {
   Copy,
   Pencil,
   ArrowUpDown,
+  Trash2,
 } from 'lucide-react';
 import { downloadInvoicePdf } from '../services/invoicePdfService';
 import type {
@@ -66,6 +67,7 @@ interface InvoicesPageProps {
   onConvertToInvoice?: (doc: IssuedInvoice) => void;
   onSelectReceivedInvoice?: (invoice: ReceivedInvoice) => void;
   onDuplicateInvoice?: (invoice: IssuedInvoice) => void;
+  onDeleteIssuedInvoice?: (invoice: IssuedInvoice) => Promise<void> | void;
   onOpenClientDashboard?: (client: Contact) => void;
 }
 
@@ -98,6 +100,7 @@ export function InvoicesPage({
   onConvertToInvoice,
   onSelectReceivedInvoice,
   onDuplicateInvoice,
+  onDeleteIssuedInvoice,
   onOpenClientDashboard,
 }: InvoicesPageProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -107,6 +110,8 @@ export function InvoicesPage({
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [chainStatus, setChainStatus] = useState<ChainVerificationResult | null>(null);
   const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
+  const [deletingInvoiceId, setDeletingInvoiceId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isInvoicesPdfModalOpen, setIsInvoicesPdfModalOpen] = useState(false);
 
   const duplicateFlags = useMemo(
@@ -136,6 +141,33 @@ export function InvoicesPage({
       });
     } finally {
       setDownloadingInvoiceId(null);
+    }
+  };
+
+  const handleQuickDeleteIssued = async (inv: IssuedInvoice) => {
+    if (!onDeleteIssuedInvoice) return;
+    const totals = getIssuedInvoiceTotals(inv);
+    const docLabel =
+      inv.documentType === 'proforma'
+        ? 'la proforma'
+        : inv.documentType === 'albaran'
+        ? 'el albarán'
+        : inv.documentType === 'rectificativa'
+        ? 'la factura rectificativa'
+        : 'la factura';
+    const confirmed = window.confirm(
+      `¿Estás seguro de eliminar ${docLabel} ${inv.number} (${inv.clientName}) por importe de ${formatCurrency(totals.total)}?\n\nEsta acción actualizará automáticamente Contabilidad, Ficha 360º e Impuestos.`
+    );
+    if (!confirmed) return;
+
+    try {
+      setDeleteError(null);
+      setDeletingInvoiceId(inv.id);
+      await onDeleteIssuedInvoice(inv);
+    } catch (err: any) {
+      setDeleteError(err?.message || 'No se pudo eliminar el documento.');
+    } finally {
+      setDeletingInvoiceId(null);
     }
   };
 
@@ -451,6 +483,25 @@ export function InvoicesPage({
           )}
         </div>
       </div>
+
+      {deleteError && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-2xl bg-[#FFF2F2] border border-[#FFB8B8] px-4 py-3 text-[13px] text-[#9B1C1C]"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-[#D32F2F] mt-0.5" aria-hidden="true" />
+            <p className="leading-relaxed">{deleteError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDeleteError(null)}
+            className="text-[12px] font-medium text-[#7F1D1D] hover:underline shrink-0"
+          >
+            Cerrar
+          </button>
+        </div>
+      )}
 
       {/* Table Surface */}
       <div className="overflow-hidden rounded-2xl bg-white shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
@@ -781,6 +832,26 @@ export function InvoicesPage({
                                 <span className="text-[11px] text-[#86868B] font-medium">Facturado</span>
                               )
                             ) : null}
+
+                            {onDeleteIssuedInvoice && (
+                              <button
+                                type="button"
+                                disabled={deletingInvoiceId === inv.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleQuickDeleteIssued(inv);
+                                }}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[#C92A2A] bg-[#FFF2F2] hover:bg-[#FFE3E3] transition-colors disabled:opacity-50"
+                                title="Eliminar documento"
+                                aria-label={`Eliminar documento ${inv.number}`}
+                              >
+                                {deletingInvoiceId === inv.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            )}
                           </div>
                         </td>
 

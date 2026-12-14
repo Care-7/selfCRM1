@@ -73,8 +73,10 @@ import {
   updateIssuedInvoice,
   updateInvoicePaymentStatus,
   convertDraftDocumentToNormal,
-  deleteNonFiscalDocument,
+  canDeleteIssuedInvoice,
+  deleteIssuedInvoice,
 } from './services/issuedInvoicesService';
+import type { MissingAccountingContact } from './utils/clientReports';
 import { updateActivity } from './services/activitiesService';
 import {
   clientRowToContact,
@@ -827,14 +829,136 @@ function MainApp() {
     }
   };
 
-  const handleDeleteInvoice = async (doc: IssuedInvoice) => {
+  const handleDeleteIssuedInvoice = async (doc: IssuedInvoice) => {
+    const check = canDeleteIssuedInvoice(doc, effectiveVeriFactuEnabled);
+    if (!check.allowed) {
+      const msg =
+        check.reason ||
+        'Normativa VeriFactu (RD 1007/2023): No se puede eliminar una factura emitida con huella encadenada. Emite una Factura Rectificativa.';
+      showToast(msg);
+      throw new Error(msg);
+    }
+
+    if (isConfigured && organization && isValidUuid(doc.id)) {
+      await deleteIssuedInvoice(organization.id, doc.id);
+    }
+
+    setIssuedInvoices((prev) => prev.filter((inv) => inv.id !== doc.id));
+    const docLabel =
+      doc.documentType === 'proforma'
+        ? 'Proforma'
+        : doc.documentType === 'albaran'
+        ? 'Albarán'
+        : doc.documentType === 'rectificativa'
+        ? 'Factura rectificativa'
+        : 'Factura';
+    showToast(`${docLabel} ${doc.number} eliminada correctamente.`);
+  };
+
+  const handleSyncMissingContactsFromAccounting = async (
+    missing: MissingAccountingContact[]
+  ) => {
+    if (!Array.isArray(missing) || missing.length === 0) return;
+
+    const missingClients = missing.filter((m) => m.kind === 'cliente');
+    const missingSuppliers = missing.filter((m) => m.kind === 'proveedor');
+
     if (isConfigured && organization) {
-      await deleteNonFiscalDocument(doc.id, organization.id, effectiveVeriFactuEnabled);
-      setIssuedInvoices((prev) => prev.filter((inv) => inv.id !== doc.id));
-      showToast(`${doc.documentType === 'proforma' ? 'Proforma' : doc.documentType === 'albaran' ? 'Albarán' : 'Factura'} ${doc.number} eliminado.`);
+      let createdCount = 0;
+
+      for (const item of missingClients) {
+        try {
+          await createClient({
+            organization_id: organization.id,
+            name: item.suggestedName,
+            tax_id: null,
+            account_code: item.accountCode,
+            default_vat_rate: 21,
+            default_irpf_rate: 0,
+            notes: 'Sincronizado automáticamente desde Contabilidad',
+            is_active: true,
+          });
+          createdCount += 1;
+        } catch (err) {
+          console.warn(`No se pudo sincronizar cliente ${item.accountCode}:`, err);
+        }
+      }
+
+      for (const item of missingSuppliers) {
+        try {
+          await createSupplier({
+            organization_id: organization.id,
+            name: item.suggestedName,
+            tax_id: null,
+            account_code: item.accountCode,
+            default_vat_rate: 21,
+            default_irpf_rate: 0,
+            notes: 'Sincronizado automáticamente desde Contabilidad',
+            is_active: true,
+          });
+          createdCount += 1;
+        } catch (err) {
+          console.warn(`No se pudo sincronizar proveedor ${item.accountCode}:`, err);
+        }
+      }
+
+      if (missingClients.length > 0) {
+        const freshClients = await listClients(organization.id);
+        setClients(freshClients.map((r) => clientRowToContact(r, activities)));
+      }
+      if (missingSuppliers.length > 0) {
+        const freshSuppliers = await listSuppliers(organization.id);
+        setSuppliers(freshSuppliers.map((r) => supplierRowToContact(r, activities)));
+      }
+
+      showToast(
+        `Se han sincronizado ${createdCount} ${
+          createdCount === 1 ? 'contacto' : 'contactos'
+        } desde Contabilidad.`
+      );
     } else {
-      setIssuedInvoices((prev) => prev.filter((inv) => inv.id !== doc.id));
-      showToast('Documento eliminado.');
+      const now = Date.now();
+      if (missingClients.length > 0) {
+        const createdClients: Contact[] = missingClients.map((item, idx) => ({
+          id: `cli-sync-${now}-${idx}`,
+          kind: 'cliente',
+          name: item.suggestedName,
+          nif: '',
+          accountCode: item.accountCode,
+          email: '',
+          address: '',
+          activity: defaultActivity,
+          defaultIva: 21,
+          defaultIrpf: 0,
+          status: 'Activo',
+          historicalVolume: 0,
+          notes: 'Sincronizado automáticamente desde Contabilidad',
+        }));
+        setClients((prev) => [...createdClients, ...prev]);
+      }
+      if (missingSuppliers.length > 0) {
+        const createdSuppliers: Contact[] = missingSuppliers.map((item, idx) => ({
+          id: `sup-sync-${now}-${idx}`,
+          kind: 'proveedor',
+          name: item.suggestedName,
+          nif: '',
+          accountCode: item.accountCode,
+          email: '',
+          address: '',
+          activity: defaultActivity,
+          defaultIva: 21,
+          defaultIrpf: 0,
+          status: 'Activo',
+          historicalVolume: 0,
+          notes: 'Sincronizado automáticamente desde Contabilidad',
+        }));
+        setSuppliers((prev) => [...createdSuppliers, ...prev]);
+      }
+      showToast(
+        `Se han sincronizado ${missing.length} ${
+          missing.length === 1 ? 'contacto' : 'contactos'
+        } desde Contabilidad.`
+      );
     }
   };
 
@@ -1958,6 +2082,7 @@ function MainApp() {
                 contacts={clients}
                 issuedInvoices={issuedInvoices}
                 receivedInvoices={receivedInvoices}
+                manualEntries={manualEntries}
                 globalActivityFilter={activityFilter}
                 activityOptions={activityOptions}
                 isLoading={isContactsLoading}
@@ -1971,6 +2096,7 @@ function MainApp() {
                 onOpenLedger={handleOpenLedgerForContact}
                 onOpenClientDashboard={handleOpenClientDashboard}
                 onOpenImportCsv={() => setMigrationModalOpen(true)}
+                onSyncMissingContacts={handleSyncMissingContactsFromAccounting}
               />
             )
           )}
@@ -1981,6 +2107,7 @@ function MainApp() {
               contacts={suppliers}
               issuedInvoices={issuedInvoices}
               receivedInvoices={receivedInvoices}
+              manualEntries={manualEntries}
               globalActivityFilter={activityFilter}
               activityOptions={activityOptions}
               isLoading={isContactsLoading}
@@ -1993,6 +2120,7 @@ function MainApp() {
               }
               onOpenLedger={handleOpenLedgerForContact}
               onOpenImportCsv={() => setMigrationModalOpen(true)}
+              onSyncMissingContacts={handleSyncMissingContactsFromAccounting}
             />
           )}
 
@@ -2013,6 +2141,7 @@ function MainApp() {
               onSelectReceivedInvoice={(invoice) => setExpenseModal({ open: true, expense: invoice })}
               onConvertToInvoice={handleConvertDocumentToInvoice}
               onDuplicateInvoice={handleDuplicateInvoice}
+              onDeleteIssuedInvoice={handleDeleteIssuedInvoice}
               onOpenClientDashboard={handleOpenClientDashboard}
             />
           )}
@@ -2078,6 +2207,8 @@ function MainApp() {
         usedAccountCodes={usedAccountCodes}
         issuedInvoices={issuedInvoices}
         receivedInvoices={receivedInvoices}
+        manualEntries={manualEntries}
+        organizationInfo={organizationInfo}
         onClose={() => setContactModal((prev) => ({ ...prev, open: false }))}
         onSave={async (contact, isNewContact) => {
           await handleSaveContact(contact, isNewContact);
@@ -2111,7 +2242,7 @@ function MainApp() {
           onSaveInvoice={handleSaveInvoice}
           onMarkPaid={handleMarkInvoicePaid}
           onConvertToInvoice={handleConvertDocumentToInvoice}
-          onDeleteDocument={handleDeleteInvoice}
+          onDeleteDocument={handleDeleteIssuedInvoice}
           onEmitRectificativa={handleOpenRectificativa}
           onDuplicateInvoice={handleDuplicateInvoice}
           onQuickCreateClient={(contact) => handleSaveContact(contact, true)}
@@ -2155,7 +2286,7 @@ function MainApp() {
           clients={clients}
           suppliers={suppliers}
           activities={activities.map((a) => ({ id: a.id, name: a.name }))}
-          existingEntries={[]}
+          existingEntries={manualEntries}
           onClose={() => setEditingManualEntryFromClient(null)}
           onSave={async (entry) => {
             if (entry.id) {

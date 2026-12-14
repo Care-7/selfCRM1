@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
@@ -17,6 +17,7 @@ import {
   Trash2,
   Upload,
   User,
+  X,
 } from 'lucide-react';
 import type { ActivityFilter, Contact, IssuedInvoice, ReceivedInvoice, ManualJournalEntry, ManualJournalLine } from '../types';
 import type { CreateManualJournalEntryInput } from '../types/database';
@@ -31,7 +32,10 @@ import {
 } from '../utils/pgcAccounting';
 import { formatCurrency, formatDateES, round2 } from '../utils/finance';
 import { matchClientForAccount } from '../utils/clientReports';
-import { detectDuplicateFlags } from '../utils/duplicateDetector';
+import {
+  detectDuplicateFlags,
+  findDuplicateJournalEntries,
+} from '../utils/duplicateDetector';
 import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { REFERENCE_DATE } from '../data/mockData';
 import { SegmentedControl } from '../components/SegmentedControl';
@@ -262,6 +266,12 @@ export function AccountingPage({
     useState<HistoricalImportTab>('journal');
   const [isAccountingPdfModalOpen, setIsAccountingPdfModalOpen] = useState(false);
   const [expandedBalanceCodes, setExpandedBalanceCodes] = useState<Record<string, boolean>>({});
+  const [duplicateCompareGroup, setDuplicateCompareGroup] = useState<{
+    focusEntryId: string;
+    entryIds: string[];
+    reason: string;
+  } | null>(null);
+  const duplicateCompareRef = useRef<HTMLDivElement | null>(null);
 
   const toggleBalanceEpigrafe = (code: string) => {
     setExpandedBalanceCodes((prev) => ({ ...prev, [code]: !prev[code] }));
@@ -412,6 +422,72 @@ export function AccountingPage({
     () => detectDuplicateFlags(issuedInvoices, receivedInvoices, manualEntries),
     [issuedInvoices, receivedInvoices, manualEntries]
   );
+
+  const handleOpenDuplicateCompare = (entry: PgcJournalEntry, fallbackReason: string) => {
+    const cleanId = entry.id.startsWith('man-') ? entry.id.slice(4) : entry.id;
+    const detail =
+      duplicateFlags.journalDetails[entry.id] || duplicateFlags.journalDetails[cleanId];
+
+    const candidateIdSet = new Set<string>([entry.id, cleanId, `man-${cleanId}`]);
+    if (detail?.matchedEntryIds) {
+      for (const mid of detail.matchedEntryIds) {
+        candidateIdSet.add(mid);
+      }
+    }
+
+    // Recalibrate live matches against ALL entries in snapshot (ignoring active search/account filters)
+    const liveMatches = findDuplicateJournalEntries(
+      {
+        date: entry.date,
+        concept: entry.concept,
+        documentNumber: entry.documentNumber,
+        lines: entry.lines,
+        currentEntryId: entry.id,
+      },
+      snapshot.journalEntries
+    );
+    if (Array.isArray(liveMatches)) {
+      for (const m of liveMatches) {
+        if (m.existingId) {
+          candidateIdSet.add(m.existingId);
+        }
+      }
+    }
+
+    // Resolve matched entries from full snapshot preserving focus entry first
+    const peerEntries = snapshot.journalEntries.filter((e) => {
+      if (e.id === entry.id) return false;
+      const eClean = e.id.startsWith('man-') ? e.id.slice(4) : e.id;
+      return candidateIdSet.has(e.id) || candidateIdSet.has(eClean) || candidateIdSet.has(`man-${eClean}`);
+    });
+
+    const resolvedIds = [entry.id, ...peerEntries.map((e) => e.id)];
+    setDuplicateCompareGroup({
+      focusEntryId: entry.id,
+      entryIds: resolvedIds,
+      reason: detail?.reason || fallbackReason,
+    });
+
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        duplicateCompareRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 40);
+    }
+  };
+
+  const comparedDuplicateEntries = useMemo(() => {
+    if (!duplicateCompareGroup) return [];
+    const byId = new Map(snapshot.journalEntries.map((e) => [e.id, e]));
+    return duplicateCompareGroup.entryIds
+      .map((id) => byId.get(id))
+      .filter((e): e is PgcJournalEntry => Boolean(e));
+  }, [duplicateCompareGroup, snapshot.journalEntries]);
+
+  useEffect(() => {
+    if (duplicateCompareGroup && comparedDuplicateEntries.length === 0) {
+      setDuplicateCompareGroup(null);
+    }
+  }, [duplicateCompareGroup, comparedDuplicateEntries.length]);
 
   // Filter journal entries for account combobox + text search
   const filteredJournalEntries = useMemo(() => {
@@ -1499,6 +1575,208 @@ export function AccountingPage({
             </div>
           </div>
 
+          {/* Panel Comparativo Simultáneo de Posibles Duplicados Contables */}
+          {duplicateCompareGroup && comparedDuplicateEntries.length > 0 && (
+            <section
+              ref={duplicateCompareRef}
+              aria-label="Comparativa de posible duplicado contable"
+              className="rounded-2xl border-2 border-[#F59F00]/50 bg-[#FFFDF5] p-5 shadow-md space-y-4"
+            >
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between border-b border-[#F59F00]/25 pb-3.5">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="h-5 w-5 text-[#D97706] shrink-0" aria-hidden="true" />
+                    <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[#1D1D1F]">
+                      Comparativa de Posible Duplicado Contable
+                    </h2>
+                  </div>
+                  <p className="text-[13px] text-[#78350F] leading-relaxed">
+                    {duplicateCompareGroup.reason}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDuplicateCompareGroup(null)}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-white border border-black/[0.08] px-3.5 py-2 text-[12.5px] font-medium text-[#1D1D1F] shadow-sm hover:bg-[#F5F5F7] transition-colors"
+                >
+                  <X className="h-3.5 w-3.5 text-[#6E6E73]" aria-hidden="true" />
+                  <span>Cerrar comparativa (ver todo el diario)</span>
+                </button>
+              </div>
+
+              {comparedDuplicateEntries.length === 1 && (
+                <p className="text-[12.5px] text-[#92400E] bg-[#FEF3C7]/70 rounded-xl px-3.5 py-2">
+                  El asiento coincidente pertenece a otro trimestre o filtro de actividad. Cambia el periodo a «Año Completo» para ver ambos asientos lado a lado.
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {comparedDuplicateEntries.map((cmpEntry, cmpIdx) => {
+                  const cmpIsManual =
+                    cmpEntry.isManual ||
+                    cmpEntry.sourceType === 'manual' ||
+                    cmpEntry.sourceType === 'imported';
+                  const cmpIsIssued =
+                    cmpEntry.sourceType === 'emitida' || cmpEntry.sourceType === 'cobro';
+                  const cmpIsReceived =
+                    cmpEntry.sourceType === 'recibida' || cmpEntry.sourceType === 'pago';
+                  const originLabel =
+                    cmpEntry.sourceType === 'manual'
+                      ? 'Manual'
+                      : cmpEntry.sourceType === 'imported'
+                      ? 'Importado'
+                      : cmpEntry.sourceType === 'emitida' || cmpEntry.sourceType === 'cobro'
+                      ? 'Factura emitida'
+                      : 'Gasto';
+                  const originToneClass =
+                    cmpEntry.sourceType === 'manual'
+                      ? 'bg-[#0071E3]/10 text-[#0071E3]'
+                      : cmpEntry.sourceType === 'imported'
+                      ? 'bg-[#FFF8E6] text-[#B25E00]'
+                      : cmpIsIssued
+                      ? 'bg-[#E8F8EE] text-[#1D7A3F]'
+                      : 'bg-[#FFF4E5] text-[#B25E09]';
+                  const panelLetter = String.fromCharCode(65 + cmpIdx);
+
+                  return (
+                    <article
+                      key={`cmp-${cmpEntry.id}`}
+                      className={`rounded-2xl bg-white p-4 shadow-sm border flex flex-col justify-between space-y-3 ${
+                        cmpEntry.id === duplicateCompareGroup.focusEntryId
+                          ? 'border-[#0071E3]/40'
+                          : 'border-[#F59F00]/40'
+                      }`}
+                    >
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-black/[0.06]">
+                          <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                            <span className="inline-flex items-center rounded-md bg-black/[0.06] px-2 py-0.5 font-semibold text-[11px] text-[#1D1D1F]">
+                              Asiento {panelLetter}
+                            </span>
+                            <span className="font-mono font-semibold text-[#0071E3]">
+                              #{cmpEntry.entryNumber}
+                            </span>
+                            <span className="tabular-nums text-[#6E6E73]">
+                              {formatDateES(cmpEntry.date)}
+                            </span>
+                          </div>
+                          <span
+                            className={`inline-flex items-center rounded-md px-2 py-0.5 font-medium text-[11px] ${originToneClass}`}
+                          >
+                            {originLabel}
+                          </span>
+                        </div>
+
+                        <p className="text-[13.5px] font-semibold text-[#1D1D1F] leading-snug">
+                          {cmpEntry.concept}
+                          {cmpEntry.documentNumber && (
+                            <span className="ml-2 font-mono text-[11.5px] font-normal text-[#6E6E73]">
+                              Doc: {cmpEntry.documentNumber}
+                            </span>
+                          )}
+                        </p>
+
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left border-collapse text-[12px]">
+                            <thead>
+                              <tr className="text-[10.5px] font-medium text-[#86868B] border-b border-black/[0.05]">
+                                <th className="py-1.5 pr-2 font-medium w-20">Cuenta</th>
+                                <th className="py-1.5 px-1.5 font-medium">Descripción</th>
+                                <th className="py-1.5 px-1.5 font-medium text-right w-24">Debe</th>
+                                <th className="py-1.5 pl-1.5 font-medium text-right w-24">Haber</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-black/[0.04]">
+                              {cmpEntry.lines.map((line, lIdx) => (
+                                <tr key={`cmp-line-${cmpEntry.id}-${lIdx}`}>
+                                  <td className="py-1.5 pr-2 font-mono text-[11.5px] text-[#0071E3] tabular-nums">
+                                    {line.accountCode}
+                                  </td>
+                                  <td className="py-1.5 px-1.5 text-[#1D1D1F]">
+                                    {line.accountName}
+                                  </td>
+                                  <td className="py-1.5 px-1.5 text-right tabular-nums text-[#1D1D1F]">
+                                    {line.debe > 0 ? formatCurrency(line.debe) : '—'}
+                                  </td>
+                                  <td className="py-1.5 pl-1.5 text-right tabular-nums text-[#1D1D1F]">
+                                    {line.haber > 0 ? formatCurrency(line.haber) : '—'}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                            <tfoot>
+                              <tr className="border-t border-black/[0.08] font-semibold text-[#1D1D1F]">
+                                <td colSpan={2} className="pt-2 text-[11.5px] text-[#6E6E73]">
+                                  Totales
+                                </td>
+                                <td className="pt-2 px-1.5 text-right tabular-nums">
+                                  {formatCurrency(cmpEntry.totalDebe)}
+                                </td>
+                                <td className="pt-2 pl-1.5 text-right tabular-nums">
+                                  {formatCurrency(cmpEntry.totalHaber)}
+                                </td>
+                              </tr>
+                            </tfoot>
+                          </table>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-black/[0.05]">
+                        {cmpIsManual && onUpdateManualEntry && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditManualEntry(cmpEntry.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.08] transition-colors"
+                          >
+                            <Pencil className="h-3.5 w-3.5 text-[#0071E3]" />
+                            Editar asiento
+                          </button>
+                        )}
+                        {!cmpIsManual &&
+                          (cmpIsIssued || cmpIsReceived) &&
+                          cmpEntry.sourceRecordId && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleOpenSourceDocument(
+                                  cmpEntry.sourceType,
+                                  cmpEntry.sourceRecordId
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.08] px-2.5 py-1.5 text-[12px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.16] transition-colors"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                              Editar origen
+                            </button>
+                          )}
+                        {cmpIsManual && onDeleteManualEntry && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const confirmed = window.confirm(
+                                `¿Estás seguro de eliminar el asiento duplicado #${cmpEntry.entryNumber} (${cmpEntry.concept}) por importe de ${formatCurrency(cmpEntry.totalDebe)}?`
+                              );
+                              if (!confirmed) return;
+                              const cleanId = cmpEntry.id.startsWith('man-')
+                                ? cmpEntry.id.replace(/^man-/, '')
+                                : cmpEntry.id;
+                              await onDeleteManualEntry(cleanId);
+                              setDuplicateCompareGroup(null);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#FFF2F2] border border-[#FFB8B8] px-2.5 py-1.5 text-[12px] font-medium text-[#C92A2A] hover:bg-[#FFE3E3] transition-colors"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Eliminar duplicado
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           <div className="space-y-4">
             {filteredJournalEntries.length === 0 ? (
               <div className="rounded-2xl bg-white p-12 text-center shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
@@ -1543,13 +1821,15 @@ export function AccountingPage({
                         </span>
                         <span className="font-medium text-[#1D1D1F]">{entry.concept}</span>
                         {duplicateReason && (
-                          <span
-                            title={duplicateReason}
-                            className="inline-flex items-center gap-1 rounded-full bg-[#FFF2F2] border border-[#FFB8B8] px-2 py-0.5 text-[11px] font-semibold text-[#C92A2A]"
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDuplicateCompare(entry, duplicateReason)}
+                            title="Pulsar para ver ambos asientos duplicados a la vez en pantalla"
+                            className="inline-flex items-center gap-1 rounded-full bg-[#FFF2F2] border border-[#FFB8B8] px-2.5 py-0.5 text-[11px] font-semibold text-[#C92A2A] cursor-pointer hover:bg-[#FFE3E3] hover:border-[#F08C8C] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C92A2A]/30"
                           >
                             <AlertCircle className="h-3 w-3 shrink-0" />
-                            Posible duplicado
-                          </span>
+                            Posible duplicado · Comparar
+                          </button>
                         )}
                       </div>
                       <div className="flex items-center gap-2">

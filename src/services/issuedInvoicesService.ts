@@ -262,8 +262,63 @@ export async function updateInvoicePaymentStatus(
 }
 
 /**
+ * Pure compliance guard determining whether an issued document can be deleted directly.
+ * Blocks direct deletion ONLY when VeriFactu is enabled AND the document is a normal or rectificativa
+ * invoice that already carries a chained cryptographic hash (RD 1007/2023).
+ */
+export function canDeleteIssuedInvoice(
+  invoice: {
+    documentType?: string;
+    veriFactuHash?: string | null;
+    verifactuHash?: string | null;
+  },
+  veriFactuEnabled: boolean
+): { allowed: boolean; reason?: string } {
+  const docType = invoice.documentType ?? 'normal';
+  const isFiscalInvoice = docType === 'normal' || docType === 'rectificativa';
+  const hasChainedHash = Boolean(
+    (invoice.veriFactuHash && String(invoice.veriFactuHash).trim()) ||
+      (invoice.verifactuHash && String(invoice.verifactuHash).trim())
+  );
+
+  if (veriFactuEnabled && isFiscalInvoice && hasChainedHash) {
+    return {
+      allowed: false,
+      reason:
+        'Normativa VeriFactu (RD 1007/2023): No es posible eliminar directamente una factura emitida con huella encadenada. Debes emitir una Factura Rectificativa para anularla o corregirla.',
+    };
+  }
+
+  return { allowed: true };
+}
+
+/**
+ * Deletes an issued invoice / document from Supabase strictly scoped to organization_id.
+ */
+export async function deleteIssuedInvoice(
+  organizationId: string,
+  invoiceId: string
+): Promise<void> {
+  if (!organizationId || !isValidUuid(organizationId)) {
+    throw new Error('Identificador de organización no válido.');
+  }
+  if (!invoiceId || !isValidUuid(invoiceId)) {
+    throw new Error('Identificador de factura no válido.');
+  }
+
+  const { error } = await (supabase.from('issued_invoices') as any)
+    .delete()
+    .eq('id', invoiceId)
+    .eq('organization_id', organizationId);
+
+  if (error) {
+    throw new Error(mapDatabaseError(error, 'factura'));
+  }
+}
+
+/**
  * Deletes a non-fiscal draft document (Proforma or Albarán), or any document when VeriFactu is on-hold.
- * Any attempt to delete a VeriFactu-locked document while VeriFactu is enabled is rejected.
+ * Any attempt to delete a VeriFactu-locked document with hash while VeriFactu is enabled is rejected.
  */
 export async function deleteNonFiscalDocument(
   invoiceId: string,
@@ -277,9 +332,9 @@ export async function deleteNonFiscalDocument(
     throw new Error('Identificador de organización no válido.');
   }
 
-  // Pre-check document type and locked status
+  // Pre-check document type and hash/locked status
   const { data: doc, error: fetchError } = await (supabase.from('issued_invoices') as any)
-    .select('document_type, verifactu_locked')
+    .select('document_type, verifactu_locked, verifactu_hash')
     .eq('id', invoiceId)
     .eq('organization_id', organizationId)
     .single();
@@ -288,20 +343,18 @@ export async function deleteNonFiscalDocument(
     throw new Error('No se encontró el documento o no tiene permisos para acceder a él.');
   }
 
-  if (verifactuEnabled && doc.verifactu_locked) {
-    throw new Error(
-      'Inmutabilidad VeriFactu (RD 1007/2023): Las facturas emitidas no pueden eliminarse. Emita una factura rectificativa.'
-    );
+  const check = canDeleteIssuedInvoice(
+    {
+      documentType: doc.document_type,
+      veriFactuHash: doc.verifactu_hash || (doc.verifactu_locked ? 'locked' : null),
+    },
+    verifactuEnabled
+  );
+  if (!check.allowed) {
+    throw new Error(check.reason);
   }
 
-  const { error } = await (supabase.from('issued_invoices') as any)
-    .delete()
-    .eq('id', invoiceId)
-    .eq('organization_id', organizationId);
-
-  if (error) {
-    throw new Error(mapDatabaseError(error, 'factura'));
-  }
+  await deleteIssuedInvoice(organizationId, invoiceId);
 }
 
 /**

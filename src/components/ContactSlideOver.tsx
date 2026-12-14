@@ -1,5 +1,16 @@
-import { useEffect, useState } from 'react';
-import { X, Mail, MapPin, FileText, Loader2, Trash2, Archive, ArchiveRestore, BookOpen } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  X,
+  Mail,
+  MapPin,
+  FileText,
+  Loader2,
+  Trash2,
+  Archive,
+  ArchiveRestore,
+  BookOpen,
+  Download,
+} from 'lucide-react';
 import type {
   ActivityType,
   Contact,
@@ -8,14 +19,20 @@ import type {
   IrpfRate,
   IssuedInvoice,
   IvaRate,
+  ManualJournalEntry,
   ReceivedInvoice,
 } from '../types';
-import { formatCurrency, formatDateES, getIssuedInvoiceTotals, getReceivedInvoiceTotals } from '../utils/finance';
+import { formatCurrency, formatDateES } from '../utils/finance';
 import { validateSpanishTaxId, validateOptionalEmail } from '../utils/validators';
 import {
   generateNextClientAccountCode,
   generateNextSupplierAccountCode,
 } from '../utils/pgcAccounting';
+import { buildContact360Summary } from '../utils/clientReports';
+import {
+  downloadContact360Pdf,
+  type ReportOrganizationInfo,
+} from '../services/reportsPdfService';
 import { StatusBadge } from './StatusBadge';
 
 interface ContactSlideOverProps {
@@ -28,6 +45,8 @@ interface ContactSlideOverProps {
   usedAccountCodes?: string[];
   issuedInvoices: IssuedInvoice[];
   receivedInvoices: ReceivedInvoice[];
+  manualEntries?: ManualJournalEntry[];
+  organizationInfo?: ReportOrganizationInfo;
   onClose: () => void;
   onSave: (contact: Contact, isNew: boolean) => Promise<boolean | void> | void;
   onDelete?: (id: string, kind: ContactKind) => Promise<void> | void;
@@ -45,6 +64,8 @@ export function ContactSlideOver({
   usedAccountCodes = [],
   issuedInvoices,
   receivedInvoices,
+  manualEntries = [],
+  organizationInfo,
   onClose,
   onSave,
   onDelete,
@@ -119,34 +140,20 @@ export function ContactSlideOver({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, contact, defaultActivity, kind]);
 
+  const summary360 = useMemo(() => {
+    if (!isOpen || !contact) return null;
+    return buildContact360Summary({
+      contact,
+      issuedInvoices,
+      receivedInvoices,
+      manualEntries,
+    });
+  }, [isOpen, contact, issuedInvoices, receivedInvoices, manualEntries]);
+
   if (!isOpen) return null;
 
   const isNew = !contact;
   const labelSingular = kind === 'cliente' ? 'Cliente' : 'Proveedor';
-
-  const linkedDocuments = contact
-    ? kind === 'cliente'
-      ? issuedInvoices
-          .filter((i) => i.clientId === contact.id)
-          .slice(0, 4)
-          .map((i) => ({
-            id: i.id,
-            number: i.number,
-            date: i.issueDate,
-            amount: getIssuedInvoiceTotals(i).total,
-            status: i.status,
-          }))
-      : receivedInvoices
-          .filter((r) => r.supplierId === contact.id)
-          .slice(0, 4)
-          .map((r) => ({
-            id: r.id,
-            number: r.number,
-            date: r.issueDate,
-            amount: getReceivedInvoiceTotals(r).total,
-            status: r.status,
-          }))
-    : [];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -519,6 +526,25 @@ export function ContactSlideOver({
                     </button>
                   )}
 
+                  {contact && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadContact360Pdf({
+                          contact,
+                          issuedInvoices,
+                          receivedInvoices,
+                          manualEntries,
+                          organization: organizationInfo,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-[12px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:bg-[#F5F5F7] transition-colors"
+                    >
+                      <Download className="h-3.5 w-3.5 text-[#0071E3]" />
+                      PDF 360º
+                    </button>
+                  )}
+
                   {onArchive && (
                     <button
                       type="button"
@@ -575,40 +601,104 @@ export function ContactSlideOver({
               </div>
             )}
 
-            {/* Recent documents for existing contacts */}
-            {!isNew && linkedDocuments.length > 0 && (
-              <div className="pt-4 border-t border-black/[0.06]">
-                <div className="flex items-center gap-2 mb-3">
-                  <FileText className="h-4 w-4 text-[#6E6E73]" aria-hidden="true" />
-                  <h3 className="text-[13px] font-semibold text-[#1D1D1F]">
-                    Últimas facturas registradas
-                  </h3>
+            {/* Unified 360° KPIs & Documents + Accounting Timeline (Clients & Suppliers) */}
+            {!isNew && summary360 && (
+              <div className="pt-4 border-t border-black/[0.06] space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <FileText className="h-4 w-4 text-[#0071E3]" aria-hidden="true" />
+                    <h3 className="text-[13px] font-semibold text-[#1D1D1F]">
+                      Ficha 360º · Cta. {summary360.accountCode}
+                    </h3>
+                  </div>
+                  <StatusBadge
+                    label={`${summary360.timeline.length} apuntes`}
+                    tone={summary360.timeline.length > 0 ? 'accent' : 'neutral'}
+                  />
                 </div>
-                <div className="divide-y divide-black/[0.04]">
-                  {linkedDocuments.map((doc) => (
-                    <div key={doc.id} className="flex items-center justify-between py-2.5 text-[13px]">
-                      <div>
-                        <p className="font-mono font-medium text-[#1D1D1F]">{doc.number}</p>
-                        <p className="text-[12px] text-[#6E6E73]">{formatDateES(doc.date)}</p>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <StatusBadge
-                          label={doc.status}
-                          tone={
-                            doc.status === 'Cobrada' || doc.status === 'Contabilizada'
-                              ? 'success'
-                              : doc.status === 'Pendiente'
-                              ? 'warning'
-                              : 'neutral'
-                          }
-                        />
-                        <span className="font-medium tabular-nums text-[#1D1D1F]">
-                          {formatCurrency(doc.amount)}
-                        </span>
-                      </div>
+
+                {/* 4 Executive 360° KPIs */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="rounded-xl bg-[#F5F5F7] px-3 py-2.5">
+                    <p className="text-[11px] font-medium text-[#6E6E73]">Saldo inicial (Apertura)</p>
+                    <p className="mt-1 text-[15px] font-semibold tabular-nums text-[#1D1D1F]">
+                      {formatCurrency(summary360.openingBalance)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-[#F5F5F7] px-3 py-2.5">
+                    <p className="text-[11px] font-medium text-[#6E6E73]">
+                      {kind === 'cliente' ? 'Total facturado' : 'Total compras / gastos'}
+                    </p>
+                    <p className="mt-1 text-[15px] font-semibold tabular-nums text-[#1D1D1F]">
+                      {formatCurrency(summary360.totalBilledOrPurchased)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-[#F5F5F7] px-3 py-2.5">
+                    <p className="text-[11px] font-medium text-[#6E6E73]">
+                      {kind === 'cliente' ? 'Total cobrado' : 'Total pagado'}
+                    </p>
+                    <p className="mt-1 text-[15px] font-semibold tabular-nums text-[#1D7A3F]">
+                      {formatCurrency(summary360.totalSettled)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-[#F5F5F7] px-3 py-2.5">
+                    <p className="text-[11px] font-medium text-[#6E6E73]">Saldo vivo pendiente</p>
+                    <p
+                      className={`mt-1 text-[15px] font-semibold tabular-nums ${
+                        Math.abs(summary360.pendingBalance) > 0.005
+                          ? 'text-[#B25E09]'
+                          : 'text-[#1D7A3F]'
+                      }`}
+                    >
+                      {formatCurrency(summary360.pendingBalance)}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Unified Chronology Table (Documents + Accounting Entries) */}
+                {summary360.timeline.length > 0 ? (
+                  <div className="rounded-xl border border-black/[0.06] overflow-hidden">
+                    <div className="max-h-56 overflow-y-auto">
+                      <table className="w-full text-left border-collapse text-[12px]">
+                        <thead className="sticky top-0 bg-[#F5F5F7] text-[10.5px] font-semibold uppercase tracking-wider text-[#6E6E73]">
+                          <tr>
+                            <th className="py-2 px-2.5">Fecha</th>
+                            <th className="py-2 px-2">Concepto / Origen</th>
+                            <th className="py-2 px-2 text-right">Debe</th>
+                            <th className="py-2 px-2.5 text-right">Haber</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-black/[0.04]">
+                          {summary360.timeline.slice(-15).reverse().map((item) => (
+                            <tr key={item.id} className="hover:bg-[#F5F5F7]/60">
+                              <td className="py-2 px-2.5 tabular-nums text-[#6E6E73] whitespace-nowrap">
+                                {formatDateES(item.date)}
+                              </td>
+                              <td className="py-2 px-2 max-w-[170px]">
+                                <p className="font-medium text-[#1D1D1F] truncate" title={item.concept}>
+                                  {item.concept}
+                                </p>
+                                <p className="text-[10.5px] text-[#86868B] font-mono truncate">
+                                  {item.sourceLabel} · {item.documentNumber}
+                                </p>
+                              </td>
+                              <td className="py-2 px-2 text-right tabular-nums text-[#1D1D1F] whitespace-nowrap">
+                                {item.debit > 0 ? formatCurrency(item.debit) : '—'}
+                              </td>
+                              <td className="py-2 px-2.5 text-right tabular-nums text-[#1D1D1F] whitespace-nowrap">
+                                {item.credit > 0 ? formatCurrency(item.credit) : '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
-                  ))}
-                </div>
+                  </div>
+                ) : (
+                  <p className="text-[12px] text-[#86868B] italic">
+                    Sin documentos ni apuntes contables vinculados todavía.
+                  </p>
+                )}
               </div>
             )}
           </div>

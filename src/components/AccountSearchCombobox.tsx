@@ -155,6 +155,11 @@ export function buildAccountSearchOptions({
 
 /**
  * Instant search filter across account code, PGC name, contact name, and contact NIF.
+ * Prioritizes:
+ * 1) Exact code match on a real company subaccount (ledger/client/supplier).
+ * 2) Real company subaccounts starting with the query (e.g. 4650000 before generic 465).
+ * 3) Exact code match on standard PGC accounts.
+ * 4) Remaining real company subaccounts before generic PGC accounts.
  */
 export function filterAccountSearchOptions(
   options: AccountSearchOption[],
@@ -164,12 +169,45 @@ export function filterAccountSearchOptions(
   const q = normalizeSearchText(query);
   if (!q) return safeOptions;
 
+  const rawTrimmedLower = String(query ?? '').trim().toLowerCase();
+  const compactQuery = rawTrimmedLower.replace(/[\s.]/g, '');
   const tokens = q.split(/\s+/).filter(Boolean);
-  return safeOptions.filter((opt) => {
+
+  const matched = safeOptions.filter((opt) => {
+    const cleanCode = String(opt.accountCode ?? '').replace(/[\s.]/g, '');
     const haystack = normalizeSearchText(
-      `${opt.accountCode ?? ''} ${opt.accountName ?? ''} ${opt.contactName ?? ''} ${opt.contactNif ?? ''} ${opt.badge ?? ''}`
+      `${opt.accountCode ?? ''} ${cleanCode} ${opt.accountName ?? ''} ${opt.contactName ?? ''} ${opt.contactNif ?? ''} ${opt.badge ?? ''}`
     );
     return tokens.every((token) => haystack.includes(token));
+  });
+
+  const isRealCompanyAccount = (opt: AccountSearchOption): boolean =>
+    opt.badgeTone === 'ledger' || opt.badgeTone === 'client' || opt.badgeTone === 'supplier';
+
+  const getRank = (opt: AccountSearchOption): number => {
+    const codeLower = String(opt.accountCode ?? '').trim().toLowerCase();
+    const codeCompact = codeLower.replace(/[\s.]/g, '');
+    const isExact =
+      codeLower === rawTrimmedLower || (compactQuery.length > 0 && codeCompact === compactQuery);
+    const isPrefix =
+      codeLower.startsWith(rawTrimmedLower) ||
+      (compactQuery.length > 0 && codeCompact.startsWith(compactQuery));
+    const isReal = isRealCompanyAccount(opt);
+
+    if (isReal && isExact) return 0;
+    if (isReal && isPrefix) return 1;
+    if (!isReal && isExact) return 2;
+    if (isReal) return 3;
+    if (isPrefix) return 4;
+    return 5;
+  };
+
+  return [...matched].sort((a, b) => {
+    const rankDiff = getRank(a) - getRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    const movDiff = (b.movementCount ?? 0) - (a.movementCount ?? 0);
+    if (movDiff !== 0) return movDiff;
+    return String(a.accountCode ?? '').localeCompare(String(b.accountCode ?? ''));
   });
 }
 

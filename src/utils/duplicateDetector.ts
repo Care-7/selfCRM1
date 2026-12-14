@@ -615,6 +615,12 @@ export function findCrossDuplicateJournalForReceived(
   return matches;
 }
 
+export interface DuplicateJournalFlagDetail {
+  reason: string;
+  /** Exact snapshot.journalEntries IDs of all involved duplicate entries (including with/without `man-` variants) */
+  matchedEntryIds: string[];
+}
+
 export interface DuplicateFlagsResult {
   /** Map of IssuedInvoice.id -> explanatory duplicate reason */
   issued: Record<string, string>;
@@ -622,11 +628,27 @@ export interface DuplicateFlagsResult {
   received: Record<string, string>;
   /** Map of journal entry id (ManualJournalEntry.id or auto-generated `entry-inv-*`/`entry-exp-*`) -> reason */
   journal: Record<string, string>;
+  /** Detailed map of journal entry id (including `man-` variants) -> { reason, matchedEntryIds } */
+  journalDetails: Record<string, DuplicateJournalFlagDetail>;
+}
+
+function expandJournalIdVariants(id: string): string[] {
+  const clean = String(id ?? '').trim();
+  if (!clean) return [];
+  if (clean.startsWith('entry-inv-') || clean.startsWith('entry-exp-') || clean.startsWith('entry-')) {
+    return [clean];
+  }
+  if (clean.startsWith('man-')) {
+    const bare = clean.slice(4);
+    return bare ? [clean, bare] : [clean];
+  }
+  return [clean, `man-${clean}`];
 }
 
 /**
  * Pure scanner across issued invoices, received expenses, and manual/imported journal entries.
- * Flags ONLY true duplicates using strict zero-false-positive criteria.
+ * Flags ONLY true duplicates using strict zero-false-positive criteria and returns matchedEntryIds
+ * for side-by-side comparison in AccountingPage.
  */
 export function detectDuplicateFlags(
   issuedInvoices: IssuedInvoice[],
@@ -640,6 +662,37 @@ export function detectDuplicateFlags(
   const issued: Record<string, string> = {};
   const received: Record<string, string> = {};
   const journal: Record<string, string> = {};
+  const journalDetails: Record<string, DuplicateJournalFlagDetail> = {};
+
+  const recordJournalFlag = (primaryId: string, reason: string, peerIds: string[]) => {
+    const primaryVariants = expandJournalIdVariants(primaryId);
+    const allMatchedSet = new Set<string>();
+    for (const v of primaryVariants) allMatchedSet.add(v);
+    for (const pid of peerIds) {
+      for (const pv of expandJournalIdVariants(pid)) {
+        allMatchedSet.add(pv);
+      }
+    }
+
+    for (const key of primaryVariants) {
+      if (!journal[key]) {
+        journal[key] = reason;
+      }
+      const existing = journalDetails[key];
+      if (!existing) {
+        journalDetails[key] = {
+          reason,
+          matchedEntryIds: Array.from(allMatchedSet),
+        };
+      } else {
+        const merged = new Set([...existing.matchedEntryIds, ...allMatchedSet]);
+        journalDetails[key] = {
+          reason: existing.reason || reason,
+          matchedEntryIds: Array.from(merged),
+        };
+      }
+    }
+  };
 
   // 1. Issued invoices vs issued invoices & manual entries
   for (const inv of safeIssued) {
@@ -661,7 +714,8 @@ export function detectDuplicateFlags(
     if (Array.isArray(invDups) && invDups.length > 0) {
       const reason = `Duplicada con factura ${invDups[0].number} (${invDups[0].reason})`;
       issued[inv.id] = reason;
-      journal[`entry-inv-${inv.id}`] = reason;
+      const peerJournalIds = invDups.map((d) => `entry-inv-${d.existingId}`);
+      recordJournalFlag(`entry-inv-${inv.id}`, reason, peerJournalIds);
     }
 
     const crossDups = findCrossDuplicateJournalForIssued(
@@ -678,9 +732,14 @@ export function detectDuplicateFlags(
     if (crossDups.length > 0) {
       const reason = crossDups[0].reason;
       if (!issued[inv.id]) issued[inv.id] = reason;
-      journal[`entry-inv-${inv.id}`] = reason;
+      const peerManualIds = crossDups.map((m) => m.entryId);
+      recordJournalFlag(`entry-inv-${inv.id}`, reason, peerManualIds);
       for (const m of crossDups) {
-        journal[m.entryId] = `Posible duplicado con la factura emitida ${inv.number} (${inv.clientName}).`;
+        recordJournalFlag(
+          m.entryId,
+          `Posible duplicado con la factura emitida ${inv.number} (${inv.clientName}).`,
+          [`entry-inv-${inv.id}`]
+        );
       }
     }
   }
@@ -711,7 +770,8 @@ export function detectDuplicateFlags(
     if (Array.isArray(expDups) && expDups.length > 0) {
       const reason = `Duplicado con gasto ${expDups[0].number} (${expDups[0].reason})`;
       received[exp.id] = reason;
-      journal[`entry-exp-${exp.id}`] = reason;
+      const peerJournalIds = expDups.map((d) => `entry-exp-${d.existingId}`);
+      recordJournalFlag(`entry-exp-${exp.id}`, reason, peerJournalIds);
     }
 
     const crossDups = findCrossDuplicateJournalForReceived(
@@ -728,16 +788,20 @@ export function detectDuplicateFlags(
     if (crossDups.length > 0) {
       const reason = crossDups[0].reason;
       if (!received[exp.id]) received[exp.id] = reason;
-      journal[`entry-exp-${exp.id}`] = reason;
+      const peerManualIds = crossDups.map((m) => m.entryId);
+      recordJournalFlag(`entry-exp-${exp.id}`, reason, peerManualIds);
       for (const m of crossDups) {
-        journal[m.entryId] = `Posible duplicado con la factura recibida ${exp.number} (${exp.supplierName}).`;
+        recordJournalFlag(
+          m.entryId,
+          `Posible duplicado con la factura recibida ${exp.number} (${exp.supplierName}).`,
+          [`entry-exp-${exp.id}`]
+        );
       }
     }
   }
 
   // 3. Manual entries vs manual entries
   for (const entry of safeManual) {
-    if (journal[entry.id]) continue;
     const entryDups = findDuplicateJournalEntries(
       {
         date: getManualEntryDate(entry),
@@ -748,10 +812,11 @@ export function detectDuplicateFlags(
       },
       safeManual
     );
-    if (entryDups.length > 0) {
-      journal[entry.id] = entryDups[0].reason;
+    if (Array.isArray(entryDups) && entryDups.length > 0) {
+      const peerIds = entryDups.map((d) => d.existingId);
+      recordJournalFlag(entry.id, entryDups[0].reason, peerIds);
     }
   }
 
-  return { issued, received, journal };
+  return { issued, received, journal, journalDetails };
 }

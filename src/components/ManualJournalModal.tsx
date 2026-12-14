@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Loader2,
   Plus,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -16,6 +17,12 @@ import {
   type DuplicateJournalMatch,
 } from '../utils/duplicateDetector';
 import { validateManualJournalLines } from '../services/manualJournalService';
+import {
+  extractLedgerAccountsFromEntries,
+  resolvePreferredAccountCode,
+  suggestAccountsForConcept,
+  suggestNextLineAccount,
+} from '../utils/journalAccountResolver';
 import { AccountSearchCombobox } from './AccountSearchCombobox';
 
 interface ManualJournalModalProps {
@@ -37,11 +44,16 @@ interface ManualJournalModalProps {
   defaultDate?: string;
 }
 
-function createEmptyLines(): ManualJournalLine[] {
+function createEmptyLines(
+  preferredBankCode = '572',
+  preferredBankName?: string
+): ManualJournalLine[] {
+  const cleanCode = preferredBankCode.trim() || '572';
+  const cleanName = preferredBankName?.trim() || getPgcAccountName(cleanCode);
   return [
     {
-      accountCode: '572',
-      accountName: getPgcAccountName('572'),
+      accountCode: cleanCode,
+      accountName: cleanName,
       debit: 0,
       credit: 0,
       debe: 0,
@@ -134,6 +146,16 @@ export function ManualJournalModal({
   const today = useMemo(() => defaultDate || new Date().toISOString().slice(0, 10), [defaultDate]);
   const isEditing = Boolean(initialEntry);
 
+  const preferredBankAccount = useMemo(() => {
+    const code = resolvePreferredAccountCode('572', safeExistingEntries);
+    const ledger = extractLedgerAccountsFromEntries(safeExistingEntries);
+    const found = ledger.find((a) => a.accountCode === code);
+    return {
+      accountCode: code || '572',
+      accountName: found?.accountName || getPgcAccountName(code || '572'),
+    };
+  }, [safeExistingEntries]);
+
   const [date, setDate] = useState(() =>
     initialEntry ? normalizeManualEntryDate(initialEntry.date || initialEntry.entryDate, today) : today
   );
@@ -145,18 +167,29 @@ export function ManualJournalModal({
     String(initialEntry?.activityId ?? '')
   );
   const [lines, setLines] = useState<ManualJournalLine[]>(() =>
-    initialEntry ? normalizeManualJournalEntryLines(initialEntry.lines) : createEmptyLines()
+    initialEntry
+      ? normalizeManualJournalEntryLines(initialEntry.lines)
+      : createEmptyLines(preferredBankAccount.accountCode, preferredBankAccount.accountName)
   );
+  const [linesTouchedManually, setLinesTouchedManually] = useState<boolean>(() => Boolean(initialEntry));
+  const [autoSuggestedReason, setAutoSuggestedReason] = useState<string | null>(null);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [duplicateWarning, setDuplicateWarning] = useState<DuplicateJournalMatch[] | null>(null);
+
+  // Deduplicated index of all real company accounts/subaccounts from ledger + modal lines
+  const ledgerAccountOptions = useMemo(
+    () => extractLedgerAccountsFromEntries(safeExistingEntries, lines),
+    [safeExistingEntries, lines]
+  );
 
   useEffect(() => {
     if (!isOpen) return;
     setErrorMessage(null);
     setDuplicateWarning(null);
     setIsSubmitting(false);
+    setAutoSuggestedReason(null);
 
     if (initialEntry) {
       setDate(normalizeManualEntryDate(initialEntry.date || initialEntry.entryDate, today));
@@ -164,14 +197,51 @@ export function ManualJournalModal({
       setConcept(String(initialEntry.concept ?? ''));
       setActivityId(String(initialEntry.activityId ?? ''));
       setLines(normalizeManualJournalEntryLines(initialEntry.lines));
+      setLinesTouchedManually(true);
     } else {
       setDate(today);
       setDocumentNumber('');
       setConcept('');
       setActivityId('');
-      setLines(createEmptyLines());
+      setLines(
+        createEmptyLines(preferredBankAccount.accountCode, preferredBankAccount.accountName)
+      );
+      setLinesTouchedManually(false);
     }
-  }, [isOpen, initialEntry, today]);
+  }, [isOpen, initialEntry, today, preferredBankAccount.accountCode, preferredBankAccount.accountName]);
+
+  const applyConceptSuggestionIfEligible = (nextConcept: string) => {
+    if (isEditing || linesTouchedManually) return;
+    const suggestion = suggestAccountsForConcept({
+      concept: nextConcept,
+      existingEntries: safeExistingEntries,
+      clients: safeClients,
+      suppliers: safeSuppliers,
+    });
+    if (!suggestion) {
+      setAutoSuggestedReason(null);
+      return;
+    }
+
+    setAutoSuggestedReason(suggestion.reason);
+    setLines((prev) => {
+      const next = [...prev];
+      while (next.length < 2) {
+        next.push({ accountCode: '', accountName: '', debit: 0, credit: 0, debe: 0, haber: 0 });
+      }
+      next[0] = {
+        ...next[0],
+        accountCode: suggestion.primaryAccount.accountCode,
+        accountName: suggestion.primaryAccount.accountName,
+      };
+      next[1] = {
+        ...next[1],
+        accountCode: suggestion.counterAccount.accountCode,
+        accountName: suggestion.counterAccount.accountName,
+      };
+      return next;
+    });
+  };
 
   // Validation & Balances
   const validation = useMemo(() => {
@@ -181,10 +251,26 @@ export function ManualJournalModal({
   const isBalanced = validation.isValid;
 
   const handleAddLine = () => {
-    setLines((prev) => [
-      ...prev,
-      { accountCode: '', accountName: '', debit: 0, credit: 0, debe: 0, haber: 0 },
-    ]);
+    setLines((prev) => {
+      const nextAcc = suggestNextLineAccount({
+        lines: prev,
+        existingEntries: safeExistingEntries,
+        concept,
+        clients: safeClients,
+        suppliers: safeSuppliers,
+      });
+      return [
+        ...prev,
+        {
+          accountCode: nextAcc.accountCode,
+          accountName: nextAcc.accountName,
+          debit: 0,
+          credit: 0,
+          debe: 0,
+          haber: 0,
+        },
+      ];
+    });
   };
 
   const handleRemoveLine = (index: number) => {
@@ -198,6 +284,10 @@ export function ManualJournalModal({
     value: string | number
   ) => {
     setDuplicateWarning(null);
+    if (field === 'accountCode' || field === 'accountName') {
+      setLinesTouchedManually(true);
+      setAutoSuggestedReason(null);
+    }
     setLines((prev) => {
       const next = [...prev];
       const target = { ...next[index] };
@@ -235,6 +325,8 @@ export function ManualJournalModal({
 
   const handleSelectAccountForLine = (index: number, accountCode: string, accountName?: string) => {
     setDuplicateWarning(null);
+    setLinesTouchedManually(true);
+    setAutoSuggestedReason(null);
     setLines((prev) => {
       const next = [...prev];
       const cleanCode = String(accountCode ?? '').trim();
@@ -452,12 +544,21 @@ export function ManualJournalModal({
                   required
                   value={concept}
                   onChange={(e) => {
-                    setConcept(e.target.value);
+                    const nextVal = e.target.value;
+                    setConcept(nextVal);
                     setDuplicateWarning(null);
+                    applyConceptSuggestionIfEligible(nextVal);
                   }}
+                  onBlur={(e) => applyConceptSuggestionIfEligible(e.target.value)}
                   placeholder="Ej. Aportación de capital social / Regularización"
                   className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2.5 text-[14px] text-[#1D1D1F] placeholder:text-[#86868B] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
                 />
+                {autoSuggestedReason && !isEditing && (
+                  <p className="mt-1.5 flex items-center gap-1.5 text-[11.5px] font-medium text-[#0071E3]">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{autoSuggestedReason}</span>
+                  </p>
+                )}
               </div>
             </div>
 
@@ -522,6 +623,7 @@ export function ManualJournalModal({
                               value={line.accountCode}
                               selectedLabel={line.accountName}
                               onChange={(code, name) => handleSelectAccountForLine(idx, code, name)}
+                              accounts={ledgerAccountOptions}
                               clients={safeClients}
                               suppliers={safeSuppliers}
                               includeStandardPgc={true}

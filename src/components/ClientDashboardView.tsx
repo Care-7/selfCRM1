@@ -26,7 +26,10 @@ import {
   formatDateES,
   getIssuedInvoiceTotals,
 } from '../utils/finance';
-import { computeClientDashboardMetrics } from '../utils/clientReports';
+import {
+  buildContact360Summary,
+  computeClientDashboardMetrics,
+} from '../utils/clientReports';
 import { downloadInvoicePdf } from '../services/invoicePdfService';
 import {
   downloadClientDossierPdf,
@@ -87,9 +90,20 @@ export function ClientDashboardView({
     [client, issuedInvoices, receivedInvoices, manualEntries, clients, suppliers]
   );
 
+  const summary360 = useMemo(
+    () =>
+      buildContact360Summary({
+        contact: client,
+        issuedInvoices,
+        receivedInvoices,
+        manualEntries,
+      }),
+    [client, issuedInvoices, receivedInvoices, manualEntries]
+  );
+
   const tabOptions: { value: ClientDashboardTab; label: string }[] = [
     { value: 'facturas', label: `Facturas Asociadas (${metrics.totalDocumentsCount})` },
-    { value: 'contabilidad', label: `Contabilidad Asociada (${metrics.ledgerMovements.length})` },
+    { value: 'contabilidad', label: `Contabilidad Asociada (${summary360.ledgerMovements.length})` },
     { value: 'ficha', label: 'Ficha Fiscal y Contacto' },
   ];
 
@@ -236,49 +250,51 @@ export function ClientDashboardView({
         </div>
       </div>
 
-      {/* 4 Top KPI Cards */}
+      {/* 4 Top KPI Cards (Unified 360°: Facturación + Contabilidad 430*) */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04]">
-          <p className="text-[12px] font-medium text-[#6E6E73]">Total Facturado</p>
+          <p className="text-[12px] font-medium text-[#6E6E73]">Saldo Inicial (Apertura)</p>
           <p className="mt-2 text-[26px] font-semibold tracking-[-0.025em] text-[#1D1D1F] tabular-nums">
-            {formatCurrency(metrics.totalBilled)}
+            {formatCurrency(summary360.openingBalance)}
           </p>
           <p className="mt-1 text-[12px] text-[#86868B]">
-            Facturas fiscales emitidas
+            Cuenta {summary360.accountCode} · {summary360.journalMovementsCount} apuntes
+          </p>
+        </div>
+
+        <div className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04]">
+          <p className="text-[12px] font-medium text-[#6E6E73]">Total Facturado / Devengado</p>
+          <p className="mt-2 text-[26px] font-semibold tracking-[-0.025em] text-[#1D1D1F] tabular-nums">
+            {formatCurrency(summary360.totalBilledOrPurchased)}
+          </p>
+          <p className="mt-1 text-[12px] text-[#86868B]">
+            {metrics.fiscalInvoiceCount} facturas emitidas + cargos 430*
           </p>
         </div>
 
         <div className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04]">
           <p className="text-[12px] font-medium text-[#6E6E73]">Total Cobrado</p>
           <p className="mt-2 text-[26px] font-semibold tracking-[-0.025em] text-[#1D7A3F] tabular-nums">
-            {formatCurrency(metrics.totalCollected)}
+            {formatCurrency(summary360.totalSettled)}
           </p>
           <p className="mt-1 text-[12px] text-[#86868B]">
-            Ingresos liquidados en tesorería
+            Ingresos liquidados en tesorería / Haber 430*
           </p>
         </div>
 
         <div className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04]">
-          <p className="text-[12px] font-medium text-[#6E6E73]">Saldo Pendiente de Cobro</p>
+          <p className="text-[12px] font-medium text-[#6E6E73]">Saldo Vivo Pendiente</p>
           <p
             className={`mt-2 text-[26px] font-semibold tracking-[-0.025em] tabular-nums ${
-              metrics.pendingBalance > 0.005 ? 'text-[#B25E09]' : 'text-[#1D1D1F]'
+              Math.abs(summary360.pendingBalance) > 0.005 ? 'text-[#B25E09]' : 'text-[#1D7A3F]'
             }`}
           >
-            {formatCurrency(metrics.pendingBalance)}
+            {formatCurrency(summary360.pendingBalance)}
           </p>
           <p className="mt-1 text-[12px] text-[#86868B]">
-            {metrics.pendingBalance > 0.005 ? 'Pendiente de liquidación' : 'Al corriente de pago'}
-          </p>
-        </div>
-
-        <div className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04]">
-          <p className="text-[12px] font-medium text-[#6E6E73]">Nº de Facturas Emitidas</p>
-          <p className="mt-2 text-[26px] font-semibold tracking-[-0.025em] text-[#0071E3] tabular-nums">
-            {metrics.fiscalInvoiceCount}
-          </p>
-          <p className="mt-1 text-[12px] text-[#86868B]">
-            {metrics.totalDocumentsCount} documentos totales en ficha
+            {Math.abs(summary360.pendingBalance) > 0.005
+              ? 'Debe − Haber en Libro Mayor'
+              : 'Al corriente de pago'}
           </p>
         </div>
       </div>
@@ -431,18 +447,18 @@ export function ClientDashboardView({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div className="rounded-2xl bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04]">
               <p className="text-[11px] font-medium uppercase tracking-wider text-[#6E6E73]">
-                Sumas Debe ({metrics.ledgerAccountCode})
+                Sumas Debe ({summary360.accountCode})
               </p>
               <p className="mt-1.5 text-[20px] font-semibold text-[#1D1D1F] tabular-nums">
-                {formatCurrency(metrics.ledgerTotalDebit)}
+                {formatCurrency(summary360.ledgerTotalDebit)}
               </p>
             </div>
             <div className="rounded-2xl bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04]">
               <p className="text-[11px] font-medium uppercase tracking-wider text-[#6E6E73]">
-                Sumas Haber ({metrics.ledgerAccountCode})
+                Sumas Haber ({summary360.accountCode})
               </p>
               <p className="mt-1.5 text-[20px] font-semibold text-[#1D1D1F] tabular-nums">
-                {formatCurrency(metrics.ledgerTotalCredit)}
+                {formatCurrency(summary360.ledgerTotalCredit)}
               </p>
             </div>
             <div className="rounded-2xl bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04]">
@@ -452,23 +468,23 @@ export function ClientDashboardView({
                 </p>
                 <StatusBadge
                   label={
-                    metrics.ledgerClosingBalanceType === 'D'
+                    summary360.ledgerClosingBalanceType === 'D'
                       ? 'Deudor (D)'
-                      : metrics.ledgerClosingBalanceType === 'H'
+                      : summary360.ledgerClosingBalanceType === 'H'
                       ? 'Acreedor (H)'
                       : 'Saldada'
                   }
                   tone={
-                    metrics.ledgerClosingBalanceType === 'D'
+                    summary360.ledgerClosingBalanceType === 'D'
                       ? 'accent'
-                      : metrics.ledgerClosingBalanceType === 'H'
+                      : summary360.ledgerClosingBalanceType === 'H'
                       ? 'warning'
                       : 'success'
                   }
                 />
               </div>
               <p className="mt-1.5 text-[20px] font-semibold text-[#0071E3] tabular-nums">
-                {formatCurrency(metrics.ledgerClosingBalance)}
+                {formatCurrency(summary360.ledgerClosingBalance)}
               </p>
             </div>
           </div>
@@ -477,7 +493,7 @@ export function ClientDashboardView({
             <div className="px-6 py-4 border-b border-black/[0.05] flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-[15px] font-semibold text-[#1D1D1F]">
-                  Extracto de Libro Mayor · {metrics.ledgerAccountName}
+                  Extracto de Libro Mayor · {summary360.accountName}
                 </h2>
                 <p className="text-[12px] text-[#6E6E73] mt-0.5">
                   Movimientos cronológicos con saldo acumulado línea a línea
@@ -485,7 +501,7 @@ export function ClientDashboardView({
               </div>
             </div>
 
-            {metrics.ledgerMovements.length === 0 ? (
+            {summary360.ledgerMovements.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-14 px-6 text-center">
                 <BookOpen className="h-7 w-7 text-[#86868B] mb-2" aria-hidden="true" />
                 <p className="text-[14px] font-semibold text-[#1D1D1F]">
@@ -493,7 +509,7 @@ export function ClientDashboardView({
                 </p>
                 <p className="mt-1 text-[13px] text-[#6E6E73] max-w-md">
                   Al emitir facturas o registrar asientos manuales en la cuenta{' '}
-                  <span className="font-mono">{metrics.ledgerAccountCode}</span>, aparecerán aquí automáticamente.
+                  <span className="font-mono">{summary360.accountCode}</span>, aparecerán aquí automáticamente.
                 </p>
               </div>
             ) : (
@@ -513,7 +529,7 @@ export function ClientDashboardView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-black/[0.03]">
-                    {metrics.ledgerMovements.map((m) => {
+                    {summary360.ledgerMovements.map((m) => {
                       const isManualMovement =
                         m.isManual || m.sourceType === 'manual' || m.sourceType === 'imported';
                       return (
@@ -585,19 +601,19 @@ export function ClientDashboardView({
                   <tfoot>
                     <tr className="bg-black/[0.025] border-t border-black/[0.06] font-semibold text-[#1D1D1F]">
                       <td colSpan={4} className="py-3 px-4 text-[13px]">
-                        Totales cuenta {metrics.ledgerAccountCode}
+                        Totales cuenta {summary360.accountCode}
                       </td>
                       <td className="py-3 px-4 text-right tabular-nums">
-                        {formatCurrency(metrics.ledgerTotalDebit)}
+                        {formatCurrency(summary360.ledgerTotalDebit)}
                       </td>
                       <td className="py-3 px-4 text-right tabular-nums">
-                        {formatCurrency(metrics.ledgerTotalCredit)}
+                        {formatCurrency(summary360.ledgerTotalCredit)}
                       </td>
                       <td className="py-3 px-4 text-right tabular-nums text-[#0071E3]">
-                        {formatCurrency(metrics.ledgerClosingBalance)}
+                        {formatCurrency(summary360.ledgerClosingBalance)}
                       </td>
                       <td className="py-3 px-3 text-center font-mono text-[12px] font-bold text-[#0071E3]">
-                        {metrics.ledgerClosingBalanceType}
+                        {summary360.ledgerClosingBalanceType}
                       </td>
                       <td />
                     </tr>

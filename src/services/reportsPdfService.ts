@@ -6,13 +6,18 @@ import type {
   ManualJournalEntry,
   ReceivedInvoice,
 } from '../types';
-import { formatCurrency, formatDateES, getIssuedInvoiceTotals } from '../utils/finance';
+import {
+  formatCurrency,
+  formatDateES,
+  getIssuedInvoiceTotals,
+  getReceivedInvoiceTotals,
+} from '../utils/finance';
 import { installWinAnsiTextSanitizer, sanitizePdfText } from '../utils/pdfText';
 import {
   buildAccountingReportDataset,
   buildClientsReportDataset,
+  buildContact360Summary,
   buildInvoicesReportDataset,
-  computeClientDashboardMetrics,
   type AccountingReportMode,
   type InvoicesReportStatusFilter,
 } from '../utils/clientReports';
@@ -869,8 +874,17 @@ export function downloadAccountingReportPdf(params: GenerateAccountingReportPdfP
 }
 
 // ============================================================================
-// 4. SINGLE CLIENT 360° DOSSIER PDF (USED IN ClientDashboardView)
+// 4. UNIFIED CONTACT 360° DOSSIER PDF (CLIENTS & SUPPLIERS)
 // ============================================================================
+
+export interface GenerateContact360PdfParams {
+  contact: Contact;
+  issuedInvoices: IssuedInvoice[];
+  receivedInvoices: ReceivedInvoice[];
+  manualEntries?: ManualJournalEntry[];
+  organization?: ReportOrganizationInfo;
+  year?: number;
+}
 
 export interface GenerateClientDossierPdfParams {
   client: Contact;
@@ -882,34 +896,35 @@ export interface GenerateClientDossierPdfParams {
   organization?: ReportOrganizationInfo;
 }
 
-export function generateClientDossierPdf(params: GenerateClientDossierPdfParams): jsPDF {
-  const metrics = computeClientDashboardMetrics({
-    client: params.client,
+export function generateContact360Pdf(params: GenerateContact360PdfParams): jsPDF {
+  const summary = buildContact360Summary({
+    contact: params.contact,
     issuedInvoices: params.issuedInvoices,
     receivedInvoices: params.receivedInvoices,
-    manualEntries: params.manualEntries,
-    clients: params.clients,
-    suppliers: params.suppliers,
+    manualEntries: params.manualEntries || [],
+    year: params.year,
   });
 
+  const isClient = params.contact.kind === 'cliente';
   const doc = installWinAnsiTextSanitizer(new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' }));
   const pageWidth = 210;
   const pageHeight = 297;
   const marginX = 14;
   const contentWidth = pageWidth - marginX * 2; // 182 mm
 
-  const clientMeta = [
-    params.client.nif ? `NIF/CIF: ${params.client.nif}` : null,
-    `Subcuenta PGC: ${metrics.ledgerAccountCode}`,
-    params.client.email || null,
-    params.client.phone || null,
+  const contactMeta = [
+    isClient ? 'Tipo: Cliente' : 'Tipo: Proveedor',
+    params.contact.nif ? `NIF/CIF: ${params.contact.nif}` : null,
+    `Subcuenta PGC: ${summary.accountCode}`,
+    params.contact.email || null,
+    params.contact.phone || null,
   ]
     .filter(Boolean)
     .join('  ·  ');
 
   let y = drawExecutiveHeader(doc, {
-    title: `FICHA 360º · ${params.client.name}`,
-    subtitle: clientMeta || 'Resumen ejecutivo financiero, facturación y extracto contable',
+    title: `FICHA 360º · ${params.contact.name}`,
+    subtitle: contactMeta || 'Resumen ejecutivo financiero, documentos y extracto contable',
     organization: params.organization,
     marginX,
     pageWidth,
@@ -918,82 +933,129 @@ export function generateClientDossierPdf(params: GenerateClientDossierPdfParams)
   y = drawKpiRow(
     doc,
     [
-      { label: 'Total Facturado', value: formatCurrency(metrics.totalBilled) },
-      { label: 'Total Cobrado', value: formatCurrency(metrics.totalCollected), accent: COLOR_SUCCESS },
+      { label: 'Saldo Inicial (Apertura)', value: formatCurrency(summary.openingBalance) },
       {
-        label: 'Saldo Pendiente',
-        value: formatCurrency(metrics.pendingBalance),
-        accent: metrics.pendingBalance > 0 ? COLOR_WARNING : COLOR_SUCCESS,
+        label: isClient ? 'Total Facturado' : 'Total Compras / Gastos',
+        value: formatCurrency(summary.totalBilledOrPurchased),
       },
-      { label: 'Facturas Emitidas', value: String(metrics.fiscalInvoiceCount), accent: COLOR_ACCENT },
+      {
+        label: isClient ? 'Total Cobrado' : 'Total Pagado',
+        value: formatCurrency(summary.totalSettled),
+        accent: COLOR_SUCCESS,
+      },
+      {
+        label: 'Saldo Vivo Pendiente',
+        value: formatCurrency(summary.pendingBalance),
+        accent: Math.abs(summary.pendingBalance) > 0.005 ? COLOR_WARNING : COLOR_SUCCESS,
+      },
     ],
     y,
     marginX,
     contentWidth
   );
 
-  // Section 1: Invoices
+  // Section 1: Native Invoices / Received Expenses
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(...COLOR_PRIMARY);
-  doc.text('1. Facturas Asociadas', marginX, y + 2);
+  doc.text(
+    isClient ? '1. Facturas Emitidas Asociadas' : '1. Facturas Recibidas y Gastos Asociados',
+    marginX,
+    y + 2
+  );
   y += 5;
 
-  const invCols = {
+  const docCols = {
     numero: { x: marginX, w: 34 },
     fecha: { x: marginX + 34, w: 22 },
-    tipo: { x: marginX + 56, w: 26 },
-    estado: { x: marginX + 82, w: 26 },
+    tipo: { x: marginX + 56, w: 28 },
+    estado: { x: marginX + 84, w: 24 },
     base: { x: marginX + 108, w: 36 },
     total: { x: marginX + 144, w: 38 },
   };
 
-  const drawInvHeader = (currY: number): number => {
+  const drawDocHeader = (currY: number): number => {
     doc.setFillColor(...COLOR_SURFACE);
     doc.rect(marginX, currY, contentWidth, 6.5, 'F');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(6.8);
     doc.setTextColor(...COLOR_SECONDARY);
-    doc.text('Nº FACTURA', invCols.numero.x + 1.5, currY + 4.4);
-    doc.text('FECHA', invCols.fecha.x + 1, currY + 4.4);
-    doc.text('TIPO', invCols.tipo.x + 1, currY + 4.4);
-    doc.text('ESTADO', invCols.estado.x + 1, currY + 4.4);
-    doc.text('BASE IMPONIBLE', invCols.base.x + invCols.base.w - 1, currY + 4.4, { align: 'right' });
-    doc.text('TOTAL FACTURA', invCols.total.x + invCols.total.w - 1.5, currY + 4.4, { align: 'right' });
+    doc.text('Nº DOCUMENTO', docCols.numero.x + 1.5, currY + 4.4);
+    doc.text('FECHA', docCols.fecha.x + 1, currY + 4.4);
+    doc.text(isClient ? 'TIPO' : 'CONCEPTO', docCols.tipo.x + 1, currY + 4.4);
+    doc.text('ESTADO', docCols.estado.x + 1, currY + 4.4);
+    doc.text('BASE IMPONIBLE', docCols.base.x + docCols.base.w - 1, currY + 4.4, { align: 'right' });
+    doc.text('TOTAL', docCols.total.x + docCols.total.w - 1.5, currY + 4.4, { align: 'right' });
     return currY + 6.5;
   };
 
-  y = drawInvHeader(y);
+  y = drawDocHeader(y);
 
-  if (metrics.invoices.length === 0) {
+  const nativeRows = isClient
+    ? summary.invoices.map((inv) => {
+        const totals = getIssuedInvoiceTotals(inv);
+        return {
+          number: inv.number,
+          date: inv.issueDate,
+          typeOrConcept:
+            inv.documentType === 'rectificativa'
+              ? 'Rectificativa'
+              : inv.documentType === 'proforma'
+              ? 'Proforma'
+              : inv.documentType === 'albaran'
+              ? 'Albarán'
+              : 'Factura',
+          status: inv.status,
+          base: totals.baseImponible,
+          total: totals.total,
+        };
+      })
+    : summary.expenses.map((exp) => {
+        const totals = getReceivedInvoiceTotals(exp);
+        return {
+          number: exp.number,
+          date: exp.issueDate,
+          typeOrConcept: exp.concept || exp.pgcAccountName || 'Gasto',
+          status: exp.status,
+          base: totals.baseImponible,
+          total: totals.total,
+        };
+      });
+
+  if (nativeRows.length === 0) {
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(8);
     doc.setTextColor(...COLOR_MUTED);
-    doc.text('Este cliente aún no tiene facturas emitidas.', marginX + 2, y + 6);
+    doc.text(
+      isClient
+        ? 'No hay facturas emitidas nativas asociadas (los apuntes contables figuran en la sección 2).'
+        : 'No hay gastos nativos asociados (los apuntes contables figuran en la sección 2).',
+      marginX + 2,
+      y + 6
+    );
     y += 11;
   } else {
-    for (const inv of metrics.invoices) {
+    for (const row of nativeRows) {
       if (y > pageHeight - 24) {
         doc.addPage();
         y = 18;
-        y = drawInvHeader(y);
+        y = drawDocHeader(y);
       }
-      const totals = getIssuedInvoiceTotals(inv);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.4);
       doc.setTextColor(...COLOR_PRIMARY);
-      doc.text(truncateText(doc, inv.number, invCols.numero.w - 2), invCols.numero.x + 1.5, y + 4.6);
+      doc.text(truncateText(doc, row.number, docCols.numero.w - 2), docCols.numero.x + 1.5, y + 4.6);
 
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(...COLOR_SECONDARY);
-      doc.text(formatDateES(inv.issueDate), invCols.fecha.x + 1, y + 4.6);
-      doc.text(inv.documentType === 'rectificativa' ? 'Rectificativa' : inv.documentType === 'proforma' ? 'Proforma' : inv.documentType === 'albaran' ? 'Albarán' : 'Factura', invCols.tipo.x + 1, y + 4.6);
-      doc.text(inv.status, invCols.estado.x + 1, y + 4.6);
+      doc.text(formatDateES(row.date), docCols.fecha.x + 1, y + 4.6);
+      doc.text(truncateText(doc, row.typeOrConcept, docCols.tipo.w - 2), docCols.tipo.x + 1, y + 4.6);
+      doc.text(truncateText(doc, row.status, docCols.estado.w - 2), docCols.estado.x + 1, y + 4.6);
 
       doc.setTextColor(...COLOR_PRIMARY);
-      doc.text(formatCurrency(totals.baseImponible), invCols.base.x + invCols.base.w - 1, y + 4.6, { align: 'right' });
+      doc.text(formatCurrency(row.base), docCols.base.x + docCols.base.w - 1, y + 4.6, { align: 'right' });
       doc.setFont('helvetica', 'bold');
-      doc.text(formatCurrency(totals.total), invCols.total.x + invCols.total.w - 1.5, y + 4.6, { align: 'right' });
+      doc.text(formatCurrency(row.total), docCols.total.x + docCols.total.w - 1.5, y + 4.6, { align: 'right' });
 
       doc.setDrawColor(...COLOR_BORDER);
       doc.setLineWidth(0.12);
@@ -1003,7 +1065,7 @@ export function generateClientDossierPdf(params: GenerateClientDossierPdfParams)
     y += 5;
   }
 
-  // Section 2: General Ledger Extract
+  // Section 2: Unified 360° Chronological Accounting Extract
   if (y > pageHeight - 40) {
     doc.addPage();
     y = 18;
@@ -1012,14 +1074,14 @@ export function generateClientDossierPdf(params: GenerateClientDossierPdfParams)
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(...COLOR_PRIMARY);
-  doc.text(`2. Extracto Contable (Libro Mayor · Cuenta ${metrics.ledgerAccountCode})`, marginX, y + 2);
+  doc.text(`2. Cronología Contable Unificada (Libro Mayor · Cuenta ${summary.accountCode})`, marginX, y + 2);
   y += 5;
 
   const ledCols = {
     fecha: { x: marginX, w: 18 },
-    asiento: { x: marginX + 18, w: 14 },
-    doc: { x: marginX + 32, w: 26 },
-    concepto: { x: marginX + 58, w: 54 },
+    origen: { x: marginX + 18, w: 22 },
+    doc: { x: marginX + 40, w: 24 },
+    concepto: { x: marginX + 64, w: 48 },
     debe: { x: marginX + 112, w: 21 },
     haber: { x: marginX + 133, w: 21 },
     saldo: { x: marginX + 154, w: 20 },
@@ -1030,10 +1092,10 @@ export function generateClientDossierPdf(params: GenerateClientDossierPdfParams)
     doc.setFillColor(...COLOR_SURFACE);
     doc.rect(marginX, currY, contentWidth, 6.5, 'F');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(6.6);
+    doc.setFontSize(6.5);
     doc.setTextColor(...COLOR_SECONDARY);
     doc.text('FECHA', ledCols.fecha.x + 1.5, currY + 4.4);
-    doc.text('ASIENTO', ledCols.asiento.x + 1, currY + 4.4);
+    doc.text('ORIGEN', ledCols.origen.x + 1, currY + 4.4);
     doc.text('DOCUMENTO', ledCols.doc.x + 1, currY + 4.4);
     doc.text('CONCEPTO', ledCols.concepto.x + 1, currY + 4.4);
     doc.text('DEBE', ledCols.debe.x + ledCols.debe.w - 1, currY + 4.4, { align: 'right' });
@@ -1045,13 +1107,13 @@ export function generateClientDossierPdf(params: GenerateClientDossierPdfParams)
 
   y = drawLedHeader(y);
 
-  if (metrics.ledgerMovements.length === 0) {
+  if (summary.timeline.length === 0) {
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(8);
     doc.setTextColor(...COLOR_MUTED);
-    doc.text('No hay movimientos contables registrados para este cliente.', marginX + 2, y + 6);
+    doc.text('No hay movimientos contables registrados para este contacto.', marginX + 2, y + 6);
   } else {
-    for (const m of metrics.ledgerMovements) {
+    for (const item of summary.timeline) {
       if (y > pageHeight - 24) {
         doc.addPage();
         y = 18;
@@ -1059,19 +1121,19 @@ export function generateClientDossierPdf(params: GenerateClientDossierPdfParams)
       }
 
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7.1);
+      doc.setFontSize(7);
       doc.setTextColor(...COLOR_SECONDARY);
-      doc.text(formatDateES(m.date), ledCols.fecha.x + 1.5, y + 4.5);
+      doc.text(formatDateES(item.date), ledCols.fecha.x + 1.5, y + 4.5);
       doc.setTextColor(...COLOR_ACCENT);
-      doc.text(`#${m.entryNumber}`, ledCols.asiento.x + 1, y + 4.5);
+      doc.text(truncateText(doc, item.sourceLabel, ledCols.origen.w - 2), ledCols.origen.x + 1, y + 4.5);
       doc.setTextColor(...COLOR_PRIMARY);
-      doc.text(truncateText(doc, m.documentNumber || '—', ledCols.doc.w - 2), ledCols.doc.x + 1, y + 4.5);
-      doc.text(truncateText(doc, m.concept, ledCols.concepto.w - 2), ledCols.concepto.x + 1, y + 4.5);
-      doc.text(m.debe > 0 ? formatCurrency(m.debe) : '—', ledCols.debe.x + ledCols.debe.w - 1, y + 4.5, { align: 'right' });
-      doc.text(m.haber > 0 ? formatCurrency(m.haber) : '—', ledCols.haber.x + ledCols.haber.w - 1, y + 4.5, { align: 'right' });
+      doc.text(truncateText(doc, item.documentNumber || '—', ledCols.doc.w - 2), ledCols.doc.x + 1, y + 4.5);
+      doc.text(truncateText(doc, item.concept, ledCols.concepto.w - 2), ledCols.concepto.x + 1, y + 4.5);
+      doc.text(item.debit > 0 ? formatCurrency(item.debit) : '—', ledCols.debe.x + ledCols.debe.w - 1, y + 4.5, { align: 'right' });
+      doc.text(item.credit > 0 ? formatCurrency(item.credit) : '—', ledCols.haber.x + ledCols.haber.w - 1, y + 4.5, { align: 'right' });
       doc.setFont('helvetica', 'bold');
-      doc.text(formatCurrency(m.runningBalance), ledCols.saldo.x + ledCols.saldo.w - 1, y + 4.5, { align: 'right' });
-      doc.text(m.balanceType, ledCols.dh.x + ledCols.dh.w / 2, y + 4.5, { align: 'center' });
+      doc.text(formatCurrency(item.runningBalance), ledCols.saldo.x + ledCols.saldo.w - 1, y + 4.5, { align: 'right' });
+      doc.text(item.balanceType, ledCols.dh.x + ledCols.dh.w / 2, y + 4.5, { align: 'center' });
 
       doc.setDrawColor(...COLOR_BORDER);
       doc.setLineWidth(0.12);
@@ -1088,16 +1150,33 @@ export function generateClientDossierPdf(params: GenerateClientDossierPdfParams)
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.3);
     doc.setTextColor(...COLOR_PRIMARY);
-    doc.text(`Saldo Final Cuenta ${metrics.ledgerAccountCode}`, marginX + 2, y + 4.6);
-    doc.text(formatCurrency(metrics.ledgerTotalDebit), ledCols.debe.x + ledCols.debe.w - 1, y + 4.6, { align: 'right' });
-    doc.text(formatCurrency(metrics.ledgerTotalCredit), ledCols.haber.x + ledCols.haber.w - 1, y + 4.6, { align: 'right' });
+    doc.text(`Saldo Final Cuenta ${summary.accountCode}`, marginX + 2, y + 4.6);
+    doc.text(formatCurrency(summary.ledgerTotalDebit), ledCols.debe.x + ledCols.debe.w - 1, y + 4.6, { align: 'right' });
+    doc.text(formatCurrency(summary.ledgerTotalCredit), ledCols.haber.x + ledCols.haber.w - 1, y + 4.6, { align: 'right' });
     doc.setTextColor(...COLOR_ACCENT);
-    doc.text(formatCurrency(metrics.ledgerClosingBalance), ledCols.saldo.x + ledCols.saldo.w - 1, y + 4.6, { align: 'right' });
-    doc.text(metrics.ledgerClosingBalanceType, ledCols.dh.x + ledCols.dh.w / 2, y + 4.6, { align: 'center' });
+    doc.text(formatCurrency(summary.ledgerClosingBalance), ledCols.saldo.x + ledCols.saldo.w - 1, y + 4.6, { align: 'right' });
+    doc.text(summary.ledgerClosingBalanceType, ledCols.dh.x + ledCols.dh.w / 2, y + 4.6, { align: 'center' });
   }
 
-  drawGlobalFooters(doc, `Ficha 360º · ${params.client.name}`, marginX);
+  drawGlobalFooters(doc, `Ficha 360º · ${params.contact.name}`, marginX);
   return doc;
+}
+
+export function downloadContact360Pdf(params: GenerateContact360PdfParams) {
+  const doc = generateContact360Pdf(params);
+  const prefix = params.contact.kind === 'cliente' ? 'Ficha_Cliente' : 'Ficha_Proveedor';
+  const fileName = sanitizeReportFileName(`${prefix}_${params.contact.name}`);
+  return triggerPdfDownload(doc, fileName);
+}
+
+export function generateClientDossierPdf(params: GenerateClientDossierPdfParams): jsPDF {
+  return generateContact360Pdf({
+    contact: params.client,
+    issuedInvoices: params.issuedInvoices,
+    receivedInvoices: params.receivedInvoices,
+    manualEntries: params.manualEntries,
+    organization: params.organization,
+  });
 }
 
 export function downloadClientDossierPdf(params: GenerateClientDossierPdfParams) {

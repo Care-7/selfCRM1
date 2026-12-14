@@ -9,19 +9,27 @@ import {
   FileText,
   LayoutDashboard,
   Upload,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   ActivityFilter,
   Contact,
   ContactKind,
   IssuedInvoice,
+  ManualJournalEntry,
   ReceivedInvoice,
 } from '../types';
 import {
   formatCurrency,
-  getContactTotalVolume,
   matchesActivity,
 } from '../utils/finance';
+import { generatePgcJournalEntries } from '../utils/pgcAccounting';
+import {
+  buildContact360Summary,
+  detectMissingContactsFromAccounting,
+  type Contact360Summary,
+  type MissingAccountingContact,
+} from '../utils/clientReports';
 import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { StatusBadge } from '../components/StatusBadge';
 import { ClientsReportPdfModal } from '../components/ReportExportModals';
@@ -31,6 +39,7 @@ interface ContactsPageProps {
   contacts: Contact[];
   issuedInvoices: IssuedInvoice[];
   receivedInvoices: ReceivedInvoice[];
+  manualEntries?: ManualJournalEntry[];
   globalActivityFilter: ActivityFilter;
   activityOptions?: ActivityFilter[];
   isLoading?: boolean;
@@ -40,6 +49,7 @@ interface ContactsPageProps {
   onOpenLedger?: (contact: Contact) => void;
   onOpenClientDashboard?: (contact: Contact) => void;
   onOpenImportCsv?: () => void;
+  onSyncMissingContacts?: (missing: MissingAccountingContact[]) => Promise<void> | void;
 }
 
 export function ContactsPage({
@@ -47,6 +57,7 @@ export function ContactsPage({
   contacts,
   issuedInvoices,
   receivedInvoices,
+  manualEntries = [],
   globalActivityFilter,
   activityOptions,
   isLoading = false,
@@ -56,10 +67,12 @@ export function ContactsPage({
   onOpenLedger,
   onOpenClientDashboard,
   onOpenImportCsv,
+  onSyncMissingContacts,
 }: ContactsPageProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [localActivity, setLocalActivity] = useState<ActivityFilter>('Todas las actividades');
   const [isClientsPdfModalOpen, setIsClientsPdfModalOpen] = useState(false);
+  const [isSyncingContacts, setIsSyncingContacts] = useState(false);
 
   const isClient = kind === 'cliente';
   const title = isClient ? 'Clientes' : 'Proveedores';
@@ -82,22 +95,64 @@ export function ContactsPage({
     });
   }, [contacts, effectiveActivity, searchQuery]);
 
+  // Precompute journal entries once for all contact 360° summaries
+  const allJournalEntries = useMemo(
+    () =>
+      generatePgcJournalEntries(
+        issuedInvoices,
+        receivedInvoices,
+        'Todas las actividades',
+        isClient ? contacts : [],
+        isClient ? [] : contacts,
+        manualEntries
+      ),
+    [issuedInvoices, receivedInvoices, isClient, contacts, manualEntries]
+  );
+
+  const contactSummaryMap = useMemo(() => {
+    const map = new Map<string, Contact360Summary>();
+    for (const c of filteredContacts) {
+      map.set(
+        c.id,
+        buildContact360Summary({
+          contact: c,
+          issuedInvoices,
+          receivedInvoices,
+          manualEntries,
+          journalEntries: allJournalEntries,
+        })
+      );
+    }
+    return map;
+  }, [filteredContacts, issuedInvoices, receivedInvoices, manualEntries, allJournalEntries]);
+
+  const missingAccountingContacts = useMemo(() => {
+    const detected = detectMissingContactsFromAccounting({
+      clients: isClient ? contacts : [],
+      suppliers: isClient ? [] : contacts,
+      manualEntries,
+    });
+    return isClient ? detected.missingClients : detected.missingSuppliers;
+  }, [isClient, contacts, manualEntries]);
+
   const totalVolumeSum = useMemo(
     () =>
-      filteredContacts.reduce(
-        (sum, c) =>
-          sum +
-          getContactTotalVolume(
-            c.id,
-            kind,
-            c.historicalVolume,
-            issuedInvoices,
-            receivedInvoices
-          ),
-        0
-      ),
-    [filteredContacts, kind, issuedInvoices, receivedInvoices]
+      filteredContacts.reduce((sum, c) => {
+        const s = contactSummaryMap.get(c.id);
+        return sum + (s ? s.totalBilledOrPurchased : 0);
+      }, 0),
+    [filteredContacts, contactSummaryMap]
   );
+
+  const handleSyncMissing = async () => {
+    if (!onSyncMissingContacts || missingAccountingContacts.length === 0) return;
+    try {
+      setIsSyncingContacts(true);
+      await onSyncMissingContacts(missingAccountingContacts);
+    } finally {
+      setIsSyncingContacts(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -106,7 +161,7 @@ export function ContactsPage({
         <div>
           <p className="text-[13px] font-medium text-[#6E6E73] tabular-nums">
             {filteredContacts.length} {isClient ? 'clientes registrados' : 'proveedores registrados'} ·{' '}
-            {isClient ? 'Volumen facturado' : 'Volumen de gasto'} {formatCurrency(totalVolumeSum)}
+            {isClient ? 'Volumen facturado' : 'Volumen de compras/gastos'} {formatCurrency(totalVolumeSum)}
           </p>
           <h1 className="mt-1 text-[28px] font-semibold tracking-[-0.03em] text-[#1D1D1F] leading-tight">
             {title}
@@ -146,6 +201,53 @@ export function ContactsPage({
           </button>
         </div>
       </div>
+
+      {/* Accounting Sync Banner for Missing 430x, 410x and 400x Contacts */}
+      {missingAccountingContacts.length > 0 && onSyncMissingContacts && (
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-2xl bg-[#F5FAFF] border border-[#0071E3]/20 px-5 py-4 shadow-[0_1px_3px_rgba(0,113,227,0.06)]">
+          <div className="space-y-0.5">
+            <p className="text-[14px] font-semibold text-[#1D1D1F]">
+              {missingAccountingContacts.length}{' '}
+              {missingAccountingContacts.length === 1
+                ? isClient
+                  ? 'subcuenta de cliente en Contabilidad sin ficha'
+                  : 'subcuenta de proveedor en Contabilidad sin ficha'
+                : isClient
+                ? 'subcuentas de clientes en Contabilidad sin ficha'
+                : 'subcuentas de proveedores en Contabilidad sin ficha'}
+            </p>
+            <p className="text-[12.5px] text-[#6E6E73]">
+              Detectadas subcuentas{' '}
+              <span className="font-mono text-[#0071E3]">
+                {missingAccountingContacts
+                  .slice(0, 4)
+                  .map((m) => m.accountCode)
+                  .join(', ')}
+                {missingAccountingContacts.length > 4
+                  ? ` y ${missingAccountingContacts.length - 4} más`
+                  : ''}
+              </span>{' '}
+              con movimientos contables importados o manuales.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={isSyncingContacts}
+            onClick={handleSyncMissing}
+            className="inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 rounded-xl bg-[#0071E3] px-4 py-2 text-[13px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.25)] transition-colors hover:bg-[#0077ED] disabled:opacity-50"
+          >
+            {isSyncingContacts ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span>
+              Sincronizar {missingAccountingContacts.length}{' '}
+              {missingAccountingContacts.length === 1 ? 'contacto' : 'contactos'} desde Contabilidad
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Filter & Search Bar */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -232,7 +334,7 @@ export function ContactsPage({
                   <th className="py-3.5 px-4 font-medium">NIF / Subcuenta</th>
                   <th className="py-3.5 px-4 font-medium">Actividad</th>
                   <th className="py-3.5 px-4 font-medium text-right">
-                    {isClient ? 'Total facturado' : 'Total gastado'}
+                    {isClient ? 'Facturado / Saldo' : 'Compras / Saldo'}
                   </th>
                   <th className="py-3.5 px-4 font-medium">Estado</th>
                   <th className="py-3.5 pl-2 pr-6 font-medium text-right">
@@ -242,13 +344,9 @@ export function ContactsPage({
               </thead>
               <tbody className="divide-y divide-black/[0.04] text-[14px]">
                 {filteredContacts.map((contact) => {
-                  const totalVolume = getContactTotalVolume(
-                    contact.id,
-                    kind,
-                    contact.historicalVolume,
-                    issuedInvoices,
-                    receivedInvoices
-                  );
+                  const summary = contactSummaryMap.get(contact.id);
+                  const totalVolume = summary?.totalBilledOrPurchased ?? 0;
+                  const pendingBalance = summary?.pendingBalance ?? 0;
                   return (
                     <tr
                       key={contact.id}
@@ -281,8 +379,21 @@ export function ContactsPage({
                       <td className="py-4 px-4 text-[13px] text-[#6E6E73] whitespace-nowrap">
                         {contact.activity}
                       </td>
-                      <td className="py-4 px-4 text-right font-semibold tabular-nums text-[#1D1D1F] whitespace-nowrap">
-                        {formatCurrency(totalVolume)}
+                      <td className="py-4 px-4 text-right tabular-nums whitespace-nowrap">
+                        <div className="font-semibold text-[#1D1D1F]">
+                          {formatCurrency(totalVolume)}
+                        </div>
+                        {Math.abs(pendingBalance) > 0.005 ? (
+                          <div
+                            className={`text-[11px] font-medium mt-0.5 ${
+                              pendingBalance > 0 ? 'text-[#B25E09]' : 'text-[#1D7A3F]'
+                            }`}
+                          >
+                            {isClient ? 'Pend. cobro:' : 'Pend. pago:'} {formatCurrency(pendingBalance)}
+                          </div>
+                        ) : summary && summary.journalMovementsCount > 0 ? (
+                          <div className="text-[11px] text-[#1D7A3F] mt-0.5">Saldado</div>
+                        ) : null}
                       </td>
                       <td className="py-4 px-4 whitespace-nowrap">
                         <StatusBadge

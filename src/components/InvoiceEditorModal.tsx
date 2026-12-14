@@ -2313,6 +2313,32 @@ export function InvoiceEditorModal({
                         Duplicar factura
                       </button>
                     )}
+                    {!isNew && invoice && onDeleteDocument && (
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={async () => {
+                          const confirmed = window.confirm(
+                            `¿Estás seguro de eliminar la factura ${invoice.number} (${invoice.clientName}) por importe de ${formatCurrency(totals.total)}?\n\nSe actualizarán automáticamente Contabilidad, Libros e Impuestos.`
+                          );
+                          if (!confirmed) return;
+                          try {
+                            setIsSubmitting(true);
+                            setErrorMsg('');
+                            await onDeleteDocument(invoice);
+                            onClose();
+                          } catch (err: any) {
+                            setErrorMsg(err?.message || 'Error al eliminar la factura.');
+                          } finally {
+                            setIsSubmitting(false);
+                          }
+                        }}
+                        className="flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2 text-[13px] font-medium text-[#C92A2A] hover:bg-[#FDECEC] transition-colors disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Eliminar factura
+                      </button>
+                    )}
                   </>
                 )
               ) : documentType === 'proforma' ? (

@@ -442,4 +442,53 @@ test('cross-duplicate detection flags exact matches with prior manual journal en
   assert.ok(flags.journal['manual-exp-1'], 'Manual expense journal entry must be flagged');
   assert.ok(flags.journal['entry-inv-inv-cross-1'], 'Auto issued journal entry must be flagged');
   assert.ok(flags.journal['entry-exp-rec-cross-1'], 'Auto expense journal entry must be flagged');
+
+  // 4. Verify journalDetails returns exact matchedEntryIds (including with & without `man-` prefix)
+  const issDetail = flags.journalDetails['entry-inv-inv-cross-1'];
+  assert.ok(issDetail, 'journalDetails must exist for entry-inv-inv-cross-1');
+  assert.ok(issDetail.matchedEntryIds.includes('entry-inv-inv-cross-1'));
+  assert.ok(issDetail.matchedEntryIds.includes('manual-iss-1'));
+  assert.ok(issDetail.matchedEntryIds.includes('man-manual-iss-1'));
+
+  const manDetail = flags.journalDetails['man-manual-iss-1'];
+  assert.ok(manDetail, 'journalDetails must be accessible via man- prefixed key too');
+  assert.ok(manDetail.matchedEntryIds.includes('entry-inv-inv-cross-1'));
+  assert.ok(manDetail.matchedEntryIds.includes('manual-iss-1'));
+});
+
+test('detectDuplicateFlags resolves matchedEntryIds pairs for manual-vs-manual duplicate entries', () => {
+  const dupManuals: ManualJournalEntry[] = [
+    {
+      id: 'dup-a',
+      date: '2026-06-15',
+      entryDate: '2026-06-15',
+      documentNumber: 'NOM-06',
+      concept: 'Pago nómina junio',
+      source: 'manual',
+      lines: [
+        { accountCode: '4650000', accountName: 'Remuneraciones', debit: 1500, credit: 0 },
+        { accountCode: '5720001', accountName: 'Bancos', debit: 0, credit: 1500 },
+      ],
+    },
+    {
+      id: 'dup-b',
+      date: '2026-06-15',
+      entryDate: '2026-06-15',
+      documentNumber: 'NOM-06',
+      concept: 'Pago nómina junio',
+      source: 'imported',
+      lines: [
+        { accountCode: '4650000', accountName: 'Remuneraciones', debit: 1500, credit: 0 },
+        { accountCode: '5720001', accountName: 'Bancos', debit: 0, credit: 1500 },
+      ],
+    },
+  ];
+
+  const flags = detectDuplicateFlags([], [], dupManuals);
+  assert.ok(flags.journal['dup-a']);
+  assert.ok(flags.journal['dup-b']);
+  assert.ok(flags.journalDetails['dup-a']?.matchedEntryIds.includes('dup-b'));
+  assert.ok(flags.journalDetails['dup-a']?.matchedEntryIds.includes('man-dup-b'));
+  assert.ok(flags.journalDetails['man-dup-b']?.matchedEntryIds.includes('dup-a'));
+  assert.ok(flags.journalDetails['man-dup-b']?.matchedEntryIds.includes('man-dup-a'));
 });
