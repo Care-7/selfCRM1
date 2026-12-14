@@ -469,6 +469,10 @@ export function parseContaSolJournalCsv(
 
   const normHeaders = headers.map(normalizeHeader);
 
+  const exactImeapuIdx = normHeaders.findIndex((h) => h === 'imeapu');
+  const fallbackImpIdx = normHeaders.findIndex((h) => h === 'impapu' || h.includes('importe'));
+  const imeapuIdx = exactImeapuIdx >= 0 ? exactImeapuIdx : fallbackImpIdx;
+
   const colIndex = {
     asiapu: normHeaders.findIndex((h) => h === 'asiapu' || h.includes('asiento')),
     fecapu: normHeaders.findIndex((h) => h === 'fecapu' || h.includes('fecha')),
@@ -477,7 +481,7 @@ export function parseContaSolJournalCsv(
     conapu: normHeaders.findIndex((h) => h === 'conapu' || h.includes('concepto')),
     docapu: normHeaders.findIndex((h) => h === 'docapu' || h.includes('documento') || h.includes('doc')),
     dhapu: normHeaders.findIndex((h) => h === 'dhapu' || h === 'dh' || h.includes('debehaber')),
-    imeapu: normHeaders.findIndex((h) => h === 'imeapu' || h === 'impapu' || h.includes('importe')),
+    imeapu: imeapuIdx,
   };
 
   if (colIndex.asiapu < 0 || colIndex.cueapu < 0 || colIndex.dhapu < 0 || colIndex.imeapu < 0) {

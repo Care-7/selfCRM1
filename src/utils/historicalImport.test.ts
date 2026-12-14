@@ -207,3 +207,24 @@ test('parseContaSolJournalCsv handles timestamped FECAPU, unordered ORDAPU rows,
   assert.equal(entry13.lines[1].accountName, '4300001 - Comunidad Alcalá 42');
 });
 
+test('parseContaSolJournalCsv strictly prioritizes IMEAPU (exact euro cents) over earlier IMPAPU column', () => {
+  // IMPAPU precedes IMEAPU with rounded integer values that would unbalance the entry (101 !== 83 + 17 = 100)
+  // IMEAPU contains the exact euro amounts with cents that balance cleanly (100,43 === 83,00 + 17,43)
+  const csv = `ASIAPU;FECAPU;ORDAPU;CUEAPU;CONAPU;DOCAPU;IMPAPU;D-HAPU;IMEAPU
+52;15/02/2026 0:00:00;1;4300005;FRA. 52 CLIENTE;F-52;101;D;100,43
+52;15/02/2026 0:00:00;2;7050000;Prestacion servicios;F-52;83;H;83,00
+52;15/02/2026 0:00:00;3;4770000;IVA repercutido;F-52;17;H;17,43`;
+
+  const result = parseContaSolJournalCsv(csv, { omitCommercialAccounts: false });
+  assert.equal(result.summary.validEntries, 1);
+  assert.equal(result.summary.invalidEntries, 0);
+
+  const entry52 = result.validEntries[0];
+  assert.equal(entry52.entry_number, '52');
+  assert.equal(entry52.entry_date, '2026-02-15');
+  assert.equal(entry52.lines[0].debit, 100.43);
+  assert.equal(entry52.lines[1].credit, 83);
+  assert.equal(entry52.lines[2].credit, 17.43);
+});
+
+
