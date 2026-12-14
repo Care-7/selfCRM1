@@ -14,8 +14,8 @@ import {
   AlertTriangle,
   RefreshCw,
   Plus,
-  Search,
 } from 'lucide-react';
+import { ContactSearchCombobox } from './ContactSearchCombobox';
 import type {
   ActivityType,
   Contact,
@@ -159,8 +159,7 @@ export function AiExpenseModal({
     pendingInvoice: ReceivedInvoice;
   } | null>(null);
 
-  // Quick supplier search & creation
-  const [supplierSearch, setSupplierSearch] = useState('');
+  // Quick inline supplier creation
   const [showInlineNewSupplier, setShowInlineNewSupplier] = useState(false);
   const [newSupName, setNewSupName] = useState('');
   const [newSupNif, setNewSupNif] = useState('');
@@ -182,7 +181,6 @@ export function AiExpenseModal({
     setAnalysisWarnings([]);
     setShowInlineNewSupplier(false);
     setShowPaymentDateModal(false);
-    setSupplierSearch('');
     setConceptSuggestionsOpen(false);
     const today = getTodayIsoDate();
 
@@ -291,17 +289,6 @@ export function AiExpenseModal({
   }, [isOpen, expense, defaultActivity]);
 
   // IMPORTANT: All hooks MUST execute unconditionally before any early return
-  const filteredSuppliers = useMemo(() => {
-    const q = supplierSearch.trim().toLowerCase();
-    if (!q) return safeSuppliers;
-    return safeSuppliers.filter(
-      (s) =>
-        String(s.name ?? '').toLowerCase().includes(q) ||
-        String(s.nif ?? '').toLowerCase().includes(q) ||
-        String(s.accountCode ?? '').toLowerCase().includes(q)
-    );
-  }, [safeSuppliers, supplierSearch]);
-
   const matchedSupplier = useMemo(() => {
     if (selectedSupplierId && selectedSupplierId !== '__custom__') {
       const byId = safeSuppliers.find((s) => s.id === selectedSupplierId);
@@ -349,13 +336,16 @@ export function AiExpenseModal({
   if (!isOpen) return null;
 
   // Supplier selection pre-fills
-  const handleSupplierSelect = (supId: string) => {
+  const handleSupplierSelect = (supId: string, directSupplier?: Contact | null) => {
     setSelectedSupplierId(supId);
     if (!supId || supId === '__custom__') {
       setIsSupplierAccountCodeDirty(false);
       return;
     }
-    const sup = safeSuppliers.find((s) => s.id === supId);
+    const sup =
+      directSupplier !== undefined
+        ? directSupplier
+        : safeSuppliers.find((s) => s.id === supId) ?? null;
     if (sup) {
       setSupplierName(String(sup.name ?? ''));
       setSupplierNif(String(sup.nif ?? ''));
@@ -1141,34 +1131,24 @@ export function AiExpenseModal({
                     </div>
                   </div>
                 ) : (
-                  <>
-                    {safeSuppliers.length > 5 && (
-                      <div className="relative mb-1">
-                        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#86868B]" />
-                        <input
-                          type="text"
-                          placeholder="Buscar por nombre, NIF o subcuenta..."
-                          value={supplierSearch}
-                          onChange={(e) => setSupplierSearch(e.target.value)}
-                          className="w-full rounded-lg bg-[#F5F5F7] pl-8 pr-2.5 py-1 text-[12px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
-                        />
-                      </div>
-                    )}
-                    <select
-                      id="expense-supplier-select"
-                      value={selectedSupplierId}
-                      onChange={(e) => handleSupplierSelect(e.target.value)}
-                      className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2.5 text-[14px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
-                    >
-                      <option value="">— Seleccionar proveedor existente —</option>
-                      <option value="__custom__">✎ Escribir proveedor manualmente (ticket / puntual)</option>
-                      {filteredSuppliers.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.accountCode ? `[${s.accountCode}] ` : ''}{s.name} ({s.nif || 'Sin NIF'}) {s.activity ? `· ${s.activity}` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </>
+                  <ContactSearchCombobox
+                    id="expense-supplier-select"
+                    contacts={safeSuppliers}
+                    selectedId={selectedSupplierId === '__custom__' ? '' : selectedSupplierId}
+                    onSelect={(supplier) => {
+                      if (supplier) {
+                        handleSupplierSelect(supplier.id, supplier);
+                      } else {
+                        handleSupplierSelect('', null);
+                      }
+                    }}
+                    allowCustomOption
+                    customOptionLabel="Escribir proveedor manualmente (ticket / puntual)"
+                    isCustomSelected={selectedSupplierId === '__custom__'}
+                    onSelectCustom={() => handleSupplierSelect('__custom__', null)}
+                    placeholder="Buscar proveedor por nombre, NIF, subcuenta o actividad…"
+                    ariaLabel="Seleccionar proveedor"
+                  />
                 )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">

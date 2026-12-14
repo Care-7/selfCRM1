@@ -23,6 +23,11 @@ import {
   buildAccountSearchOptions,
   filterAccountSearchOptions,
 } from '../components/AccountSearchCombobox';
+import {
+  ContactSearchCombobox,
+  filterContactsByQuery,
+  formatContactClosedDisplay,
+} from '../components/ContactSearchCombobox';
 import { ClientDashboardView } from '../components/ClientDashboardView';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { generateAccountingSnapshot } from './pgcAccounting';
@@ -425,3 +430,649 @@ test('InvoiceEditorModal, HistoricalImportModal, AccountingReportPdfModal, Accou
   );
   assert.ok(htmlBoundary.includes('Contenido seguro'));
 });
+
+test('ContactSearchCombobox filters contacts accent-insensitively across name, NIF, subaccount and activity', () => {
+  const contacts: Contact[] = [
+    ...MOCK_CLIENTS,
+    {
+      id: 'cli-cem-18',
+      kind: 'cliente',
+      name: 'Comunidad El Mirador 18',
+      nif: 'H28111111',
+      accountCode: '4300018',
+      email: 'mirador18@ejemplo.es',
+      address: 'Av. del Mirador 18',
+      city: 'Madrid',
+      activity: 'Gestión Fincas Especiales',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Activo',
+      historicalVolume: 0,
+    },
+  ];
+
+  // Accent-insensitive activity match
+  assert.equal(filterContactsByQuery(contacts, 'gestion fincas').length, 1);
+  assert.equal(filterContactsByQuery(contacts, 'gestion fincas')[0].id, 'cli-cem-18');
+
+  // Subaccount match
+  assert.equal(filterContactsByQuery(contacts, '4300018')[0].id, 'cli-cem-18');
+
+  // NIF match
+  assert.equal(filterContactsByQuery(contacts, 'h28111111')[0].id, 'cli-cem-18');
+
+  // Closed display format
+  assert.equal(
+    formatContactClosedDisplay(contacts[1]),
+    '[4300018] · Comunidad El Mirador 18 · H28111111'
+  );
+
+  // SSR render of ContactSearchCombobox with allowCustomOption
+  const htmlCombobox = renderToStaticMarkup(
+    React.createElement(ContactSearchCombobox, {
+      id: 'test-combo',
+      contacts,
+      selectedId: 'cli-cem-18',
+      onSelect: () => {},
+      allowCustomOption: true,
+      onSelectCustom: () => {},
+    })
+  );
+  assert.ok(htmlCombobox.includes('role="combobox"'));
+  assert.ok(htmlCombobox.includes('[4300018] · Comunidad El Mirador 18 · H28111111'));
+});
+
+/**
+ * Lightweight in-memory DOM shim enabling genuine React 19 createRoot + act()
+ * interactive testing in Node without external DOM packages.
+ */
+function createMiniDom() {
+  const listenersByNode = new WeakMap<object, Map<string, Set<(...args: any[]) => void>>>();
+
+  class MiniEvent {
+    type: string;
+    bubbles: boolean;
+    cancelable: boolean;
+    defaultPrevented = false;
+    target: any = null;
+    currentTarget: any = null;
+    eventPhase = 0;
+    key?: string;
+    private _stopped = false;
+
+    constructor(type: string, init: { bubbles?: boolean; cancelable?: boolean; key?: string } = {}) {
+      this.type = type;
+      this.bubbles = Boolean(init.bubbles);
+      this.cancelable = Boolean(init.cancelable);
+      this.key = init.key;
+    }
+
+    preventDefault() {
+      if (this.cancelable) this.defaultPrevented = true;
+    }
+    stopPropagation() {
+      this._stopped = true;
+    }
+    stopImmediatePropagation() {
+      this._stopped = true;
+    }
+    get propagationStopped() {
+      return this._stopped;
+    }
+    composedPath() {
+      const path: any[] = [];
+      let cur = this.target;
+      while (cur) {
+        path.push(cur);
+        cur = cur.parentNode;
+      }
+      return path;
+    }
+  }
+
+  class MiniNode {
+    nodeType: number;
+    nodeName: string;
+    parentNode: any = null;
+    childNodes: any[] = [];
+    ownerDocument: any;
+
+    constructor(nodeType: number, nodeName: string, ownerDocument: any) {
+      this.nodeType = nodeType;
+      this.nodeName = nodeName;
+      this.ownerDocument = ownerDocument;
+    }
+
+    get firstChild() {
+      return this.childNodes[0] ?? null;
+    }
+    get lastChild() {
+      return this.childNodes[this.childNodes.length - 1] ?? null;
+    }
+    get nextSibling() {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      return idx >= 0 ? this.parentNode.childNodes[idx + 1] ?? null : null;
+    }
+    get previousSibling() {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      return idx > 0 ? this.parentNode.childNodes[idx - 1] ?? null : null;
+    }
+    get children() {
+      return this.childNodes.filter((n) => n.nodeType === 1);
+    }
+
+    appendChild(child: any) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    }
+
+    insertBefore(child: any, ref: any) {
+      if (!ref) return this.appendChild(child);
+      if (child.parentNode) child.parentNode.removeChild(child);
+      const idx = this.childNodes.indexOf(ref);
+      child.parentNode = this;
+      if (idx === -1) {
+        this.childNodes.push(child);
+      } else {
+        this.childNodes.splice(idx, 0, child);
+      }
+      return child;
+    }
+
+    removeChild(child: any) {
+      const idx = this.childNodes.indexOf(child);
+      if (idx >= 0) {
+        this.childNodes.splice(idx, 1);
+        child.parentNode = null;
+      }
+      return child;
+    }
+
+    contains(other: any): boolean {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+
+    addEventListener(type: string, fn: any) {
+      let map = listenersByNode.get(this);
+      if (!map) {
+        map = new Map();
+        listenersByNode.set(this, map);
+      }
+      let set = map.get(type);
+      if (!set) {
+        set = new Set();
+        map.set(type, set);
+      }
+      set.add(fn);
+    }
+
+    removeEventListener(type: string, fn: any) {
+      listenersByNode.get(this)?.get(type)?.delete(fn);
+    }
+
+    dispatchEvent(event: MiniEvent) {
+      event.target = this;
+      const path: any[] = [];
+      let cur: any = this;
+      while (cur) {
+        path.push(cur);
+        cur = cur.parentNode;
+      }
+      for (const node of path) {
+        if (event.propagationStopped) break;
+        event.currentTarget = node;
+        const set = listenersByNode.get(node)?.get(event.type);
+        if (set) {
+          for (const fn of Array.from(set)) {
+            fn.call(node, event);
+            if (event.propagationStopped) break;
+          }
+        }
+        if (!event.bubbles) break;
+      }
+      return !event.defaultPrevented;
+    }
+  }
+
+  class MiniText extends MiniNode {
+    private _data: string;
+    constructor(data: string, ownerDocument: any) {
+      super(3, '#text', ownerDocument);
+      this._data = String(data);
+    }
+    get nodeValue() {
+      return this._data;
+    }
+    set nodeValue(v: string) {
+      this._data = String(v);
+    }
+    get data() {
+      return this._data;
+    }
+    set data(v: string) {
+      this._data = String(v);
+    }
+    get textContent() {
+      return this._data;
+    }
+    set textContent(v: string) {
+      this._data = String(v);
+    }
+  }
+
+  class MiniElement extends MiniNode {
+    tagName: string;
+    namespaceURI = 'http://www.w3.org/1999/xhtml';
+    attributes = new Map<string, string>();
+    style: Record<string, string> = {};
+    private _value = '';
+    private _checked = false;
+    disabled = false;
+    selected = false;
+    defaultSelected = false;
+    type = '';
+    oninput: any = null;
+    onchange: any = null;
+    onclick: any = null;
+    onmousedown: any = null;
+    onkeydown: any = null;
+
+    constructor(tagName: string, ownerDocument: any) {
+      super(1, tagName.toUpperCase(), ownerDocument);
+      this.tagName = tagName.toUpperCase();
+    }
+
+    get options() {
+      return this.childNodes.filter(
+        (n) => n.nodeType === 1 && n.tagName === 'OPTION'
+      );
+    }
+
+    get id() {
+      return this.attributes.get('id') ?? '';
+    }
+    set id(v: string) {
+      this.attributes.set('id', String(v));
+    }
+    get className() {
+      return this.attributes.get('class') ?? '';
+    }
+    set className(v: string) {
+      this.attributes.set('class', String(v));
+    }
+    get value() {
+      return this._value;
+    }
+    set value(v: string) {
+      this._value = String(v ?? '');
+    }
+    get defaultValue() {
+      return this._value;
+    }
+    set defaultValue(v: string) {
+      this._value = String(v ?? '');
+    }
+    get checked() {
+      return this._checked;
+    }
+    set checked(v: boolean) {
+      this._checked = Boolean(v);
+    }
+    get textContent(): string {
+      return this.childNodes.map((c) => c.textContent ?? '').join('');
+    }
+    set textContent(v: string) {
+      this.childNodes = v ? [new MiniText(String(v), this.ownerDocument)] : [];
+    }
+
+    setAttribute(name: string, value: string) {
+      const str = String(value);
+      this.attributes.set(name, str);
+      if (name === 'value') this._value = str;
+      if (name === 'type') this.type = str;
+      if (name === 'disabled') this.disabled = true;
+    }
+    setAttributeNS(_ns: any, name: string, value: string) {
+      this.setAttribute(name, value);
+    }
+    getAttribute(name: string) {
+      return this.attributes.get(name) ?? null;
+    }
+    removeAttribute(name: string) {
+      this.attributes.delete(name);
+      if (name === 'disabled') this.disabled = false;
+    }
+    hasAttribute(name: string) {
+      return this.attributes.has(name);
+    }
+    focus() {
+      this.ownerDocument.activeElement = this;
+      this.dispatchEvent(new MiniEvent('focus', { bubbles: false }));
+      this.dispatchEvent(new MiniEvent('focusin', { bubbles: true }));
+    }
+    blur() {
+      if (this.ownerDocument.activeElement === this) {
+        this.ownerDocument.activeElement = this.ownerDocument.body;
+      }
+      this.dispatchEvent(new MiniEvent('blur', { bubbles: false }));
+      this.dispatchEvent(new MiniEvent('focusout', { bubbles: true }));
+    }
+    getElementById(id: string): MiniElement | null {
+      return this.findFirst((el) => el.id === id);
+    }
+    findFirst(predicate: (el: MiniElement) => boolean): MiniElement | null {
+      for (const child of this.childNodes) {
+        if (child instanceof MiniElement) {
+          if (predicate(child)) return child;
+          const nested = child.findFirst(predicate);
+          if (nested) return nested;
+        }
+      }
+      return null;
+    }
+    findAll(predicate: (el: MiniElement) => boolean, acc: MiniElement[] = []): MiniElement[] {
+      for (const child of this.childNodes) {
+        if (child instanceof MiniElement) {
+          if (predicate(child)) acc.push(child);
+          child.findAll(predicate, acc);
+        }
+      }
+      return acc;
+    }
+  }
+
+  class MiniDocument extends MiniNode {
+    documentElement: MiniElement;
+    body: MiniElement;
+    head: MiniElement;
+    activeElement: any = null;
+    defaultView: any = null;
+    oninput: any = null;
+    onchange: any = null;
+
+    constructor() {
+      super(9, '#document', null);
+      this.ownerDocument = this;
+      this.documentElement = new MiniElement('html', this);
+      this.head = new MiniElement('head', this);
+      this.body = new MiniElement('body', this);
+      this.documentElement.appendChild(this.head);
+      this.documentElement.appendChild(this.body);
+      this.appendChild(this.documentElement);
+      this.activeElement = this.body;
+    }
+
+    createElement(tagName: string) {
+      return new MiniElement(tagName, this);
+    }
+    createElementNS(_ns: string, tagName: string) {
+      return new MiniElement(tagName, this);
+    }
+    createTextNode(text: string) {
+      return new MiniText(text, this);
+    }
+    createComment(text: string) {
+      return new MiniText(text, this);
+    }
+    getElementById(id: string) {
+      return this.body.getElementById(id);
+    }
+  }
+
+  const doc = new MiniDocument();
+  const win: any = {
+    document: doc,
+    window: null as any,
+    navigator: { userAgent: 'node-test' },
+    HTMLElement: MiniElement,
+    HTMLInputElement: MiniElement,
+    HTMLSelectElement: MiniElement,
+    HTMLTextAreaElement: MiniElement,
+    HTMLButtonElement: MiniElement,
+    HTMLIFrameElement: MiniElement,
+    Element: MiniElement,
+    Node: MiniNode,
+    Text: MiniText,
+    Event: MiniEvent,
+    MouseEvent: MiniEvent,
+    KeyboardEvent: MiniEvent,
+    FocusEvent: MiniEvent,
+    addEventListener: doc.addEventListener.bind(doc),
+    removeEventListener: doc.removeEventListener.bind(doc),
+    dispatchEvent: doc.dispatchEvent.bind(doc),
+    getComputedStyle: () => ({}),
+    requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
+    cancelAnimationFrame: (id: any) => clearTimeout(id),
+    setTimeout,
+    clearTimeout,
+  };
+  win.window = win;
+  doc.defaultView = win;
+
+  return { doc, win, MiniEvent, MiniElement };
+}
+
+test('InvoiceEditorModal: searching a client in ContactSearchCombobox and selecting the first/only filtered result immediately updates Razón social, NIF and client correlative number (CEM-18-02 -> CEM-18-03)', async () => {
+  const { doc, win, MiniEvent } = createMiniDom();
+  const prevGlobals: Record<string, any> = {};
+  const globalKeys = [
+    'window',
+    'document',
+    'HTMLElement',
+    'HTMLInputElement',
+    'HTMLSelectElement',
+    'HTMLTextAreaElement',
+    'HTMLButtonElement',
+    'HTMLIFrameElement',
+    'Element',
+    'Node',
+    'Text',
+    'Event',
+    'MouseEvent',
+    'KeyboardEvent',
+    'FocusEvent',
+    'IS_REACT_ACT_ENVIRONMENT',
+  ];
+
+  for (const key of globalKeys) {
+    prevGlobals[key] = (globalThis as any)[key];
+  }
+
+  Object.assign(globalThis, {
+    window: win,
+    document: doc,
+    HTMLElement: win.HTMLElement,
+    HTMLInputElement: win.HTMLInputElement,
+    HTMLSelectElement: win.HTMLSelectElement,
+    HTMLTextAreaElement: win.HTMLTextAreaElement,
+    HTMLButtonElement: win.HTMLButtonElement,
+    HTMLIFrameElement: win.HTMLIFrameElement,
+    Element: win.Element,
+    Node: win.Node,
+    Text: win.Text,
+    Event: win.Event,
+    MouseEvent: win.MouseEvent,
+    KeyboardEvent: win.KeyboardEvent,
+    FocusEvent: win.FocusEvent,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+
+  try {
+    const { createRoot } = await import('react-dom/client');
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+
+    const clients: Contact[] = [
+      ...MOCK_CLIENTS,
+      {
+        id: 'cli-cem-18',
+        kind: 'cliente',
+        name: 'Comunidad El Mirador 18',
+        nif: 'H28111111',
+        accountCode: '4300018',
+        email: 'mirador18@ejemplo.es',
+        address: 'Av. del Mirador 18',
+        city: 'Madrid',
+        iban: 'ES6621000418401234567891',
+        activity: 'Contabilidad Comunidades',
+        defaultIva: 21,
+        defaultIrpf: 0,
+        status: 'Activo',
+        historicalVolume: 0,
+      },
+    ];
+
+    const issuedHistory: IssuedInvoice[] = [
+      ...MOCK_ISSUED,
+      {
+        id: 'inv-cem-02',
+        number: 'CEM-18-02',
+        series: 'CEM',
+        documentType: 'normal',
+        clientId: 'cli-cem-18',
+        clientName: 'Comunidad El Mirador 18',
+        clientNif: 'H28111111',
+        activity: 'Contabilidad Comunidades',
+        issueDate: '2026-03-20',
+        dueDate: '2026-04-20',
+        lines: [{ id: 'l-cem', description: 'Cuota marzo', quantity: 1, unitPrice: 350 }],
+        ivaRate: 21,
+        irpfRate: 0,
+        taxBase: 350,
+        vatTotal: 73.5,
+        irpfTotal: 0,
+        totalAmount: 423.5,
+        status: 'Cobrada',
+        veriFactuLocked: false,
+      },
+    ];
+
+    await React.act(async () => {
+      root.render(
+        React.createElement(InvoiceEditorModal, {
+          isOpen: true,
+          invoice: null,
+          clients,
+          allIssuedInvoices: issuedHistory,
+          defaultActivity: 'Contabilidad Comunidades',
+          veriFactuEnabled: false,
+          onClose: () => {},
+          onSaveInvoice: async () => {},
+          onMarkPaid: async () => {},
+        })
+      );
+    });
+
+    // Initial state starts on first active client (Comunidad Parque Norte -> CC-2026-0002)
+    const initialNameInput = doc.getElementById('inv-client-name-override');
+    const initialNifInput = doc.getElementById('inv-client-nif-override');
+    const initialNumberInput = doc.getElementById('inv-number-preview');
+    assert.ok(initialNameInput && initialNifInput && initialNumberInput);
+    assert.equal(initialNameInput.value, 'Comunidad Parque Norte');
+    assert.equal(initialNumberInput.value, 'CC-2026-0002');
+
+    // Focus the ContactSearchCombobox and type "Mirador" so the target client becomes index 0 (sole filtered option)
+    const comboInput = doc.getElementById('inv-client');
+    assert.ok(comboInput, 'ContactSearchCombobox input #inv-client must exist');
+
+    await React.act(async () => {
+      comboInput.focus();
+    });
+
+    await React.act(async () => {
+      const valueSetter = Object.getOwnPropertyDescriptor(
+        win.HTMLInputElement.prototype,
+        'value'
+      )?.set;
+      valueSetter?.call(comboInput, 'Mirador');
+      comboInput.dispatchEvent(new MiniEvent('input', { bubbles: true }));
+    });
+
+    const listbox = doc.body.findFirst((el) => el.getAttribute('role') === 'listbox');
+    assert.ok(listbox, 'Searching in ContactSearchCombobox must open role="listbox"');
+
+    const options = listbox.findAll((el) => el.getAttribute('role') === 'option');
+    assert.equal(options.length, 1, 'Filtering by "Mirador" must leave Comunidad El Mirador 18 as the sole/first option');
+    assert.equal(options[0].getAttribute('data-contact-id'), 'cli-cem-18');
+
+    // Click (mousedown) on that index-0 filtered option
+    await React.act(async () => {
+      options[0].dispatchEvent(new MiniEvent('mousedown', { bubbles: true, cancelable: true }));
+    });
+
+    // Verify Razón social, NIF, and client correlative invoice number updated immediately
+    assert.equal(
+      doc.getElementById('inv-client-name-override')?.value,
+      'Comunidad El Mirador 18',
+      'Razón social input must immediately update to the filtered selected client'
+    );
+    assert.equal(
+      doc.getElementById('inv-client-nif-override')?.value,
+      'H28111111',
+      'NIF input must immediately update to the filtered selected client'
+    );
+    assert.equal(
+      doc.getElementById('inv-number-preview')?.value,
+      'CEM-18-03',
+      'Invoice number input must immediately update to the client correlative CEM-18-03'
+    );
+
+    // Dropdown closes after selection
+    assert.equal(
+      doc.body.findFirst((el) => el.getAttribute('role') === 'listbox'),
+      null,
+      'Dropdown must close after selecting contact'
+    );
+
+    // Keyboard flow: search "Parque" and press Enter to select the first filtered match
+    await React.act(async () => {
+      comboInput.focus();
+    });
+    await React.act(async () => {
+      const valueSetter = Object.getOwnPropertyDescriptor(
+        win.HTMLInputElement.prototype,
+        'value'
+      )?.set;
+      valueSetter?.call(comboInput, 'Parque');
+      comboInput.dispatchEvent(new MiniEvent('input', { bubbles: true }));
+    });
+    await React.act(async () => {
+      comboInput.dispatchEvent(
+        new MiniEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' })
+      );
+    });
+    assert.equal(
+      doc.getElementById('inv-client-name-override')?.value,
+      'Comunidad Parque Norte',
+      'Pressing Enter on filtered result must immediately update Razón social'
+    );
+    assert.equal(
+      doc.getElementById('inv-number-preview')?.value,
+      'CC-2026-0002',
+      'Pressing Enter on filtered result must immediately update invoice number correlative'
+    );
+
+    await React.act(async () => {
+      root.unmount();
+    });
+  } finally {
+    for (const key of globalKeys) {
+      if (prevGlobals[key] === undefined) {
+        delete (globalThis as any)[key];
+      } else {
+        (globalThis as any)[key] = prevGlobals[key];
+      }
+    }
+  }
+});
+

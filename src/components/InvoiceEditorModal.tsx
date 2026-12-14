@@ -12,12 +12,12 @@ import {
   Loader2,
   Download,
   Copy,
-  Search,
   AlertTriangle,
   Sparkles,
   RotateCcw,
   Eye,
 } from 'lucide-react';
+import { ContactSearchCombobox } from './ContactSearchCombobox';
 import {
   findCrossDuplicateJournalForIssued,
   findDuplicateIssuedInvoice,
@@ -175,7 +175,6 @@ export function InvoiceEditorModal({
   const [clientNameInput, setClientNameInput] = useState('');
   const [clientNifInput, setClientNifInput] = useState('');
   const [clientIban, setClientIban] = useState('');
-  const [clientSearch, setClientSearch] = useState('');
   const [customInvoiceNumber, setCustomInvoiceNumber] = useState<string>('');
   const [isCustomNumberDirty, setIsCustomNumberDirty] = useState<boolean>(false);
   const [activity, setActivity] = useState<ActivityType>(defaultActivity);
@@ -339,7 +338,6 @@ export function InvoiceEditorModal({
     setShowInlineNewClient(false);
     setPdfPreviewUrl(null);
     setPdfPreviewFileName('');
-    setClientSearch('');
     setActiveConceptLineId(null);
 
     const today = getTodayIsoDate();
@@ -534,27 +532,25 @@ export function InvoiceEditorModal({
     setCustomInvoiceNumber(effectiveCorrelativeNumber);
   }, [isOpen, isCustomNumberDirty, isNew, effectiveCorrelativeNumber]);
 
-  const filteredClients = useMemo(() => {
-    const q = clientSearch.trim().toLowerCase();
-    if (!q) return safeClients;
-    return safeClients.filter(
-      (c) =>
-        String(c.name ?? '').toLowerCase().includes(q) ||
-        String(c.nif ?? '').toLowerCase().includes(q) ||
-        String(c.accountCode ?? '').toLowerCase().includes(q)
-    );
-  }, [safeClients, clientSearch]);
-
   if (!isOpen) return null;
 
-  const handleClientChange = (nextClientId: string) => {
-    setClientId(nextClientId);
-    const found = safeClients.find((c) => c.id === nextClientId);
+  const handleClientChange = (nextClientId: string, directContact?: Contact | null) => {
+    const found =
+      directContact !== undefined
+        ? directContact
+        : safeClients.find((c) => c.id === nextClientId) ?? null;
+
+    setClientId(found ? found.id : nextClientId);
+
     if (found) {
       // Immediately populate Razón social, NIF and IBAN from selected client
       setClientNameInput(found.name || '');
       setClientNifInput(found.nif || '');
-      setClientIban(found.iban?.trim() || '');
+      if (isDomiciliacionPayment(paymentMethod) || found.iban?.trim()) {
+        setClientIban(found.iban?.trim() || '');
+      } else {
+        setClientIban('');
+      }
       if (isNew) {
         const nextAct = found.activity || activity;
         setActivity(nextAct);
@@ -1370,34 +1366,21 @@ export function InvoiceEditorModal({
                   </div>
                 ) : (
                   <>
-                    {clients.length > 5 && (
-                      <div className="relative mb-1.5">
-                        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#86868B]" />
-                        <input
-                          type="text"
-                          placeholder="Buscar por nombre, NIF o subcuenta..."
-                          value={clientSearch}
-                          onChange={(e) => setClientSearch(e.target.value)}
-                          className="w-full rounded-lg bg-[#F5F5F7] pl-8 pr-2.5 py-1 text-[12px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none"
-                        />
-                      </div>
-                    )}
-                    <select
+                    <ContactSearchCombobox
                       id="inv-client"
+                      contacts={safeClients}
+                      selectedId={clientId}
                       disabled={isLocked}
-                      value={clientId}
-                      onChange={(e) => handleClientChange(e.target.value)}
-                      className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2.5 text-[14px] text-[#1D1D1F] border border-transparent transition-all focus:bg-white focus:border-[#0071E3] focus:outline-none focus:ring-2 focus:ring-[#0071E3]/15 disabled:opacity-65"
-                    >
-                      {!clientId && (
-                        <option value="">Seleccionar cliente…</option>
-                      )}
-                      {filteredClients.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.accountCode ? `[${c.accountCode}] ` : ''}{c.name} {c.nif ? `(${c.nif})` : ''}
-                        </option>
-                      ))}
-                    </select>
+                      onSelect={(contact) => {
+                        if (contact) {
+                          handleClientChange(contact.id, contact);
+                        } else {
+                          handleClientChange('', null);
+                        }
+                      }}
+                      placeholder="Buscar cliente por nombre, NIF, subcuenta o actividad…"
+                      ariaLabel="Seleccionar cliente"
+                    />
 
                     {/* Editable Client Name & NIF overrides persisted into client_snapshot */}
                     <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-12 gap-2">
