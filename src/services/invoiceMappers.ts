@@ -123,6 +123,7 @@ export function invoiceRowToIssuedInvoice(
     dueDate: row.due_date || row.issue_date,
     paidAt: row.paid_at || undefined,
     paymentMethod: row.payment_method?.trim() || undefined,
+    clientIban: clientSnapshot?.iban?.trim() || undefined,
     lines,
     ivaRate: ivaRate === 10 || ivaRate === 4 || ivaRate === 0 ? ivaRate : 21,
     irpfRate: irpfRate === 7 || irpfRate === 0 ? irpfRate : 15,
@@ -182,6 +183,7 @@ export function createClientSnapshot(client: {
   city?: string | null;
   email?: string | null;
   phone?: string | null;
+  iban?: string | null;
 }): ClientSnapshot {
   return {
     name: client.name.trim(),
@@ -191,6 +193,7 @@ export function createClientSnapshot(client: {
     city: client.city?.trim() || undefined,
     email: client.email?.trim() || undefined,
     phone: client.phone?.trim() || undefined,
+    iban: client.iban?.trim().toUpperCase() || undefined,
   };
 }
 

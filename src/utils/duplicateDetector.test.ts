@@ -10,7 +10,7 @@ import {
 } from './duplicateDetector';
 import type { IssuedInvoice, ManualJournalEntry, ReceivedInvoice } from '../types';
 
-test('findDuplicateJournalEntries detects duplicate by document number', () => {
+test('findDuplicateJournalEntries detects duplicate by document number + matching amount (and avoids false positives)', () => {
   const existing = [
     {
       id: 'entry-1',
@@ -27,22 +27,36 @@ test('findDuplicateJournalEntries detects duplicate by document number', () => {
     },
   ];
 
+  // Same document number + same amount -> duplicate
   const dup = findDuplicateJournalEntries({
     date: '2026-03-20',
     documentNumber: 'DOC-100',
+    concept: 'Otro concepto',
+    lines: [
+      { accountCode: '572', debe: 3000, haber: 0 },
+      { accountCode: '100', debe: 0, haber: 3000 },
+    ],
+    existingEntries: existing,
+  });
+  assert.ok(dup !== null);
+  assert.equal(dup?.duplicateEntry.id, 'entry-1');
+  assert.ok(dup?.reason.includes('documento'));
+
+  // Same document number + DIFFERENT amount -> NOT a duplicate (0 false positives)
+  const noDupDifferentAmount = findDuplicateJournalEntries({
+    date: '2026-03-20',
+    documentNumber: 'DOC-100',
+    concept: 'Otro concepto',
     lines: [
       { accountCode: '572', debe: 500, haber: 0 },
       { accountCode: '700', debe: 0, haber: 500 },
     ],
     existingEntries: existing,
   });
-
-  assert.ok(dup !== null);
-  assert.equal(dup?.duplicateEntry.id, 'entry-1');
-  assert.ok(dup?.reason.includes('documento'));
+  assert.equal(noDupDifferentAmount, null);
 });
 
-test('findDuplicateJournalEntries detects duplicate by date, amount, and matching account', () => {
+test('findDuplicateJournalEntries detects duplicate by exact concept + amount + date (and rejects generic date+amount match)', () => {
   const existing = [
     {
       id: 'entry-1',
@@ -59,19 +73,33 @@ test('findDuplicateJournalEntries detects duplicate by date, amount, and matchin
     },
   ];
 
+  // Same date + same amount + EXACT same concept -> duplicate
   const dup = findDuplicateJournalEntries({
     date: '2026-03-15',
     documentNumber: 'DIFF-DOC',
+    concept: 'Aportacion inicial capital',
     lines: [
       { accountCode: '572', debe: 3000, haber: 0 },
       { accountCode: '551', debe: 0, haber: 3000 },
     ],
     existingEntries: existing,
   });
-
   assert.ok(dup !== null);
   assert.equal(dup?.duplicateEntry.id, 'entry-1');
   assert.ok(dup?.reason.includes('3.000,00'));
+
+  // Same date + same amount + DIFFERENT concept + different doc -> NOT a duplicate
+  const noDupDifferentConcept = findDuplicateJournalEntries({
+    date: '2026-03-15',
+    documentNumber: 'DIFF-DOC',
+    concept: 'Transferencia nómina distinta',
+    lines: [
+      { accountCode: '572', debe: 3000, haber: 0 },
+      { accountCode: '551', debe: 0, haber: 3000 },
+    ],
+    existingEntries: existing,
+  });
+  assert.equal(noDupDifferentConcept, null);
 });
 
 test('findDuplicateJournalEntries ignores current entry if editing', () => {
@@ -94,6 +122,7 @@ test('findDuplicateJournalEntries ignores current entry if editing', () => {
   const dup = findDuplicateJournalEntries({
     date: '2026-03-15',
     documentNumber: 'DOC-100',
+    concept: 'Aportación inicial capital',
     lines: [
       { accountCode: '572', debe: 3000, haber: 0 },
       { accountCode: '100', debe: 0, haber: 3000 },
@@ -105,7 +134,7 @@ test('findDuplicateJournalEntries ignores current entry if editing', () => {
   assert.equal(dup, null);
 });
 
-test('findDuplicateReceivedInvoice detects duplicate by same supplier NIF and invoice number', () => {
+test('findDuplicateReceivedInvoice strictly matches (same supplier + same number) OR (same supplier + exact concept + amount + date)', () => {
   const existingReceived: ReceivedInvoice[] = [
     {
       id: 'rec-1',
@@ -125,7 +154,8 @@ test('findDuplicateReceivedInvoice detects duplicate by same supplier NIF and in
     },
   ];
 
-  const dup = findDuplicateReceivedInvoice({
+  // 1. Same supplier + same invoice number -> duplicate
+  const dupByNumber = findDuplicateReceivedInvoice({
     supplierNif: 'A95075578',
     supplierName: 'Iberdrola',
     invoiceNumber: 'FAC-2026-01',
@@ -133,52 +163,55 @@ test('findDuplicateReceivedInvoice detects duplicate by same supplier NIF and in
     total: 121,
     existingInvoices: existingReceived,
   });
+  assert.ok(dupByNumber !== null);
+  assert.equal(dupByNumber?.duplicateInvoice.id, 'rec-1');
+  assert.ok(dupByNumber?.reason.includes('número de factura'));
 
-  assert.ok(dup !== null);
-  assert.equal(dup?.duplicateInvoice.id, 'rec-1');
-  assert.ok(dup?.reason.includes('número de factura'));
-});
-
-test('findDuplicateReceivedInvoice detects duplicate by same supplier, date, and total amount', () => {
-  const existingReceived: ReceivedInvoice[] = [
-    {
-      id: 'rec-1',
-      number: 'FAC-2026-01',
-      supplierId: 'sup-1',
-      supplierName: 'Iberdrola Clientes SA',
-      supplierNif: 'A95075578',
-      activity: 'Actividad Principal',
-      issueDate: '2026-02-10',
-      concept: 'Suministro eléctrico',
-      pgcAccountCode: '628',
-      pgcAccountName: 'Suministros',
-      baseAmount: 100,
-      ivaRate: 21,
-      status: 'Contabilizada',
-      deductible: true,
-    },
-  ];
-
-  const dup = findDuplicateReceivedInvoice({
+  // 2. Same supplier + exact same concept + same total + same date -> duplicate
+  const dupByConcept = findDuplicateReceivedInvoice({
     supplierNif: 'A95075578',
     supplierName: 'Iberdrola Clientes SA',
     invoiceNumber: 'OTRO-NUM',
     issueDate: '2026-02-10',
+    concept: 'Suministro electrico',
     total: 121,
     existingInvoices: existingReceived,
   });
+  assert.ok(dupByConcept !== null);
+  assert.equal(dupByConcept?.duplicateInvoice.id, 'rec-1');
+  assert.ok(dupByConcept?.reason.includes('mismo concepto'));
 
-  assert.ok(dup !== null);
-  assert.equal(dup?.duplicateInvoice.id, 'rec-1');
-  assert.ok(dup?.reason.includes('mismo importe'));
+  // 3. Same supplier + same date + same total + DIFFERENT concept -> NO false positive
+  const noDupDifferentConcept = findDuplicateReceivedInvoice({
+    supplierNif: 'A95075578',
+    supplierName: 'Iberdrola Clientes SA',
+    invoiceNumber: 'OTRO-NUM',
+    issueDate: '2026-02-10',
+    concept: 'Suministro gas natural local 2',
+    total: 121,
+    existingInvoices: existingReceived,
+  });
+  assert.equal(noDupDifferentConcept, null);
+
+  // 4. Same supplier + DIFFERENT date + same amount + different number -> NO false positive
+  const noDupPeriodic = findDuplicateReceivedInvoice({
+    supplierNif: 'A95075578',
+    supplierName: 'Iberdrola Clientes SA',
+    invoiceNumber: 'FAC-2026-02',
+    issueDate: '2026-03-10',
+    concept: 'Suministro eléctrico',
+    total: 121,
+    existingInvoices: existingReceived,
+  });
+  assert.equal(noDupPeriodic, null);
 });
 
-test('findDuplicateIssuedInvoice detects duplicate by exact invoice number', () => {
+test('findDuplicateIssuedInvoice eliminates false positives and detects exact 3 duplicate conditions', () => {
   const existingIssued: IssuedInvoice[] = [
     {
       id: 'inv-1',
-      number: 'CC-2026-001',
-      series: 'CC',
+      number: 'CEM-18-02',
+      series: 'CEM-18',
       documentType: 'normal',
       clientId: 'cli-1',
       clientName: 'Comunidad Propietarios Serrano 40',
@@ -186,7 +219,9 @@ test('findDuplicateIssuedInvoice detects duplicate by exact invoice number', () 
       activity: 'Actividad Principal',
       issueDate: '2026-01-15',
       dueDate: '2026-02-15',
-      lines: [],
+      lines: [
+        { id: 'l-1', description: 'Cuota administración mensual', quantity: 1, unitPrice: 1000 },
+      ],
       ivaRate: 21,
       irpfRate: 0,
       status: 'Cobrada',
@@ -197,57 +232,94 @@ test('findDuplicateIssuedInvoice detects duplicate by exact invoice number', () 
     },
   ];
 
-  const dup = findDuplicateIssuedInvoice({
-    invoiceNumber: 'CC-2026-001',
-    clientName: 'Otro Cliente',
-    issueDate: '2026-01-20',
-    total: 500,
+  // 0 FALSE POSITIVES: Same client on a DIFFERENT date with the SAME amount and different number/concept
+  const periodicInvoice = findDuplicateIssuedInvoice({
+    invoiceNumber: 'CEM-18-03',
+    clientId: 'cli-1',
+    clientNif: 'H28000001',
+    clientName: 'Comunidad Propietarios Serrano 40',
+    issueDate: '2026-02-15',
+    total: 1210,
+    lines: [{ description: 'Cuota administración febrero' }],
     existingInvoices: existingIssued,
   });
+  assert.equal(periodicInvoice, null, 'Periodic invoice in another month must NEVER be flagged as duplicate');
 
-  assert.ok(dup !== null);
-  assert.equal(dup?.duplicateInvoice.id, 'inv-1');
-  assert.ok(dup?.reason.includes('número de factura'));
-});
-
-test('findDuplicateIssuedInvoice detects duplicate by same client, date, and amount', () => {
-  const existingIssued: IssuedInvoice[] = [
-    {
-      id: 'inv-1',
-      number: 'CC-2026-001',
-      series: 'CC',
-      documentType: 'normal',
-      clientId: 'cli-1',
-      clientName: 'Comunidad Propietarios Serrano 40',
-      clientNif: 'H28000001',
-      activity: 'Actividad Principal',
-      issueDate: '2026-01-15',
-      dueDate: '2026-02-15',
-      lines: [],
-      ivaRate: 21,
-      irpfRate: 0,
-      status: 'Cobrada',
-      veriFactuLocked: true,
-      taxBase: 1000,
-      vatTotal: 210,
-      totalAmount: 1210,
-    },
-  ];
-
-  const dup = findDuplicateIssuedInvoice({
-    invoiceNumber: 'CC-2026-002',
+  // 0 FALSE POSITIVES: Same client, SAME date, SAME amount, DIFFERENT number and DIFFERENT concept
+  const sameDayDifferentConcept = findDuplicateIssuedInvoice({
+    invoiceNumber: 'CEM-18-03',
+    clientId: 'cli-1',
+    clientNif: 'H28000001',
     clientName: 'Comunidad Propietarios Serrano 40',
     issueDate: '2026-01-15',
     total: 1210,
+    lines: [{ description: 'Certificado energético extraordinario' }],
     existingInvoices: existingIssued,
   });
+  assert.equal(sameDayDifferentConcept, null, 'Different concept on same day must NOT be flagged as duplicate');
 
-  assert.ok(dup !== null);
-  assert.equal(dup?.duplicateInvoice.id, 'inv-1');
-  assert.ok(dup?.reason.includes('mismo importe'));
+  // 0 FALSE POSITIVES: Same invoice number, DIFFERENT client, DIFFERENT amount
+  const sameNumOtherClientDiffAmount = findDuplicateIssuedInvoice({
+    invoiceNumber: 'CEM-18-02',
+    clientId: 'cli-2',
+    clientNif: 'B99999999',
+    clientName: 'Otro Cliente SL',
+    issueDate: '2026-01-20',
+    total: 500,
+    lines: [{ description: 'Asesoría puntual' }],
+    existingInvoices: existingIssued,
+  });
+  assert.equal(
+    sameNumOtherClientDiffAmount,
+    null,
+    'Same number on another client with different amount must NOT trigger duplicate'
+  );
+
+  // CONDITION (a): Same invoice number + same client (even with different amount/date)
+  const dupA = findDuplicateIssuedInvoice({
+    invoiceNumber: 'CEM-18-02',
+    clientId: 'cli-1',
+    clientNif: 'H28000001',
+    clientName: 'Comunidad Propietarios Serrano 40',
+    issueDate: '2026-02-15',
+    total: 605,
+    existingInvoices: existingIssued,
+  });
+  assert.ok(dupA !== null, 'Condition (a): same number + same client must be flagged');
+  assert.equal(dupA?.duplicateInvoice.id, 'inv-1');
+  assert.ok(dupA?.reason.includes('CEM-18-02'));
+
+  // CONDITION (b): Same invoice number + DIFFERENT client + exact SAME total
+  const dupB = findDuplicateIssuedInvoice({
+    invoiceNumber: 'CEM-18-02',
+    clientId: 'cli-2',
+    clientNif: 'B99999999',
+    clientName: 'Otro Cliente SL',
+    issueDate: '2026-01-20',
+    total: 1210,
+    existingInvoices: existingIssued,
+  });
+  assert.ok(dupB !== null, 'Condition (b): same number + another client + same amount must be flagged');
+  assert.equal(dupB?.duplicateInvoice.id, 'inv-1');
+  assert.ok(dupB?.reason.includes('otro cliente'));
+
+  // CONDITION (c): Same client + EXACT same concept + same total + same issueDate
+  const dupC = findDuplicateIssuedInvoice({
+    invoiceNumber: 'CEM-18-03',
+    clientId: 'cli-1',
+    clientNif: 'H28000001',
+    clientName: 'Comunidad Propietarios Serrano 40',
+    issueDate: '2026-01-15',
+    total: 1210,
+    lines: [{ description: 'Cuota administracion mensual' }],
+    existingInvoices: existingIssued,
+  });
+  assert.ok(dupC !== null, 'Condition (c): same client + exact same concept + same total + same date must be flagged');
+  assert.equal(dupC?.duplicateInvoice.id, 'inv-1');
+  assert.ok(dupC?.reason.includes('mismo concepto'));
 });
 
-test('cross-duplicate detection flags issued invoices and received expenses matching prior manual journal entries', () => {
+test('cross-duplicate detection flags exact matches with prior manual journal entries without false positives', () => {
   const manualEntries: ManualJournalEntry[] = [
     {
       id: 'manual-iss-1',
@@ -277,7 +349,7 @@ test('cross-duplicate detection flags issued invoices and received expenses matc
     },
   ];
 
-  // 1. Issued invoice matching manual entry by documentNumber
+  // 1. Issued invoice matching manual entry by documentNumber + amount
   const issuedCross = findCrossDuplicateJournalForIssued(
     {
       invoiceNumber: 'CC-2026-0099',
@@ -291,19 +363,33 @@ test('cross-duplicate detection flags issued invoices and received expenses matc
   assert.equal(issuedCross[0].entryId, 'manual-iss-1');
   assert.equal(issuedCross[0].confidence, 'high');
 
-  // 2. Received expense matching manual entry by same date + same total + supplier/expense account
+  // 2. Received expense matching manual entry by exact concept + exact amount + exact date
   const receivedCross = findCrossDuplicateJournalForReceived(
     {
       invoiceNumber: 'TF-9999',
       issueDate: '2026-12-03',
       totalAmount: 121,
       supplierName: 'Telefónica',
+      concept: 'Gasto telefónico diciembre',
     },
     manualEntries
   );
   assert.equal(receivedCross.length, 1);
   assert.equal(receivedCross[0].entryId, 'manual-exp-1');
   assert.equal(receivedCross[0].confidence, 'medium');
+
+  // 2b. Received expense with same date + same amount but DIFFERENT concept & doc -> NO false positive
+  const receivedNoFalsePositive = findCrossDuplicateJournalForReceived(
+    {
+      invoiceNumber: 'TF-9999',
+      issueDate: '2026-12-03',
+      totalAmount: 121,
+      supplierName: 'Telefónica',
+      concept: 'Compra material oficina',
+    },
+    manualEntries
+  );
+  assert.equal(receivedNoFalsePositive.length, 0);
 
   // 3. detectDuplicateFlags marks both the invoice/expense AND the corresponding journal entries
   const issuedList: IssuedInvoice[] = [
@@ -338,7 +424,7 @@ test('cross-duplicate detection flags issued invoices and received expenses matc
       supplierNif: 'A82018474',
       activity: 'General',
       issueDate: '2026-12-03',
-      concept: 'Telefonía',
+      concept: 'Gasto telefónico diciembre',
       pgcAccountCode: '628',
       pgcAccountName: 'Suministros',
       baseAmount: 100,
@@ -357,4 +443,3 @@ test('cross-duplicate detection flags issued invoices and received expenses matc
   assert.ok(flags.journal['entry-inv-inv-cross-1'], 'Auto issued journal entry must be flagged');
   assert.ok(flags.journal['entry-exp-rec-cross-1'], 'Auto expense journal entry must be flagged');
 });
-

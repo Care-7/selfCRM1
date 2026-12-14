@@ -3,7 +3,6 @@ import {
   X,
   ShieldCheck,
   UploadCloud,
-  Briefcase,
   Plus,
   CheckCircle2,
   AlertCircle,
@@ -11,14 +10,17 @@ import {
   ToggleLeft,
   ToggleRight,
   Loader2,
+  Pencil,
 } from 'lucide-react';
 import type { TaxRegime, UserProfile } from '../types';
+import type { BusinessActivity } from '../types/database';
 import { useTenant } from '../context/TenantContext';
 import { createActivity, toggleActivityActive, updateActivity } from '../services/activitiesService';
 
 interface SettingsModalProps {
   isOpen: boolean;
   profile: UserProfile;
+  activities?: BusinessActivity[];
   onClose: () => void;
   onSaveProfile: (next: UserProfile) => void;
   onOpenMigration?: () => void;
@@ -27,11 +29,13 @@ interface SettingsModalProps {
 export function SettingsModal({
   isOpen,
   profile,
+  activities: activitiesProp,
   onClose,
   onSaveProfile,
   onOpenMigration,
 }: SettingsModalProps) {
-  const { organization, activities, refreshTenant, isConfigured } = useTenant();
+  const { organization, activities: tenantActivities, refreshTenant, isConfigured } = useTenant();
+  const activities = activitiesProp && activitiesProp.length > 0 ? activitiesProp : tenantActivities;
 
   const [activeTab, setActiveTab] = useState<'perfil' | 'actividades'>('perfil');
 
@@ -53,7 +57,18 @@ export function SettingsModal({
   const [newActIrpf, setNewActIrpf] = useState(15);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityError, setActivityError] = useState<string | null>(null);
+  const [activitySuccess, setActivitySuccess] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+
+  // Form states for editing an existing activity
+  const [editingActivityId, setEditingActivityId] = useState<string | null>(null);
+  const [editActName, setEditActName] = useState('');
+  const [editActIae, setEditActIae] = useState('');
+  const [editActPrefix, setEditActPrefix] = useState('');
+  const [editActNextNumber, setEditActNextNumber] = useState<number>(1);
+  const [editActVat, setEditActVat] = useState<number>(21);
+  const [editActIrpf, setEditActIrpf] = useState<number>(15);
+  const [isSavingEditActivity, setIsSavingEditActivity] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -64,8 +79,10 @@ export function SettingsModal({
     setRegime(profile.regime);
     setVeriFactuEnabled(profile.veriFactuEnabled);
     setIsAddingActivity(false);
+    setEditingActivityId(null);
     setNewActNextNumber(1);
     setActivityError(null);
+    setActivitySuccess(null);
   }, [isOpen, profile]);
 
   if (!isOpen) return null;
@@ -85,9 +102,62 @@ export function SettingsModal({
     onClose();
   };
 
+  const handleStartEditActivity = (act: BusinessActivity) => {
+    setActivityError(null);
+    setActivitySuccess(null);
+    setIsAddingActivity(false);
+    setEditingActivityId(act.id);
+    setEditActName(act.name);
+    setEditActIae(act.iae_code || '');
+    setEditActPrefix(act.invoice_series_prefix || '');
+    setEditActNextNumber(act.next_invoice_number ?? 1);
+    setEditActVat(Number(act.default_vat_rate ?? 21));
+    setEditActIrpf(Number(act.default_irpf_rate ?? 0));
+  };
+
+  const handleSaveEditActivity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingActivityId) return;
+    setActivityError(null);
+    setActivitySuccess(null);
+
+    if (!editActName.trim()) {
+      setActivityError('El nombre de la actividad es obligatorio.');
+      return;
+    }
+    if (!editActPrefix.trim()) {
+      setActivityError('El prefijo de serie de factura es obligatorio.');
+      return;
+    }
+    if (!isConfigured || !organization) {
+      setActivityError('La edición de actividades en base de datos requiere conexión activa con Supabase.');
+      return;
+    }
+
+    setIsSavingEditActivity(true);
+    try {
+      await updateActivity(editingActivityId, organization.id, {
+        name: editActName.trim(),
+        iae_code: editActIae.trim() || null,
+        invoice_series_prefix: editActPrefix.trim().toUpperCase(),
+        next_invoice_number: Math.max(1, Number(editActNextNumber) || 1),
+        default_vat_rate: Number(editActVat),
+        default_irpf_rate: Number(editActIrpf),
+      });
+      await refreshTenant();
+      setEditingActivityId(null);
+      setActivitySuccess(`Actividad «${editActName.trim()}» actualizada (${editActVat}% IVA · ${editActIrpf}% IRPF).`);
+    } catch (err: any) {
+      setActivityError(err.message || 'Error al actualizar la actividad.');
+    } finally {
+      setIsSavingEditActivity(false);
+    }
+  };
+
   const handleCreateActivity = async (e: React.FormEvent) => {
     e.preventDefault();
     setActivityError(null);
+    setActivitySuccess(null);
 
     if (!newActName.trim()) {
       setActivityError('El nombre de la actividad es obligatorio.');
@@ -115,6 +185,7 @@ export function SettingsModal({
       });
 
       await refreshTenant();
+      setActivitySuccess(`Actividad «${newActName.trim()}» creada correctamente.`);
       setIsAddingActivity(false);
       setNewActName('');
       setNewActIae('');
@@ -417,10 +488,10 @@ export function SettingsModal({
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="text-[14px] font-semibold text-[#1D1D1F]">
-                    Epígrafes y Series de Facturación
+                    Actividades Económicas e Impuestos por Defecto
                   </h3>
                   <p className="text-[12px] text-[#6E6E73] mt-0.5">
-                    Series correlativas independientes y tipos por defecto (FISCAL_RULES.md).
+                    Define el IVA y la retención IRPF por defecto para cargarlos automáticamente al facturar.
                   </p>
                 </div>
                 {!isAddingActivity && (
@@ -428,15 +499,37 @@ export function SettingsModal({
                     type="button"
                     onClick={() => {
                       setIsAddingActivity(true);
+                      setEditingActivityId(null);
                       setActivityError(null);
+                      setActivitySuccess(null);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0071E3] px-3 py-1.5 text-[12px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.2)] hover:bg-[#0077ED] transition-colors"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0071E3] px-3 py-1.5 text-[12px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.2)] hover:bg-[#0077ED] transition-colors shrink-0"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     Nueva actividad
                   </button>
                 )}
               </div>
+
+              {activitySuccess && (
+                <div
+                  role="status"
+                  className="flex items-center gap-2 rounded-xl bg-[#E8F8EE] p-3 text-[12.5px] font-medium text-[#1D7A3F] border border-[#1D7A3F]/15"
+                >
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>{activitySuccess}</span>
+                </div>
+              )}
+
+              {activityError && !isAddingActivity && !editingActivityId && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-xl bg-[#FFF2F0] p-3 text-[12.5px] text-[#D93025] border border-[#D93025]/15"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{activityError}</span>
+                </div>
+              )}
 
               {/* Inline Form to Add Activity */}
               {isAddingActivity && (
@@ -483,7 +576,7 @@ export function SettingsModal({
                   <div className="grid grid-cols-3 gap-3">
                     <div>
                       <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1">
-                        Código IAE (Opcional)
+                        Epígrafe IAE
                       </label>
                       <input
                         type="text"
@@ -495,7 +588,7 @@ export function SettingsModal({
                     </div>
                     <div>
                       <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1">
-                        Prefijo Serie *
+                        Prefijo de serie *
                       </label>
                       <input
                         type="text"
@@ -523,7 +616,7 @@ export function SettingsModal({
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1">
-                        IVA Habitual (%)
+                        IVA por defecto (%)
                       </label>
                       <select
                         value={newActVat}
@@ -538,7 +631,7 @@ export function SettingsModal({
                     </div>
                     <div>
                       <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1">
-                        IRPF Habitual (%)
+                        Retención IRPF por defecto (%)
                       </label>
                       <select
                         value={newActIrpf}
@@ -572,94 +665,244 @@ export function SettingsModal({
                     No hay actividades registradas en la organización.
                   </div>
                 ) : (
-                  activities.map((act) => (
-                    <div
-                      key={act.id}
-                      className={`rounded-2xl border p-4 transition-all ${
-                        act.is_active
-                          ? 'bg-white border-black/[0.06] shadow-[0_1px_3px_rgba(0,0,0,0.04)]'
-                          : 'bg-[#F5F5F7]/60 border-transparent opacity-60'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-[14px] font-semibold text-[#1D1D1F] truncate">
-                              {act.name}
+                  activities.map((act) => {
+                    const isEditingThis = editingActivityId === act.id;
+
+                    if (isEditingThis) {
+                      return (
+                        <form
+                          key={act.id}
+                          onSubmit={handleSaveEditActivity}
+                          className="rounded-2xl border border-[#0071E3]/30 bg-[#F5F5F7] p-4 space-y-3.5"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-[13px] font-semibold text-[#1D1D1F]">
+                              Editar Actividad Económica
                             </span>
-                            {act.is_active ? (
-                              <span className="inline-flex items-center rounded-md bg-[#E8F8EE] px-2 py-0.5 text-[11px] font-medium text-[#1D7A3F]">
-                                Activa
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center rounded-md bg-black/5 px-2 py-0.5 text-[11px] font-medium text-[#86868B]">
-                                Inactiva
-                              </span>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingActivityId(null);
+                                setActivityError(null);
+                              }}
+                              className="text-[12px] text-[#6E6E73] hover:text-[#1D1D1F]"
+                            >
+                              Cancelar
+                            </button>
                           </div>
 
-                          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-[#6E6E73]">
-                            <span>
-                              Serie:{' '}
-                              <strong className="font-mono text-[#1D1D1F]">
-                                {act.invoice_series_prefix}
-                              </strong>
-                            </span>
-                            <span className="inline-flex items-center gap-1">
-                              <span>Siguiente núm:</span>
+                          {activityError && (
+                            <div className="flex items-center gap-2 rounded-xl bg-[#FFF2F0] p-2.5 text-[12px] text-[#D93025] border border-[#D93025]/10">
+                              <AlertCircle className="h-4 w-4 shrink-0" />
+                              <span>{activityError}</span>
+                            </div>
+                          )}
+
+                          <div>
+                            <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1">
+                              Nombre *
+                            </label>
+                            <input
+                              type="text"
+                              value={editActName}
+                              onChange={(e) => setEditActName(e.target.value)}
+                              className="w-full rounded-xl bg-white px-3 py-2 text-[13px] text-[#1D1D1F] border border-black/[0.06] focus:border-[#0071E3] focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-3">
+                            <div>
+                              <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1">
+                                Epígrafe IAE
+                              </label>
+                              <input
+                                type="text"
+                                value={editActIae}
+                                onChange={(e) => setEditActIae(e.target.value)}
+                                placeholder="ej. 849.9"
+                                className="w-full rounded-xl bg-white px-3 py-2 text-[13px] text-[#1D1D1F] border border-black/[0.06] focus:border-[#0071E3] focus:outline-none"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1">
+                                Prefijo de serie *
+                              </label>
+                              <input
+                                type="text"
+                                value={editActPrefix}
+                                onChange={(e) => setEditActPrefix(e.target.value.toUpperCase())}
+                                className="w-full rounded-xl bg-white px-3 py-2 text-[13px] font-mono text-[#1D1D1F] border border-black/[0.06] focus:border-[#0071E3] focus:outline-none"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1">
+                                Siguiente Nº
+                              </label>
                               <input
                                 type="number"
                                 min={1}
-                                defaultValue={act.next_invoice_number ?? 1}
-                                onBlur={async (e) => {
-                                  const val = parseInt(e.target.value, 10);
-                                  if (organization && val > 0 && val !== act.next_invoice_number) {
-                                    try {
-                                      await updateActivity(act.id, organization.id, { next_invoice_number: val });
-                                      await refreshTenant();
-                                    } catch (err: any) {
-                                      console.error('Error actualizando contador de serie:', err);
-                                    }
-                                  }
-                                }}
-                                className="w-16 rounded-lg bg-[#F5F5F7] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#1D1D1F] border border-black/[0.08] focus:bg-white focus:border-[#0071E3] focus:outline-none"
+                                value={editActNextNumber}
+                                onChange={(e) =>
+                                  setEditActNextNumber(Math.max(1, parseInt(e.target.value, 10) || 1))
+                                }
+                                className="w-full rounded-xl bg-white px-3 py-2 text-[13px] font-mono text-[#1D1D1F] border border-black/[0.06] focus:border-[#0071E3] focus:outline-none"
                               />
-                            </span>
-                            {act.iae_code && (
-                              <span>
-                                Epígrafe:{' '}
-                                <strong className="text-[#1D1D1F]">{act.iae_code}</strong>
-                              </span>
-                            )}
-                            <span className="tabular-nums">
-                              IVA: <strong className="text-[#1D1D1F]">{act.default_vat_rate}%</strong>
-                            </span>
-                            <span className="tabular-nums">
-                              IRPF: <strong className="text-[#1D1D1F]">{act.default_irpf_rate}%</strong>
-                            </span>
+                            </div>
                           </div>
-                        </div>
 
-                        {organization && (
-                          <button
-                            type="button"
-                            onClick={() => handleToggleActivity(act.id, act.is_active)}
-                            disabled={togglingId === act.id}
-                            title={act.is_active ? 'Desactivar actividad' : 'Activar actividad'}
-                            className="text-[#6E6E73] hover:text-[#1D1D1F] transition-colors p-1"
-                          >
-                            {togglingId === act.id ? (
-                              <Loader2 className="h-5 w-5 animate-spin text-[#0071E3]" />
-                            ) : act.is_active ? (
-                              <ToggleRight className="h-6 w-6 text-[#0071E3]" />
-                            ) : (
-                              <ToggleLeft className="h-6 w-6 text-[#86868B]" />
-                            )}
-                          </button>
-                        )}
+                          <div className="grid grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1">
+                                IVA por defecto (%)
+                              </label>
+                              <select
+                                value={editActVat}
+                                onChange={(e) => setEditActVat(Number(e.target.value))}
+                                className="w-full rounded-xl bg-white px-3 py-2 text-[13px] text-[#1D1D1F] border border-black/[0.06] focus:border-[#0071E3] focus:outline-none tabular-nums"
+                              >
+                                <option value={21}>21% (General)</option>
+                                <option value={10}>10% (Reducido)</option>
+                                <option value={4}>4% (Superreducido)</option>
+                                <option value={0}>0% (Exento)</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1">
+                                Retención IRPF por defecto (%)
+                              </label>
+                              <select
+                                value={editActIrpf}
+                                onChange={(e) => setEditActIrpf(Number(e.target.value))}
+                                className="w-full rounded-xl bg-white px-3 py-2 text-[13px] text-[#1D1D1F] border border-black/[0.06] focus:border-[#0071E3] focus:outline-none tabular-nums"
+                              >
+                                <option value={15}>15% (Profesional general)</option>
+                                <option value={7}>7% (Nuevo autónomo)</option>
+                                <option value={0}>0% (Sin retención)</option>
+                              </select>
+                            </div>
+                          </div>
+
+                          <div className="flex justify-end gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setEditingActivityId(null)}
+                              className="rounded-xl px-3 py-1.5 text-[12.5px] font-medium text-[#6E6E73] hover:bg-black/[0.05]"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={isSavingEditActivity}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0071E3] px-4 py-1.5 text-[12.5px] font-medium text-white shadow-sm hover:bg-[#0077ED] disabled:opacity-50"
+                            >
+                              {isSavingEditActivity && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                              Guardar cambios
+                            </button>
+                          </div>
+                        </form>
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={act.id}
+                        className={`rounded-2xl border p-4 transition-all ${
+                          act.is_active
+                            ? 'bg-white border-black/[0.06] shadow-[0_1px_3px_rgba(0,0,0,0.04)]'
+                            : 'bg-[#F5F5F7]/60 border-transparent opacity-60'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[14px] font-semibold text-[#1D1D1F] truncate">
+                                {act.name}
+                              </span>
+                              {act.is_active ? (
+                                <span className="inline-flex items-center rounded-md bg-[#E8F8EE] px-2 py-0.5 text-[11px] font-medium text-[#1D7A3F]">
+                                  Activa
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center rounded-md bg-black/5 px-2 py-0.5 text-[11px] font-medium text-[#86868B]">
+                                  Inactiva
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-[#6E6E73]">
+                              <span>
+                                Serie:{' '}
+                                <strong className="font-mono text-[#1D1D1F]">
+                                  {act.invoice_series_prefix}
+                                </strong>
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <span>Siguiente núm:</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  defaultValue={act.next_invoice_number ?? 1}
+                                  onBlur={async (e) => {
+                                    const val = parseInt(e.target.value, 10);
+                                    if (organization && val > 0 && val !== act.next_invoice_number) {
+                                      try {
+                                        await updateActivity(act.id, organization.id, { next_invoice_number: val });
+                                        await refreshTenant();
+                                      } catch (err: any) {
+                                        console.error('Error actualizando contador de serie:', err);
+                                      }
+                                    }
+                                  }}
+                                  className="w-16 rounded-lg bg-[#F5F5F7] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#1D1D1F] border border-black/[0.08] focus:bg-white focus:border-[#0071E3] focus:outline-none"
+                                />
+                              </span>
+                              {act.iae_code && (
+                                <span>
+                                  Epígrafe:{' '}
+                                  <strong className="text-[#1D1D1F]">{act.iae_code}</strong>
+                                </span>
+                              )}
+                              <span className="tabular-nums">
+                                IVA: <strong className="text-[#1D1D1F]">{act.default_vat_rate}%</strong>
+                              </span>
+                              <span className="tabular-nums">
+                                IRPF: <strong className="text-[#1D1D1F]">{act.default_irpf_rate}%</strong>
+                              </span>
+                            </div>
+                          </div>
+
+                          {organization && (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditActivity(act)}
+                                title="Editar actividad e impuestos por defecto"
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 text-[11.5px] font-medium text-[#1D1D1F] hover:bg-black/[0.08] transition-colors"
+                              >
+                                <Pencil className="h-3.5 w-3.5 text-[#0071E3]" />
+                                Editar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleActivity(act.id, act.is_active)}
+                                disabled={togglingId === act.id}
+                                title={act.is_active ? 'Desactivar actividad' : 'Activar actividad'}
+                                className="text-[#6E6E73] hover:text-[#1D1D1F] transition-colors p-1"
+                              >
+                                {togglingId === act.id ? (
+                                  <Loader2 className="h-5 w-5 animate-spin text-[#0071E3]" />
+                                ) : act.is_active ? (
+                                  <ToggleRight className="h-6 w-6 text-[#0071E3]" />
+                                ) : (
+                                  <ToggleLeft className="h-6 w-6 text-[#86868B]" />
+                                )}
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>

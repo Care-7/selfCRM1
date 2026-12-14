@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   Sparkles,
   RotateCcw,
+  Eye,
 } from 'lucide-react';
 import {
   findCrossDuplicateJournalForIssued,
@@ -23,7 +24,11 @@ import {
   type CrossJournalDuplicateMatch,
   type DuplicateInvoiceResult,
 } from '../utils/duplicateDetector';
-import { downloadInvoicePdf } from '../services/invoicePdfService';
+import {
+  downloadInvoicePdf,
+  generateInvoicePdf,
+  sanitizePdfFileName,
+} from '../services/invoicePdfService';
 import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { validateOptionalEmail } from '../utils/validators';
 import { matchClientForInvoice } from '../utils/clientReports';
@@ -51,6 +56,7 @@ import {
   formatCurrency,
   formatDateES,
   generateVeriFactuHash,
+  getNextClientInvoiceNumber,
   getNextInvoiceNumber,
 } from '../utils/finance';
 import { VerifactuBadgeCard } from './VerifactuBadgeCard';
@@ -67,6 +73,24 @@ function addDaysToIsoDate(isoDate: string, days: number): string {
   if (Number.isNaN(dt.getTime())) return isoDate;
   dt.setUTCDate(dt.getUTCDate() + days);
   return dt.toISOString().slice(0, 10);
+}
+
+function isDomiciliacionPayment(method?: string | null): boolean {
+  return String(method ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .includes('domiciliacion');
+}
+
+function toValidIvaRate(rate?: number | null): IvaRate | null {
+  if (rate === 21 || rate === 10 || rate === 4 || rate === 0) return rate;
+  return null;
+}
+
+function toValidIrpfRate(rate?: number | null): IrpfRate | null {
+  if (rate === 15 || rate === 7 || rate === 0) return rate;
+  return null;
 }
 
 interface InvoiceEditorModalProps {
@@ -150,6 +174,7 @@ export function InvoiceEditorModal({
   const [clientId, setClientId] = useState('');
   const [clientNameInput, setClientNameInput] = useState('');
   const [clientNifInput, setClientNifInput] = useState('');
+  const [clientIban, setClientIban] = useState('');
   const [clientSearch, setClientSearch] = useState('');
   const [customInvoiceNumber, setCustomInvoiceNumber] = useState<string>('');
   const [isCustomNumberDirty, setIsCustomNumberDirty] = useState<boolean>(false);
@@ -168,6 +193,8 @@ export function InvoiceEditorModal({
   const [errorMsg, setErrorMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
+  const [pdfPreviewFileName, setPdfPreviewFileName] = useState<string>('');
   const [showPaymentDateModal, setShowPaymentDateModal] = useState(false);
   const [duplicateWarning, setDuplicateWarning] = useState<{
     result?: DuplicateInvoiceResult;
@@ -200,7 +227,12 @@ export function InvoiceEditorModal({
     [safeActivities, activity, invoice?.activityId]
   );
 
-  // Always computes the next available correlative number for the selected activity & document type
+  const selectedClient = useMemo(
+    () => safeClients.find((c) => c.id === clientId),
+    [safeClients, clientId]
+  );
+
+  // Always computes the next available series correlative number for the selected activity & document type
   const suggestedCorrelativeInfo = useMemo(() => {
     const act = safeActivities.find((a) => a.name === activity);
     return getNextInvoiceNumber(
@@ -212,6 +244,18 @@ export function InvoiceEditorModal({
     );
   }, [safeAllIssuedInvoices, activity, documentType, safeActivities]);
 
+  // Client-specific correlative number (e.g., CEM-18-02 -> CEM-18-03), falling back to series correlative
+  const effectiveCorrelativeNumber = useMemo(
+    () =>
+      getNextClientInvoiceNumber(
+        safeAllIssuedInvoices,
+        selectedClient,
+        suggestedCorrelativeInfo.number,
+        documentType
+      ),
+    [safeAllIssuedInvoices, selectedClient, suggestedCorrelativeInfo.number, documentType]
+  );
+
   const invoiceNumberInfo = useMemo(() => {
     const act = safeActivities.find((a) => a.name === activity);
     if (invoice && !String(invoice.id ?? '').startsWith('inv-dup-')) {
@@ -220,13 +264,71 @@ export function InvoiceEditorModal({
         number: invoice.number || '',
       };
     }
-    return suggestedCorrelativeInfo;
-  }, [invoice, activity, safeActivities, suggestedCorrelativeInfo]);
+    return {
+      series: suggestedCorrelativeInfo.series,
+      number: effectiveCorrelativeNumber,
+    };
+  }, [invoice, activity, safeActivities, suggestedCorrelativeInfo.series, effectiveCorrelativeNumber]);
 
   const conceptSuggestions = useMemo<SavedConceptSuggestion[]>(
     () => getMergedConceptSuggestions(safeAllIssuedInvoices, safeAllReceivedInvoices),
     [safeAllIssuedInvoices, safeAllReceivedInvoices, isOpen]
   );
+
+  const totals = useMemo(
+    () => calculateInvoiceTotals(lines, ivaRate, irpfRate),
+    [lines, ivaRate, irpfRate]
+  );
+
+  // Instant duplicate detection on invoice number (same client OR different client with exact same total)
+  const liveDuplicateError = useMemo<string | null>(() => {
+    if (!isOpen || isLocked) return null;
+    const cleanNum = customInvoiceNumber.trim();
+    if (!cleanNum) return null;
+
+    const dup = findDuplicateIssuedInvoice({
+      clientId: selectedClient?.id || invoice?.clientId || undefined,
+      clientNif: clientNifInput.trim() || selectedClient?.nif || undefined,
+      clientName: clientNameInput.trim() || selectedClient?.name || undefined,
+      invoiceNumber: cleanNum,
+      issueDate,
+      total: totals.total,
+      existingInvoices: safeAllIssuedInvoices,
+      currentInvoiceId: !isNew ? invoice?.id : undefined,
+    });
+
+    if (!dup) return null;
+    // Trigger instant live alert specifically when the invoice number collides
+    const dupNumNorm = String(dup.duplicateInvoice.number ?? '').trim().toLowerCase();
+    if (dupNumNorm && dupNumNorm === cleanNum.toLowerCase()) {
+      return `Error: ${dup.reason}.`;
+    }
+    return null;
+  }, [
+    isOpen,
+    isLocked,
+    isNew,
+    invoice?.id,
+    invoice?.clientId,
+    customInvoiceNumber,
+    selectedClient?.id,
+    selectedClient?.nif,
+    selectedClient?.name,
+    clientNifInput,
+    clientNameInput,
+    issueDate,
+    totals.total,
+    safeAllIssuedInvoices,
+  ]);
+
+  // Revoke any active PDF preview blob URL on change or unmount
+  useEffect(() => {
+    return () => {
+      if (pdfPreviewUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(pdfPreviewUrl);
+      }
+    };
+  }, [pdfPreviewUrl]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -235,6 +337,8 @@ export function InvoiceEditorModal({
     setIsSubmitting(false);
     setShowPaymentDateModal(false);
     setShowInlineNewClient(false);
+    setPdfPreviewUrl(null);
+    setPdfPreviewFileName('');
     setClientSearch('');
     setActiveConceptLineId(null);
 
@@ -276,6 +380,9 @@ export function InvoiceEditorModal({
       setClientNifInput(
         String(invoice.clientSnapshot?.tax_id || invoice.clientNif || resolvedClient?.nif || '')
       );
+      setClientIban(
+        String(invoice.clientIban || invoice.clientSnapshot?.iban || resolvedClient?.iban || '').trim()
+      );
       setActivity(invoice.activity || defaultActivity);
       setIssueDate(invoice.issueDate || today);
       setDueDate(invoice.dueDate || invoice.issueDate || today);
@@ -299,7 +406,13 @@ export function InvoiceEditorModal({
       const resolvedClient =
         safeClients.find((c) => c.id === initialRectifiedInvoice.clientId) ||
         matchClientForInvoice(initialRectifiedInvoice, safeClients);
-      setCustomInvoiceNumber(nextRect.number);
+      const clientRectNum = getNextClientInvoiceNumber(
+        safeAllIssuedInvoices,
+        resolvedClient,
+        nextRect.number,
+        'rectificativa'
+      );
+      setCustomInvoiceNumber(clientRectNum);
       setIsCustomNumberDirty(false);
       setDocumentType('rectificativa');
       setIsValued(true);
@@ -319,6 +432,14 @@ export function InvoiceEditorModal({
             resolvedClient?.nif ||
             ''
         )
+      );
+      setClientIban(
+        String(
+          initialRectifiedInvoice.clientIban ||
+            initialRectifiedInvoice.clientSnapshot?.iban ||
+            resolvedClient?.iban ||
+            ''
+        ).trim()
       );
       setActivity(initialRectifiedInvoice.activity || defaultActivity);
       setIssueDate(today);
@@ -354,12 +475,18 @@ export function InvoiceEditorModal({
         safeClients[0];
       const act = initialClient ? initialClient.activity : defaultActivity;
       const actObj = safeActivities.find((a) => a.name === act);
-      const nextNum = getNextInvoiceNumber(
+      const nextSeriesNum = getNextInvoiceNumber(
         safeAllIssuedInvoices,
         act,
         'normal',
         actObj?.next_invoice_number,
         actObj?.invoice_series_prefix
+      );
+      const nextClientNum = getNextClientInvoiceNumber(
+        safeAllIssuedInvoices,
+        initialClient,
+        nextSeriesNum.number,
+        'normal'
       );
 
       setDocumentType('normal');
@@ -369,22 +496,26 @@ export function InvoiceEditorModal({
       setClientId(initialClient?.id ?? '');
       setClientNameInput(initialClient?.name ?? '');
       setClientNifInput(initialClient?.nif ?? '');
+      setClientIban(initialClient?.iban?.trim() ?? '');
       setActivity(act);
-      setCustomInvoiceNumber(nextNum.number);
+      setCustomInvoiceNumber(nextClientNum);
       setIsCustomNumberDirty(false);
       setIssueDate(today);
       setDueDate(addDaysToIsoDate(today, 30));
       setPaymentMethod('');
       setStatusValue('Pendiente');
       setNotes('');
+
+      // Priority: Activity's configured default_vat_rate / default_irpf_rate -> client defaults -> fallback
+      const actDefaultVat = toValidIvaRate(actObj?.default_vat_rate);
+      const actDefaultIrpf = toValidIrpfRate(actObj?.default_irpf_rate);
+      const cliDefaultVat = toValidIvaRate(initialClient?.defaultIva);
+      const cliDefaultIrpf = toValidIrpfRate(initialClient?.defaultIrpf);
+
       setIvaRate(
-        initialClient && (initialClient.defaultIva === 21 || initialClient.defaultIva === 10 || initialClient.defaultIva === 4 || initialClient.defaultIva === 0)
-          ? initialClient.defaultIva
-          : act === 'Actividad Artística'
-          ? 10
-          : 21
+        actDefaultVat ?? cliDefaultVat ?? (act === 'Actividad Artística' ? 10 : 21)
       );
-      setIrpfRate(initialClient?.defaultIrpf ?? 15);
+      setIrpfRate(actDefaultIrpf ?? cliDefaultIrpf ?? 15);
       setLines([
         {
           id: `line-${Date.now()}`,
@@ -397,16 +528,11 @@ export function InvoiceEditorModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, invoice, initialRectifiedInvoice, defaultActivity, initialClientId]);
 
-  // Keep preloaded next number synced with activity/documentType ONLY while creating new and user hasn't typed a manual number
+  // Keep preloaded next number synced with client/activity/documentType ONLY while creating new and user hasn't typed a manual number
   useEffect(() => {
     if (!isOpen || isCustomNumberDirty || !isNew) return;
-    setCustomInvoiceNumber(suggestedCorrelativeInfo.number);
-  }, [isOpen, isCustomNumberDirty, isNew, suggestedCorrelativeInfo.number]);
-
-  const selectedClient = useMemo(
-    () => safeClients.find((c) => c.id === clientId),
-    [safeClients, clientId]
-  );
+    setCustomInvoiceNumber(effectiveCorrelativeNumber);
+  }, [isOpen, isCustomNumberDirty, isNew, effectiveCorrelativeNumber]);
 
   const filteredClients = useMemo(() => {
     const q = clientSearch.trim().toLowerCase();
@@ -419,26 +545,75 @@ export function InvoiceEditorModal({
     );
   }, [safeClients, clientSearch]);
 
-  const totals = useMemo(
-    () => calculateInvoiceTotals(lines, ivaRate, irpfRate),
-    [lines, ivaRate, irpfRate]
-  );
-
   if (!isOpen) return null;
 
   const handleClientChange = (nextClientId: string) => {
     setClientId(nextClientId);
     const found = safeClients.find((c) => c.id === nextClientId);
     if (found) {
+      // Immediately populate Razón social, NIF and IBAN from selected client
       setClientNameInput(found.name || '');
       setClientNifInput(found.nif || '');
+      setClientIban(found.iban?.trim() || '');
       if (isNew) {
-        setActivity(found.activity);
-        if (found.defaultIva === 21 || found.defaultIva === 10 || found.defaultIva === 4 || found.defaultIva === 0) {
-          setIvaRate(found.defaultIva);
+        const nextAct = found.activity || activity;
+        setActivity(nextAct);
+        const actObj = safeActivities.find((a) => a.name === nextAct);
+        const actDefaultVat = toValidIvaRate(actObj?.default_vat_rate);
+        const actDefaultIrpf = toValidIrpfRate(actObj?.default_irpf_rate);
+        const cliDefaultVat = toValidIvaRate(found.defaultIva);
+        const cliDefaultIrpf = toValidIrpfRate(found.defaultIrpf);
+
+        if (actDefaultVat !== null) {
+          setIvaRate(actDefaultVat);
+        } else if (cliDefaultVat !== null) {
+          setIvaRate(cliDefaultVat);
         }
-        setIrpfRate(found.defaultIrpf);
+        if (actDefaultIrpf !== null) {
+          setIrpfRate(actDefaultIrpf);
+        } else if (cliDefaultIrpf !== null) {
+          setIrpfRate(cliDefaultIrpf);
+        }
+
+        if (!isCustomNumberDirty) {
+          const fallbackForAct = getNextInvoiceNumber(
+            safeAllIssuedInvoices,
+            nextAct,
+            documentType,
+            documentType === 'normal' ? actObj?.next_invoice_number : undefined,
+            documentType === 'normal' ? actObj?.invoice_series_prefix : undefined
+          ).number;
+          setCustomInvoiceNumber(
+            getNextClientInvoiceNumber(safeAllIssuedInvoices, found, fallbackForAct, documentType)
+          );
+        }
       }
+    } else {
+      setClientNameInput('');
+      setClientNifInput('');
+      setClientIban('');
+    }
+  };
+
+  const handleActivityChange = (nextActivity: ActivityType) => {
+    setActivity(nextActivity);
+    if (isNew) {
+      const actObj = safeActivities.find((a) => a.name === nextActivity);
+      const actDefaultVat = toValidIvaRate(actObj?.default_vat_rate);
+      const actDefaultIrpf = toValidIrpfRate(actObj?.default_irpf_rate);
+      if (actDefaultVat !== null) {
+        setIvaRate(actDefaultVat);
+      }
+      if (actDefaultIrpf !== null) {
+        setIrpfRate(actDefaultIrpf);
+      }
+    }
+  };
+
+  const handlePaymentMethodChange = (nextMethod: string) => {
+    setPaymentMethod(nextMethod);
+    if (isDomiciliacionPayment(nextMethod) && !clientIban.trim() && selectedClient?.iban?.trim()) {
+      setClientIban(selectedClient.iban.trim());
     }
   };
 
@@ -541,6 +716,10 @@ export function InvoiceEditorModal({
           : 'Pendiente';
     }
 
+    const trimmedClientIban = clientIban.trim() || undefined;
+    const resolvedSnapshotIban =
+      trimmedClientIban || selectedClient?.iban || invoice?.clientSnapshot?.iban;
+
     return {
       id: invoice ? invoice.id : `inv-${Date.now()}`,
       number: finalNumber,
@@ -550,6 +729,7 @@ export function InvoiceEditorModal({
       clientId: selectedClient?.id || invoice?.clientId || '',
       clientName: finalClientName,
       clientNif: finalClientNif,
+      clientIban: trimmedClientIban,
       clientSnapshot: {
         ...(invoice?.clientSnapshot || {}),
         name: finalClientName,
@@ -559,6 +739,7 @@ export function InvoiceEditorModal({
         city: selectedClient?.city || invoice?.clientSnapshot?.city,
         email: selectedClient?.email || invoice?.clientSnapshot?.email,
         phone: selectedClient?.phone || invoice?.clientSnapshot?.phone,
+        iban: resolvedSnapshotIban,
       },
       issuerSnapshot: invoice?.issuerSnapshot,
       activity,
@@ -615,11 +796,20 @@ export function InvoiceEditorModal({
   };
 
   const checkForDuplicates = (built: IssuedInvoice, pendingEmit: boolean): boolean => {
+    const combinedConcept = built.lines
+      .map((l) => l.description.trim())
+      .filter(Boolean)
+      .join(' · ');
+
     const dup = findDuplicateIssuedInvoice({
       invoiceNumber: built.number,
+      clientId: built.clientId || undefined,
+      clientNif: built.clientNif || undefined,
       clientName: built.clientName,
       issueDate: built.issueDate,
       total: built.totalAmount ?? totals.total,
+      lines: built.lines,
+      concept: combinedConcept,
       existingInvoices: safeAllIssuedInvoices,
       currentInvoiceId: !isNew ? invoice?.id : undefined,
     });
@@ -634,6 +824,8 @@ export function InvoiceEditorModal({
         issueDate: built.issueDate,
         totalAmount: built.totalAmount ?? totals.total,
         clientName: built.clientName,
+        lines: built.lines,
+        concept: combinedConcept,
       },
       safeManualEntries
     );
@@ -663,23 +855,62 @@ export function InvoiceEditorModal({
     await doSaveInvoice(true);
   };
 
+  const buildPdfOptions = () => ({
+    verifactuEnabled: veriFactuEnabled,
+    organizationName: organizationInfo?.name,
+    organizationTaxId: organizationInfo?.taxId,
+    organizationAddress: organizationInfo?.address,
+    organizationEmail: organizationInfo?.email,
+  });
+
+  const buildTargetInvoiceForPdf = (): IssuedInvoice | null => {
+    if (isLocked && invoice) {
+      return invoice;
+    }
+    const validated = validateAndBuild(Boolean(invoice && invoice.status !== 'Borrador'));
+    if (validated) return validated;
+    if (invoice) return invoice;
+    return null;
+  };
+
   const handleDownloadPdf = async () => {
     try {
       setIsGeneratingPdf(true);
       setErrorMsg('');
-      const targetInvoice = validateAndBuild(Boolean(invoice && invoice.status !== 'Borrador')) || invoice;
+      const targetInvoice = buildTargetInvoiceForPdf();
       if (!targetInvoice) return;
 
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      downloadInvoicePdf(targetInvoice, {
-        verifactuEnabled: veriFactuEnabled,
-        organizationName: organizationInfo?.name,
-        organizationTaxId: organizationInfo?.taxId,
-        organizationAddress: organizationInfo?.address,
-        organizationEmail: organizationInfo?.email,
-      });
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      downloadInvoicePdf(targetInvoice, buildPdfOptions());
     } catch (err: any) {
       setErrorMsg(err.message || 'Error al generar o descargar el PDF de la factura.');
+    } finally {
+      setIsGeneratingPdf(false);
+    }
+  };
+
+  const handlePreviewPdf = async () => {
+    try {
+      setIsGeneratingPdf(true);
+      setErrorMsg('');
+      const targetInvoice = buildTargetInvoiceForPdf();
+      if (!targetInvoice) return;
+
+      const doc = generateInvoicePdf(targetInvoice, buildPdfOptions());
+      const blob = doc.output('blob');
+      const url = URL.createObjectURL(blob);
+      const prefix =
+        targetInvoice.documentType === 'proforma'
+          ? 'Proforma'
+          : targetInvoice.documentType === 'albaran'
+          ? 'Albaran'
+          : targetInvoice.documentType === 'rectificativa'
+          ? 'Factura_Rectificativa'
+          : 'Factura';
+      setPdfPreviewFileName(`${prefix}_${sanitizePdfFileName(targetInvoice.number)}.pdf`);
+      setPdfPreviewUrl(url);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Error al generar la vista previa del PDF.');
     } finally {
       setIsGeneratingPdf(false);
     }
@@ -763,22 +994,34 @@ export function InvoiceEditorModal({
             )}
           </div>
           <div className="flex items-center gap-2">
-            {invoice && (
-              <button
-                type="button"
-                disabled={isGeneratingPdf}
-                onClick={handleDownloadPdf}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5F5F7] px-3 py-1.5 text-[13px] font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.06] disabled:opacity-50"
-                title="Descargar documento PDF"
-              >
-                {isGeneratingPdf ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Download className="h-3.5 w-3.5 text-[#0071E3]" />
-                )}
-                <span>Descargar PDF</span>
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={isGeneratingPdf}
+              onClick={handlePreviewPdf}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5F5F7] px-3 py-1.5 text-[13px] font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.06] disabled:opacity-50"
+              title="Previsualizar documento PDF antes de descargar"
+            >
+              {isGeneratingPdf ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Eye className="h-3.5 w-3.5 text-[#0071E3]" />
+              )}
+              <span className="hidden sm:inline">Previsualizar PDF</span>
+            </button>
+            <button
+              type="button"
+              disabled={isGeneratingPdf}
+              onClick={handleDownloadPdf}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5F5F7] px-3 py-1.5 text-[13px] font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.06] disabled:opacity-50"
+              title="Descargar documento PDF"
+            >
+              {isGeneratingPdf ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5 text-[#0071E3]" />
+              )}
+              <span className="hidden sm:inline">Descargar PDF</span>
+            </button>
             <button
               type="button"
               onClick={onClose}
@@ -904,6 +1147,16 @@ export function InvoiceEditorModal({
                 <p className="leading-relaxed">
                   Esta factura está <strong>emitida y bloqueada conforme a VeriFactu</strong>. Sus datos fiscales no pueden alterarse; puedes registrar su cobro o emitir una factura rectificativa si fuera necesario.
                 </p>
+              </div>
+            )}
+
+            {liveDuplicateError && !duplicateWarning && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-xl bg-[#FFF2F2] px-4 py-3 text-[13px] border border-[#FFB8B8] text-[#9B1C1C]"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 text-[#D32F2F] mt-0.5" />
+                <p className="font-medium leading-relaxed">{liveDuplicateError}</p>
               </div>
             )}
 
@@ -1086,6 +1339,17 @@ export function InvoiceEditorModal({
                             setClientId(persistedId);
                             setClientNameInput(newContact.name);
                             setClientNifInput(newContact.nif);
+                            setClientIban('');
+                            if (isNew && !isCustomNumberDirty) {
+                              setCustomInvoiceNumber(
+                                getNextClientInvoiceNumber(
+                                  safeAllIssuedInvoices,
+                                  { id: persistedId, name: newContact.name, nif: newContact.nif },
+                                  suggestedCorrelativeInfo.number,
+                                  documentType
+                                )
+                              );
+                            }
                             setShowInlineNewClient(false);
                             setNewCliName('');
                             setNewCliNif('');
@@ -1142,7 +1406,7 @@ export function InvoiceEditorModal({
                           htmlFor="inv-client-name-override"
                           className="block text-[11px] font-medium text-[#6E6E73] mb-1"
                         >
-                          Nombre / Razón social en factura *
+                          Razón social / Nombre del cliente *
                         </label>
                         <input
                           id="inv-client-name-override"
@@ -1150,7 +1414,7 @@ export function InvoiceEditorModal({
                           disabled={isLocked}
                           value={clientNameInput}
                           onChange={(e) => setClientNameInput(e.target.value)}
-                          placeholder="Nombre o razón social en factura"
+                          placeholder="Razón social o nombre del cliente"
                           className="w-full rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 text-[13px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-65"
                         />
                       </div>
@@ -1190,27 +1454,27 @@ export function InvoiceEditorModal({
                   <label htmlFor="inv-number-preview" className="block text-[13px] font-medium text-[#1D1D1F]">
                     Número {isLocked ? 'bloqueado (VeriFactu)' : 'de factura (editable)'}
                   </label>
-                  {!isLocked && isNew && customInvoiceNumber.trim() !== suggestedCorrelativeInfo.number && (
+                  {!isLocked && isNew && customInvoiceNumber.trim() !== effectiveCorrelativeNumber && (
                     <button
                       type="button"
                       onClick={() => {
-                        setCustomInvoiceNumber(suggestedCorrelativeInfo.number);
+                        setCustomInvoiceNumber(effectiveCorrelativeNumber);
                         setIsCustomNumberDirty(false);
                       }}
                       className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.08] px-2 py-0.5 text-[11px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.15] transition-colors"
                     >
                       <RotateCcw className="h-3 w-3" />
-                      <span>Usar correlativo ({suggestedCorrelativeInfo.number})</span>
+                      <span>Usar correlativo ({effectiveCorrelativeNumber})</span>
                     </button>
                   )}
                   {!isLocked && !isNew && (
                     <button
                       type="button"
                       onClick={() => {
-                        setCustomInvoiceNumber(suggestedCorrelativeInfo.number);
+                        setCustomInvoiceNumber(effectiveCorrelativeNumber);
                         setIsCustomNumberDirty(true);
                       }}
-                      title={`Aplicar siguiente número disponible: ${suggestedCorrelativeInfo.number}`}
+                      title={`Aplicar siguiente número disponible: ${effectiveCorrelativeNumber}`}
                       className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.08] px-2 py-0.5 text-[11px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.15] transition-colors"
                     >
                       <RotateCcw className="h-3 w-3" />
@@ -1228,13 +1492,26 @@ export function InvoiceEditorModal({
                       setIsCustomNumberDirty(true);
                       setCustomInvoiceNumber(e.target.value);
                     }}
-                    placeholder={suggestedCorrelativeInfo.number}
-                    className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2.5 font-mono text-[14px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-85"
+                    placeholder={effectiveCorrelativeNumber}
+                    className={`w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2.5 font-mono text-[14px] text-[#1D1D1F] border focus:bg-white focus:outline-none disabled:opacity-85 ${
+                      liveDuplicateError
+                        ? 'border-[#D32F2F] bg-[#FFF5F5] focus:border-[#D32F2F]'
+                        : 'border-transparent focus:border-[#0071E3]'
+                    }`}
                   />
                   {isLocked && (
                     <Lock className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#86868B]" />
                   )}
                 </div>
+                {liveDuplicateError && (
+                  <p
+                    role="alert"
+                    className="mt-1.5 flex items-start gap-1.5 text-[12px] font-medium text-[#C92A2A]"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#D32F2F]" />
+                    <span>{liveDuplicateError}</span>
+                  </p>
+                )}
                 <p className="mt-1.5 text-[12px] text-[#6E6E73]">
                   Serie: <span className="font-mono font-medium text-[#1D1D1F]">{invoiceNumberInfo.series}</span> ·{' '}
                   {isLocked
@@ -1256,7 +1533,7 @@ export function InvoiceEditorModal({
                   id="inv-activity"
                   disabled={isLocked}
                   value={activity}
-                  onChange={(e) => setActivity(e.target.value as ActivityType)}
+                  onChange={(e) => handleActivityChange(e.target.value as ActivityType)}
                   className="w-full rounded-xl bg-[#F5F5F7] px-3 py-2 text-[13px] text-[#1D1D1F] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-65"
                 >
                   {activityOptions.map((actName) => (
@@ -1607,25 +1884,47 @@ export function InvoiceEditorModal({
 
             {/* Payment Method (Optional, blank by default) & Editable Notes */}
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
-              <div className="sm:col-span-5">
-                <label htmlFor="inv-payment-method" className="block text-[12px] font-medium text-[#6E6E73] mb-1">
-                  Método de pago <span className="font-normal text-[#86868B]">(opcional)</span>
-                </label>
-                <input
-                  id="inv-payment-method"
-                  type="text"
-                  list="inv-payment-method-options"
-                  disabled={isLocked}
-                  value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value)}
-                  placeholder="Sin especificar (en blanco)"
-                  className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2 text-[13px] text-[#1D1D1F] placeholder:text-[#86868B] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-65"
-                />
-                <datalist id="inv-payment-method-options">
-                  {PAYMENT_METHOD_SUGGESTIONS.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
+              <div className="sm:col-span-5 space-y-2.5">
+                <div>
+                  <label htmlFor="inv-payment-method" className="block text-[12px] font-medium text-[#6E6E73] mb-1">
+                    Método de pago <span className="font-normal text-[#86868B]">(opcional)</span>
+                  </label>
+                  <input
+                    id="inv-payment-method"
+                    type="text"
+                    list="inv-payment-method-options"
+                    disabled={isLocked}
+                    value={paymentMethod}
+                    onChange={(e) => handlePaymentMethodChange(e.target.value)}
+                    placeholder="Sin especificar (en blanco)"
+                    className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2 text-[13px] text-[#1D1D1F] placeholder:text-[#86868B] border border-transparent focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-65"
+                  />
+                  <datalist id="inv-payment-method-options">
+                    {PAYMENT_METHOD_SUGGESTIONS.map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                  </datalist>
+                </div>
+
+                {isDomiciliacionPayment(paymentMethod) && (
+                  <div>
+                    <label
+                      htmlFor="inv-client-iban"
+                      className="block text-[12px] font-medium text-[#1D1D1F] mb-1"
+                    >
+                      Número de cuenta bancaria (IBAN)
+                    </label>
+                    <input
+                      id="inv-client-iban"
+                      type="text"
+                      disabled={isLocked}
+                      value={clientIban}
+                      onChange={(e) => setClientIban(e.target.value.toUpperCase())}
+                      placeholder="ES00 0000 0000 00 0000000000"
+                      className="w-full rounded-xl bg-[#F5F5F7] px-3.5 py-2 font-mono text-[12px] text-[#1D1D1F] placeholder:text-[#86868B] border border-[#0071E3]/25 focus:bg-white focus:border-[#0071E3] focus:outline-none disabled:opacity-65"
+                    />
+                  </div>
+                )}
               </div>
               <div className="sm:col-span-7">
                 <label htmlFor="inv-notes" className="block text-[12px] font-medium text-[#6E6E73] mb-1">
@@ -1873,15 +2172,26 @@ export function InvoiceEditorModal({
               {documentType === 'normal' || documentType === 'rectificativa' ? (
                 isLocked ? (
                   <>
-                    <button
-                      type="button"
-                      disabled={isSubmitting || isGeneratingPdf}
-                      onClick={handleDownloadPdf}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0071E3] px-4 py-2.5 text-[14px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.25)] transition-colors hover:bg-[#0077ED] disabled:opacity-50"
-                    >
-                      {isGeneratingPdf ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                      Descargar PDF
-                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isSubmitting || isGeneratingPdf}
+                        onClick={handlePreviewPdf}
+                        className="flex items-center justify-center gap-1.5 rounded-xl bg-white border border-black/[0.08] px-3 py-2.5 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:bg-black/[0.03] disabled:opacity-50"
+                      >
+                        {isGeneratingPdf ? <Loader2 className="h-4 w-4 animate-spin" /> : <Eye className="h-4 w-4 text-[#0071E3]" />}
+                        Previsualizar PDF
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSubmitting || isGeneratingPdf}
+                        onClick={handleDownloadPdf}
+                        className="flex items-center justify-center gap-1.5 rounded-xl bg-[#0071E3] px-3 py-2.5 text-[13px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.25)] transition-colors hover:bg-[#0077ED] disabled:opacity-50"
+                      >
+                        {isGeneratingPdf ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                        Descargar PDF
+                      </button>
+                    </div>
                     {invoice?.status === 'Pendiente' && (
                       <button
                         type="button"
@@ -1932,6 +2242,26 @@ export function InvoiceEditorModal({
                   </>
                 ) : (
                   <>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isSubmitting || isGeneratingPdf}
+                        onClick={handlePreviewPdf}
+                        className="flex items-center justify-center gap-1.5 rounded-xl bg-white border border-black/[0.08] px-3 py-2 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:bg-black/[0.03] disabled:opacity-50"
+                      >
+                        {isGeneratingPdf ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eye className="h-3.5 w-3.5 text-[#0071E3]" />}
+                        Previsualizar PDF
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSubmitting || isGeneratingPdf}
+                        onClick={handleDownloadPdf}
+                        className="flex items-center justify-center gap-1.5 rounded-xl bg-white border border-black/[0.08] px-3 py-2 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:bg-black/[0.03] disabled:opacity-50"
+                      >
+                        {isGeneratingPdf ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5 text-[#0071E3]" />}
+                        Descargar PDF
+                      </button>
+                    </div>
                     {!isNew && invoice?.status === 'Pendiente' && (
                       <button
                         type="button"
@@ -2004,17 +2334,26 @@ export function InvoiceEditorModal({
                 )
               ) : documentType === 'proforma' ? (
                 <>
-                  {invoice && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={isSubmitting || isGeneratingPdf}
+                      onClick={handlePreviewPdf}
+                      className="flex items-center justify-center gap-1.5 rounded-xl bg-white border border-black/[0.08] px-3 py-2.5 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:bg-black/[0.03] disabled:opacity-50"
+                    >
+                      {isGeneratingPdf ? <Loader2 className="h-4 w-4 animate-spin" /> : <Eye className="h-4 w-4 text-[#0071E3]" />}
+                      Previsualizar PDF
+                    </button>
                     <button
                       type="button"
                       disabled={isSubmitting || isGeneratingPdf}
                       onClick={handleDownloadPdf}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0071E3] px-4 py-2.5 text-[14px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.25)] transition-colors hover:bg-[#0077ED] disabled:opacity-50"
+                      className="flex items-center justify-center gap-1.5 rounded-xl bg-[#0071E3] px-3 py-2.5 text-[13px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.25)] transition-colors hover:bg-[#0077ED] disabled:opacity-50"
                     >
                       {isGeneratingPdf ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                      Descargar Proforma (PDF)
+                      Descargar PDF
                     </button>
-                  )}
+                  </div>
                   {invoice && invoice.status !== 'Convertida' && onConvertToInvoice && (
                     <button
                       type="button"
@@ -2072,17 +2411,26 @@ export function InvoiceEditorModal({
                 </>
               ) : (
                 <>
-                  {invoice && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={isSubmitting || isGeneratingPdf}
+                      onClick={handlePreviewPdf}
+                      className="flex items-center justify-center gap-1.5 rounded-xl bg-white border border-black/[0.08] px-3 py-2.5 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:bg-black/[0.03] disabled:opacity-50"
+                    >
+                      {isGeneratingPdf ? <Loader2 className="h-4 w-4 animate-spin" /> : <Eye className="h-4 w-4 text-[#0071E3]" />}
+                      Previsualizar PDF
+                    </button>
                     <button
                       type="button"
                       disabled={isSubmitting || isGeneratingPdf}
                       onClick={handleDownloadPdf}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0071E3] px-4 py-2.5 text-[14px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.25)] transition-colors hover:bg-[#0077ED] disabled:opacity-50"
+                      className="flex items-center justify-center gap-1.5 rounded-xl bg-[#0071E3] px-3 py-2.5 text-[13px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.25)] transition-colors hover:bg-[#0077ED] disabled:opacity-50"
                     >
                       {isGeneratingPdf ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                      Descargar Albarán (PDF)
+                      Descargar PDF
                     </button>
-                  )}
+                  </div>
                   {invoice && invoice.status !== 'Facturado' && onConvertToInvoice && (
                     <button
                       type="button"
@@ -2143,6 +2491,58 @@ export function InvoiceEditorModal({
           </div>
         </div>
       </div>
+
+      {/* PDF Preview Overlay Modal (z-[60]) */}
+      {pdfPreviewUrl && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Vista previa de PDF"
+        >
+          <div
+            className="fixed inset-0 bg-black/50 backdrop-blur-[2px]"
+            onClick={() => setPdfPreviewUrl(null)}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 flex h-[92vh] w-full max-w-[1000px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_24px_64px_rgba(0,0,0,0.28)]">
+            <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-black/[0.06] bg-white">
+              <div className="flex items-center gap-2 min-w-0">
+                <Eye className="h-4 w-4 text-[#0071E3] shrink-0" aria-hidden="true" />
+                <span className="text-[14px] font-semibold text-[#1D1D1F] truncate">
+                  Vista previa · {pdfPreviewFileName || 'Documento.pdf'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={isGeneratingPdf}
+                  onClick={handleDownloadPdf}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0071E3] px-3.5 py-1.5 text-[13px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.25)] transition-colors hover:bg-[#0077ED] disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Descargar PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPdfPreviewUrl(null)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5F5F7] px-3.5 py-1.5 text-[13px] font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Cerrar vista previa</span>
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 bg-[#F5F5F7]">
+              <iframe
+                src={pdfPreviewUrl}
+                title="Vista previa PDF de la factura"
+                className="h-full w-full border-0"
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {invoice && (
         <PaymentDateModal

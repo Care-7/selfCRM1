@@ -80,6 +80,7 @@ export interface IssuedInvoice {
   dueDate: string; // YYYY-MM-DD
   paidAt?: string; // ISO date or timestamp when marked paid
   paymentMethod?: string; // Blank/undefined when not specified
+  clientIban?: string; // Client bank account IBAN for Domiciliación bancaria
   lines: InvoiceLine[];
   ivaRate: IvaRate;
   irpfRate: IrpfRate;

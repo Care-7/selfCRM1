@@ -658,9 +658,11 @@ export function AiExpenseModal({
 
     if (!duplicateWarning) {
       const dup = findDuplicateReceivedInvoice({
+        supplierId: built.supplierId,
         supplierNif: supplierNif.trim(),
         supplierName: supplierName.trim(),
         invoiceNumber: number.trim(),
+        concept: built.concept,
         issueDate,
         total: totalAmount,
         existingInvoices: safeReceivedInvoices,
@@ -678,6 +680,7 @@ export function AiExpenseModal({
           accountingDate: built.accountingDate,
           totalAmount,
           supplierName: built.supplierName,
+          concept: built.concept,
         },
         safeManualEntries
       );

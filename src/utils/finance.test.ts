@@ -11,6 +11,7 @@ import {
   extractTrailingInvoiceNumber,
   generateJournalEntries,
   generateVeriFactuHash,
+  getNextClientInvoiceNumber,
   getNextInvoiceNumber,
 } from './finance';
 import {
@@ -454,6 +455,115 @@ test('calculateMonthlySeries and calculateDashboardKPIs include December 2026, r
   assert.equal(series[5].ingresos, 800);
   assert.equal(series[5].gastos, 100);
 });
+
+test('getNextClientInvoiceNumber increments client-specific correlative preserving prefix and zero-padding (CEM-18-02 -> CEM-18-03)', () => {
+  const invoices = [
+    {
+      id: 'inv-c1',
+      number: 'CEM-18-01',
+      series: 'CEM',
+      documentType: 'normal' as const,
+      clientId: 'cli-cem',
+      clientName: 'Comunidad El Mirador 18',
+      clientNif: 'H28111111',
+      activity: 'Contabilidad Comunidades',
+      issueDate: '2026-01-10',
+      dueDate: '2026-02-10',
+      lines: [{ id: 'l1', description: 'Cuota enero', quantity: 1, unitPrice: 300 }],
+      ivaRate: 21 as const,
+      irpfRate: 0 as const,
+      status: 'Cobrada' as const,
+      veriFactuLocked: false,
+    },
+    {
+      id: 'inv-c2',
+      number: 'CEM-18-02',
+      series: 'CEM',
+      documentType: 'normal' as const,
+      clientId: 'cli-cem',
+      clientName: 'Comunidad El Mirador 18',
+      clientNif: 'H28111111',
+      activity: 'Contabilidad Comunidades',
+      issueDate: '2026-02-10',
+      dueDate: '2026-03-10',
+      lines: [{ id: 'l2', description: 'Cuota febrero', quantity: 1, unitPrice: 300 }],
+      ivaRate: 21 as const,
+      irpfRate: 0 as const,
+      status: 'Cobrada' as const,
+      veriFactuLocked: false,
+    },
+    {
+      id: 'inv-other',
+      number: 'CC-2026-099',
+      series: 'CC',
+      documentType: 'normal' as const,
+      clientId: 'cli-other',
+      clientName: 'Otro Cliente SL',
+      clientNif: 'B99999999',
+      activity: 'Contabilidad Comunidades',
+      issueDate: '2026-03-15',
+      dueDate: '2026-04-15',
+      lines: [{ id: 'l3', description: 'Asesoría', quantity: 1, unitPrice: 500 }],
+      ivaRate: 21 as const,
+      irpfRate: 0 as const,
+      status: 'Pendiente' as const,
+      veriFactuLocked: false,
+    },
+  ];
+
+  // Exact client match -> CEM-18-03
+  assert.equal(
+    getNextClientInvoiceNumber(
+      invoices,
+      { id: 'cli-cem', name: 'Comunidad El Mirador 18', nif: 'H28111111' },
+      'CC-2026-100',
+      'normal'
+    ),
+    'CEM-18-03'
+  );
+
+  // Match by NIF / name even when clientId differs
+  assert.equal(
+    getNextClientInvoiceNumber(
+      invoices,
+      { id: 'new-id', name: 'Comunidad El Mirador 18', nif: 'H28111111' },
+      'CC-2026-100',
+      'normal'
+    ),
+    'CEM-18-03'
+  );
+
+  // Skips occupied number across invoices (if CEM-18-03 already exists -> CEM-18-04)
+  const withOccupied = [
+    ...invoices,
+    {
+      ...invoices[2],
+      id: 'inv-occupied',
+      number: 'CEM-18-03',
+    },
+  ];
+  assert.equal(
+    getNextClientInvoiceNumber(
+      withOccupied,
+      { id: 'cli-cem', name: 'Comunidad El Mirador 18', nif: 'H28111111' },
+      'CC-2026-100',
+      'normal'
+    ),
+    'CEM-18-04'
+  );
+
+  // Client with no prior invoices -> returns fallbackNumber
+  assert.equal(
+    getNextClientInvoiceNumber(
+      invoices,
+      { id: 'cli-brand-new', name: 'Cliente Nuevo SL', nif: 'B77777777' },
+      'CC-2026-100',
+      'normal'
+    ),
+    'CC-2026-100'
+  );
+});
+
 
 
 

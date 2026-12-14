@@ -533,6 +533,7 @@ function MainApp() {
         city: matchedClient?.city || saved.clientSnapshot?.city,
         email: matchedClient?.email || saved.clientSnapshot?.email,
         phone: matchedClient?.phone || saved.clientSnapshot?.phone,
+        iban: saved.clientIban || matchedClient?.iban || saved.clientSnapshot?.iban,
       });
 
       const dbLines = convertInvoiceLinesToDbItems(
@@ -2102,6 +2103,7 @@ function MainApp() {
       <SettingsModal
         isOpen={settingsOpen}
         profile={effectiveUserProfile}
+        activities={activities}
         onClose={() => setSettingsOpen(false)}
         onSaveProfile={handleSaveProfile}
         onOpenMigration={() => setMigrationModalOpen(true)}

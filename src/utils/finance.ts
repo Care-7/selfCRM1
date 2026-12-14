@@ -237,6 +237,104 @@ export function getNextInvoiceNumber(
   return { series, number: formattedNumber };
 }
 
+function normalizeClientMatchText(value?: string | null): string {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function normalizeClientMatchNif(value?: string | null): string {
+  return String(value ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s\-_.]/g, '');
+}
+
+/**
+ * Computes the next correlative invoice number for a specific client by inspecting
+ * that client's previous invoices of the same documentType (e.g., "CEM-18-02" -> "CEM-18-03").
+ * Preserves exact prefix and zero-padding length, skips any already-occupied numbers,
+ * and falls back to `fallbackNumber` when the client has no prior invoices.
+ */
+export function getNextClientInvoiceNumber(
+  invoices: IssuedInvoice[],
+  client: { id?: string; name?: string; nif?: string } | undefined,
+  fallbackNumber: string,
+  documentType: DocumentType = 'normal'
+): string {
+  if (!client || !Array.isArray(invoices) || invoices.length === 0) {
+    return fallbackNumber;
+  }
+
+  const targetId = String(client.id ?? '').trim();
+  const targetNif = normalizeClientMatchNif(client.nif);
+  const targetName = normalizeClientMatchText(client.name);
+
+  if (!targetId && !targetNif && !targetName) {
+    return fallbackNumber;
+  }
+
+  const clientInvoices = invoices.filter((inv) => {
+    const invDocType = inv.documentType ?? 'normal';
+    if (invDocType !== documentType) return false;
+
+    const invId = String(inv.clientId ?? '').trim();
+    if (targetId && invId && invId === targetId) return true;
+
+    const invNif = normalizeClientMatchNif(inv.clientSnapshot?.tax_id || inv.clientNif);
+    if (targetNif && invNif && invNif === targetNif) return true;
+
+    const invName = normalizeClientMatchText(inv.clientSnapshot?.name || inv.clientName);
+    if (targetName && invName && invName === targetName) return true;
+
+    return false;
+  });
+
+  if (clientInvoices.length === 0) {
+    return fallbackNumber;
+  }
+
+  // Sort by issueDate descending, then trailing numeric sequence descending, then number descending
+  const sorted = [...clientInvoices].sort((a, b) => {
+    const dateCmp = String(b.issueDate || '').localeCompare(String(a.issueDate || ''));
+    if (dateCmp !== 0) return dateCmp;
+    const seqA = extractTrailingInvoiceNumber(a.number) ?? 0;
+    const seqB = extractTrailingInvoiceNumber(b.number) ?? 0;
+    if (seqB !== seqA) return seqB - seqA;
+    return String(b.number || '').localeCompare(String(a.number || ''));
+  });
+
+  const latestNumber = String(sorted[0]?.number ?? '').trim();
+  const trailingMatch = latestNumber.match(/^(.*?)(\d+)$/);
+  if (!trailingMatch) {
+    return fallbackNumber;
+  }
+
+  const prefix = trailingMatch[1];
+  const digitsStr = trailingMatch[2];
+  const padLength = digitsStr.length;
+  let nextSeq = parseInt(digitsStr, 10) + 1;
+
+  if (!Number.isFinite(nextSeq)) {
+    return fallbackNumber;
+  }
+
+  const occupiedNumbers = new Set(
+    invoices.map((inv) => String(inv.number ?? '').trim().toLowerCase()).filter(Boolean)
+  );
+
+  let candidate = `${prefix}${String(nextSeq).padStart(padLength, '0')}`;
+  while (occupiedNumbers.has(candidate.toLowerCase())) {
+    nextSeq += 1;
+    candidate = `${prefix}${String(nextSeq).padStart(padLength, '0')}`;
+  }
+
+  return candidate;
+}
+
 function getQuarterFromMonth(month1Based: number): QuarterOption {
   if (month1Based <= 3) return 'T1';
   if (month1Based <= 6) return 'T2';

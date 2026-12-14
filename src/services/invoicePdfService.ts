@@ -407,11 +407,21 @@ export function generateInvoicePdf(
   let notesY = currentY + 2;
 
   const paymentMethod = invoice.paymentMethod?.trim() || '';
+  const isDomiciliacion = paymentMethod
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .includes('domiciliacion');
+  const clientDomiciliacionIban = (
+    invoice.clientIban ||
+    invoice.clientSnapshot?.iban ||
+    ''
+  ).trim();
   const paymentTerms =
     invoice.notes || (invoice as any).paymentTerms || (invoice as any).payment_terms || options?.notes;
   const iban = issuer.iban || options?.organizationIban;
 
-  if (paymentMethod || iban || paymentTerms || invoice.dueDate) {
+  if (paymentMethod || (isDomiciliacion && clientDomiciliacionIban) || iban || paymentTerms || invoice.dueDate) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7);
     doc.setTextColor(...colorMuted);
@@ -426,6 +436,14 @@ export function generateInvoicePdf(
       const pmLines = doc.splitTextToSize(`Forma de pago: ${paymentMethod}`, notesWidth) as string[];
       doc.text(pmLines, notesX, notesY);
       notesY += pmLines.length * 4.2;
+    }
+    if (isDomiciliacion && clientDomiciliacionIban) {
+      const domIbanLines = doc.splitTextToSize(
+        `Cuenta de domiciliación (IBAN): ${clientDomiciliacionIban}`,
+        notesWidth
+      ) as string[];
+      doc.text(domIbanLines, notesX, notesY);
+      notesY += domIbanLines.length * 4.2;
     }
     if (iban) {
       const ibanLines = doc.splitTextToSize(`IBAN: ${iban}`, notesWidth) as string[];

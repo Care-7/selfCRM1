@@ -315,6 +315,7 @@ export interface ClientSnapshot {
   city?: string;
   email?: string;
   phone?: string;
+  iban?: string;
 }
 
 export interface IssuedInvoiceRow {

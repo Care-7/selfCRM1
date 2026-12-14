@@ -288,6 +288,33 @@ test('generateInvoicePdf prints Forma de pago ONLY when paymentMethod is specifi
     withRaw.includes('Forma de pago: Transferencia bancaria'),
     'PDF must print Forma de pago when paymentMethod is provided'
   );
+  assert.equal(
+    withRaw.includes('Cuenta de domiciliación'),
+    false,
+    'PDF must NOT print Cuenta de domiciliación for Transferencia bancaria'
+  );
+});
+
+test('generateInvoicePdf prints Cuenta de domiciliación (IBAN) when paymentMethod is Domiciliación bancaria', () => {
+  const domInvoice = createMockInvoice({
+    paymentMethod: 'Domiciliación bancaria',
+    clientIban: 'ES66 2100 0418 4012 3456 7891',
+  });
+  const doc = generateInvoicePdf(domInvoice, { verifactuEnabled: false });
+  const rawPdf = Buffer.from(
+    doc.output('datauristring').split(',')[1],
+    'base64'
+  ).toString('latin1');
+
+  assert.ok(
+    rawPdf.includes('Forma de pago: Domiciliación bancaria'),
+    'PDF must print Domiciliación bancaria payment method'
+  );
+  assert.ok(
+    rawPdf.includes('Cuenta de domiciliación \\(IBAN\\):') &&
+      rawPdf.includes('ES66 2100 0418 4012 3456 7891'),
+    'PDF must print client domiciliación IBAN when payment method is Domiciliación bancaria'
+  );
 });
 
 

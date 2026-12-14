@@ -42,24 +42,60 @@ export type DuplicateReceivedInvoiceResult = DuplicateReceivedInvoiceMatch;
 export type DuplicateJournalResult = DuplicateJournalMatch;
 
 /**
- * Normalizes strings by trimming and lowercasing for fuzzy/exact matching.
+ * Normalizes invoice/document numbers for exact comparison (trim + lowercase).
  */
-function normalize(str?: string | null): string {
-  return (str || '').trim().toLowerCase();
+function normalizeNumber(str?: string | null): string {
+  return String(str ?? '').trim().toLowerCase();
 }
 
 /**
- * Normalizes tax identification strings (removes hyphens, spaces, uppercase).
+ * Normalizes descriptive text & names (trim, lowercase, strip accents, collapse whitespace).
+ */
+function normalizeText(str?: string | null): string {
+  return String(str ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Normalizes tax identification strings (removes hyphens, spaces, dots, uppercase).
  */
 function normalizeTaxId(taxId?: string | null): string {
-  return (taxId || '').replace(/[\s\-_.]/g, '').toUpperCase();
+  return String(taxId ?? '').replace(/[\s\-_.]/g, '').toUpperCase();
+}
+
+/**
+ * Extracts a normalized canonical concept string from invoice lines or explicit concept text.
+ */
+function extractNormalizedConcept(
+  concept?: string | null,
+  lines?: Array<{ description?: string | null; concept?: string | null }> | null
+): string {
+  if (Array.isArray(lines) && lines.length > 0) {
+    const joined = lines
+      .map((l) => normalizeText(l?.description || l?.concept))
+      .filter(Boolean)
+      .join(' | ');
+    if (joined) return joined;
+  }
+  return normalizeText(concept);
+}
+
+/**
+ * Checks exact monetary equality within 0.01 EUR tolerance.
+ */
+function isSameExactAmount(a: number, b: number): boolean {
+  return Math.abs(round2(a) - round2(b)) <= 0.01;
 }
 
 /**
  * Detects if a candidate journal entry duplicates an existing automatic or manual journal entry.
- * Supports both:
- * 1) findDuplicateJournalEntries(candidate, existingEntries) -> DuplicateJournalMatch[]
- * 2) findDuplicateJournalEntries({ ...candidate, existingEntries }) -> DuplicateJournalMatch & DuplicateJournalMatch[] | null
+ * Strict zero-false-positive rules:
+ * 1) Same non-empty documentNumber AND matching total amount (± 0.01 €).
+ * 2) Same date + exact same concept (non-empty) + exact same amount (± 0.01 €) + common account.
  */
 export function findDuplicateJournalEntries(
   arg1: {
@@ -79,7 +115,9 @@ export function findDuplicateJournalEntries(
   const excludeId = candidate.id || candidate.currentEntryId;
 
   const matches: DuplicateJournalMatch[] = [];
-  const candidateDoc = normalize(candidate.documentNumber);
+  const candidateDoc = normalizeNumber(candidate.documentNumber);
+  const candidateConcept = normalizeText(candidate.concept);
+  const candidateDate = String(candidate.date || '').slice(0, 10);
   const safeCandidateLines = Array.isArray(candidate.lines) ? candidate.lines : [];
   const candidateTotalDebe = round2(
     safeCandidateLines.reduce((s, l) => s + (Number(l?.debit ?? l?.debe) || 0), 0)
@@ -92,51 +130,60 @@ export function findDuplicateJournalEntries(
     if (!existing) continue;
     if (excludeId && existing.id === excludeId) continue;
 
-    const existingDate = (existing as any).date || (existing as any).entryDate || '';
-    const existingDoc = normalize((existing as any).documentNumber || '');
-    const existingConcept = existing.concept || '';
+    const existingDate = String((existing as any).date || (existing as any).entryDate || '').slice(0, 10);
+    const existingDoc = normalizeNumber((existing as any).documentNumber || '');
+    const existingConceptRaw = String(existing.concept || '').trim();
+    const existingConcept = normalizeText(existingConceptRaw);
     const existingLines = Array.isArray((existing as any).lines) ? ((existing as any).lines as any[]) : [];
-    const existingTotal = Number(
-      (existing as any).totalDebe ??
-      (existing as any).totalDebit ??
-      (existing as any).totalAmount ??
-      existingLines.reduce((s, l) => s + (Number(l?.debit ?? l?.debe) || 0), 0)
-    ) || 0;
+    const existingTotal = round2(
+      Number(
+        (existing as any).totalDebe ??
+          (existing as any).totalDebit ??
+          (existing as any).totalAmount ??
+          existingLines.reduce((s, l) => s + (Number(l?.debit ?? l?.debe) || 0), 0)
+      ) || 0
+    );
 
-    // 1. Same non-empty document number
-    if (candidateDoc && existingDoc && candidateDoc === existingDoc) {
+    const amountMatches =
+      candidateTotalDebe > 0 && existingTotal > 0 && isSameExactAmount(candidateTotalDebe, existingTotal);
+
+    // 1. Same non-empty document number + matching amount (± 0.01 €)
+    if (candidateDoc && existingDoc && candidateDoc === existingDoc && amountMatches) {
       matches.push({
         existingId: existing.id,
         entryNumber: 'entryNumber' in existing ? existing.entryNumber : undefined,
         date: existingDate,
-        concept: existingConcept,
+        concept: existingConceptRaw,
         documentNumber: 'documentNumber' in existing ? existing.documentNumber : undefined,
         amount: existingTotal,
-        reason: `Mismo número de documento o factura ("${candidate.documentNumber}")`,
+        reason: `Mismo número de documento ("${candidate.documentNumber}") e importe (${formatCurrency(candidateTotalDebe)})`,
         duplicateEntry: existing,
       });
       continue;
     }
 
-    // 2. Same date + identical amount (+- 0.01 €) + at least one common account
-    const isSameDate = candidate.date && existingDate && candidate.date === existingDate;
-    const isSameAmount = Math.abs(candidateTotalDebe - existingTotal) <= 0.01 && candidateTotalDebe > 0;
+    // 2. Exact same concept + exact same amount (± 0.01 €) + exact same date + common account
+    const isSameDate = Boolean(candidateDate && existingDate && candidateDate === existingDate);
+    const isSameConcept = Boolean(candidateConcept && existingConcept && candidateConcept === existingConcept);
 
-    if (isSameDate && isSameAmount) {
+    if (isSameDate && amountMatches && isSameConcept) {
       const existingAccounts = existingLines
         .map((l) => String(l?.accountCode ?? l?.account_code ?? '').trim())
         .filter(Boolean);
-      const hasCommonAccount = existingAccounts.some((acc) => candidateAccounts.has(acc));
+      const hasCommonAccount =
+        candidateAccounts.size === 0 ||
+        existingAccounts.length === 0 ||
+        existingAccounts.some((acc) => candidateAccounts.has(acc));
 
       if (hasCommonAccount) {
         matches.push({
           existingId: existing.id,
           entryNumber: 'entryNumber' in existing ? existing.entryNumber : undefined,
           date: existingDate,
-          concept: existingConcept,
+          concept: existingConceptRaw,
           documentNumber: 'documentNumber' in existing ? existing.documentNumber : undefined,
           amount: existingTotal,
-          reason: `Misma fecha (${candidate.date}), mismo importe (${formatCurrency(candidateTotalDebe)}) y cuentas coincidentes`,
+          reason: `Mismo concepto, mismo importe (${formatCurrency(candidateTotalDebe)}) y misma fecha (${candidateDate})`,
           duplicateEntry: existing,
         });
         continue;
@@ -159,9 +206,9 @@ export function findDuplicateJournalEntries(
 
 /**
  * Detects if a candidate received invoice (expense) duplicates an existing received invoice.
- * Supports both:
- * 1) findDuplicateReceivedInvoice(candidate, existingInvoices) -> DuplicateReceivedInvoiceMatch[]
- * 2) findDuplicateReceivedInvoice({ ...candidate, existingInvoices }) -> DuplicateReceivedInvoiceMatch | null
+ * Strict zero-false-positive rules:
+ * 1) Same supplier + same invoice number.
+ * 2) Same supplier + exact same concept (non-empty) + exact same total amount (± 0.01 €) + same issueDate.
  */
 export function findDuplicateReceivedInvoice(
   arg1: {
@@ -173,6 +220,7 @@ export function findDuplicateReceivedInvoice(
     supplierInvoiceNumber?: string | null;
     invoiceNumber?: string | null;
     number?: string | null;
+    concept?: string | null;
     issueDate: string;
     total?: number;
     totalAmount?: number;
@@ -188,51 +236,66 @@ export function findDuplicateReceivedInvoice(
   const matches: DuplicateReceivedInvoiceMatch[] = [];
   const candidateSupId = candidate.supplierId;
   const candidateNif = normalizeTaxId(candidate.supplierNif);
-  const candidateName = normalize(candidate.supplierName);
-  const candidateNum = normalize(candidate.supplierInvoiceNumber || candidate.invoiceNumber || candidate.number);
+  const candidateName = normalizeText(candidate.supplierName);
+  const candidateNum = normalizeNumber(
+    candidate.supplierInvoiceNumber || candidate.invoiceNumber || candidate.number
+  );
+  const candidateConcept = normalizeText(candidate.concept);
+  const candidateDate = String(candidate.issueDate || '').slice(0, 10);
   const candidateTotal = round2(Number(candidate.totalAmount ?? candidate.total) || 0);
 
   for (const existing of existingInvoices) {
     if (excludeId && existing.id === excludeId) continue;
 
     const existingNif = normalizeTaxId(existing.supplierNif);
-    const existingName = normalize(existing.supplierName);
-    const existingNum = normalize(existing.number);
+    const existingName = normalizeText(existing.supplierName);
+    const existingNum = normalizeNumber(existing.number);
+    const existingConcept = normalizeText(existing.concept);
+    const existingDate = String(existing.issueDate || '').slice(0, 10);
     const existingTotal = round2(
-      Number(existing.totalAmount ?? (existing as any).total ?? (existing.baseAmount * (1 + (existing.ivaRate || 0) / 100))) || 0
+      Number(
+        existing.totalAmount ??
+          (existing as any).total ??
+          existing.baseAmount *
+            (1 + (existing.ivaRate || 0) / 100 - (existing.irpfRetainedRate || 0) / 100)
+      ) || 0
     );
 
-    const isSameSupplier =
+    const isSameSupplier = Boolean(
       (candidateSupId && existing.supplierId && candidateSupId === existing.supplierId) ||
-      (candidateNif && existingNif && candidateNif === existingNif) ||
-      (candidateName && existingName && candidateName === existingName);
+        (candidateNif && existingNif && candidateNif === existingNif) ||
+        (candidateName && existingName && candidateName === existingName)
+    );
+
+    if (!isSameSupplier) continue;
 
     // 1. Same supplier + identical invoice number
-    if (isSameSupplier && candidateNum && existingNum && candidateNum === existingNum) {
+    if (candidateNum && existingNum && candidateNum === existingNum) {
       matches.push({
         existingId: existing.id,
         number: existing.number,
         supplierName: existing.supplierName,
         issueDate: existing.issueDate,
         totalAmount: existingTotal,
-        reason: `Mismo proveedor y mismo número de factura ("${existing.number}")`,
+        reason: `Mismo proveedor y mismo número de factura («${existing.number}»)`,
         duplicateInvoice: existing,
       });
       continue;
     }
 
-    // 2. Same supplier + exact same issue date + exact same total amount (+- 0.02 €)
-    const isSameDate = candidate.issueDate && existing.issueDate && candidate.issueDate === existing.issueDate;
-    const isSameTotal = Math.abs(candidateTotal - existingTotal) <= 0.05 && candidateTotal > 0;
+    // 2. Same supplier + exact same concept + exact same total amount (± 0.01 €) + exact same date
+    const isSameDate = Boolean(candidateDate && existingDate && candidateDate === existingDate);
+    const isSameTotal = candidateTotal > 0 && isSameExactAmount(candidateTotal, existingTotal);
+    const isSameConcept = Boolean(candidateConcept && existingConcept && candidateConcept === existingConcept);
 
-    if (isSameSupplier && isSameDate && isSameTotal) {
+    if (isSameConcept && isSameTotal && isSameDate) {
       matches.push({
         existingId: existing.id,
         number: existing.number,
         supplierName: existing.supplierName,
         issueDate: existing.issueDate,
         totalAmount: existingTotal,
-        reason: `Mismo proveedor en la misma fecha (${candidate.issueDate}) con el mismo importe (${formatCurrency(candidateTotal)})`,
+        reason: `Mismo proveedor, mismo concepto, mismo importe (${formatCurrency(candidateTotal)}) y misma fecha (${candidateDate})`,
         duplicateInvoice: existing,
       });
       continue;
@@ -254,9 +317,10 @@ export function findDuplicateReceivedInvoice(
 
 /**
  * Detects if a candidate issued invoice duplicates an existing issued invoice.
- * Supports both:
- * 1) findDuplicateIssuedInvoice(candidate, existingInvoices) -> DuplicateIssuedInvoiceMatch[]
- * 2) findDuplicateIssuedInvoice({ ...candidate, existingInvoices }) -> DuplicateIssuedInvoiceMatch | null
+ * Strict zero-false-positive rules (excluding self when editing):
+ * 1) Same invoice number (trim + lowercase) for the SAME client.
+ * 2) Same invoice number for a DIFFERENT client when totalAmount matches (± 0.01 €).
+ * 3) Same client + EXACT same normalized concept (line descriptions) + same totalAmount (± 0.01 €) + same issueDate.
  */
 export function findDuplicateIssuedInvoice(
   arg1: {
@@ -271,6 +335,7 @@ export function findDuplicateIssuedInvoice(
     total?: number;
     totalAmount?: number;
     concept?: string | null;
+    lines?: Array<{ description?: string | null; concept?: string | null }>;
     existingInvoices?: IssuedInvoice[];
   },
   arg2?: IssuedInvoice[]
@@ -281,51 +346,73 @@ export function findDuplicateIssuedInvoice(
   const excludeId = candidate.id || candidate.currentInvoiceId;
 
   const matches: DuplicateIssuedInvoiceMatch[] = [];
-  const candidateClientId = candidate.clientId;
+  const candidateClientId = String(candidate.clientId ?? '').trim();
   const candidateNif = normalizeTaxId(candidate.clientNif);
-  const candidateName = normalize(candidate.clientName);
-  const candidateNum = normalize(candidate.invoiceNumber || candidate.number);
+  const candidateName = normalizeText(candidate.clientName);
+  const candidateNum = normalizeNumber(candidate.invoiceNumber || candidate.number);
+  const candidateDate = String(candidate.issueDate || '').slice(0, 10);
   const candidateTotal = round2(Number(candidate.totalAmount ?? candidate.total) || 0);
+  const candidateConcept = extractNormalizedConcept(candidate.concept, candidate.lines);
 
   for (const existing of existingInvoices) {
     if (excludeId && existing.id === excludeId) continue;
 
-    const existingNif = normalizeTaxId(existing.clientNif);
-    const existingName = normalize(existing.clientName);
-    const existingNum = normalize(existing.number);
-    const existingTotal = round2(Number(existing.totalAmount ?? (existing as any).total) || 0);
+    const existingClientId = String(existing.clientId ?? '').trim();
+    const existingNif = normalizeTaxId(existing.clientSnapshot?.tax_id || existing.clientNif);
+    const existingName = normalizeText(existing.clientSnapshot?.name || existing.clientName);
+    const existingNum = normalizeNumber(existing.number);
+    const existingDate = String(existing.issueDate || '').slice(0, 10);
+    const existingTotal = round2(getIssuedInvoiceTotals(existing).total);
+    const existingConcept = extractNormalizedConcept(existing.notes, existing.lines);
 
-    // 1. Exact same invoice number
-    if (candidateNum && existingNum && candidateNum === existingNum) {
+    const isSameClient = Boolean(
+      (candidateClientId && existingClientId && candidateClientId === existingClientId) ||
+        (candidateNif && existingNif && candidateNif === existingNif) ||
+        (candidateName && existingName && candidateName === existingName)
+    );
+
+    const isSameNum = Boolean(candidateNum && existingNum && candidateNum === existingNum);
+    const isSameTotal = candidateTotal > 0 && isSameExactAmount(candidateTotal, existingTotal);
+    const isSameDate = Boolean(candidateDate && existingDate && candidateDate === existingDate);
+    const isSameConcept = Boolean(candidateConcept && existingConcept && candidateConcept === existingConcept);
+
+    // 1. Same invoice number for the SAME client
+    if (isSameNum && isSameClient) {
       matches.push({
         existingId: existing.id,
         number: existing.number,
         clientName: existing.clientName,
         issueDate: existing.issueDate,
         totalAmount: existingTotal,
-        reason: `Mismo número de factura ("${existing.number}") ya registrado`,
+        reason: `El número de factura «${existing.number}» ya existe para este cliente`,
         duplicateInvoice: existing,
       });
       continue;
     }
 
-    // 2. Same client + exact same issue date + exact same total amount (+- 0.02 €)
-    const isSameClient =
-      (candidateClientId && existing.clientId && candidateClientId === existing.clientId) ||
-      (candidateNif && existingNif && candidateNif === existingNif) ||
-      (candidateName && existingName && candidateName === existingName);
-
-    const isSameDate = candidate.issueDate && existing.issueDate && candidate.issueDate === existing.issueDate;
-    const isSameTotal = Math.abs(candidateTotal - existingTotal) <= 0.05 && candidateTotal > 0;
-
-    if (isSameClient && isSameDate && isSameTotal) {
+    // 2. Same invoice number for a DIFFERENT client with EXACT same total amount (± 0.01 €)
+    if (isSameNum && !isSameClient && isSameTotal) {
       matches.push({
         existingId: existing.id,
         number: existing.number,
         clientName: existing.clientName,
         issueDate: existing.issueDate,
         totalAmount: existingTotal,
-        reason: `Mismo cliente en la misma fecha (${candidate.issueDate}) con el mismo importe (${formatCurrency(candidateTotal)})`,
+        reason: `El número de factura «${existing.number}» ya existe en otro cliente (${existing.clientName}) con el mismo importe (${formatCurrency(existingTotal)})`,
+        duplicateInvoice: existing,
+      });
+      continue;
+    }
+
+    // 3. Same client + exact same concept + same total amount (± 0.01 €) + same issueDate
+    if (isSameClient && isSameConcept && isSameTotal && isSameDate) {
+      matches.push({
+        existingId: existing.id,
+        number: existing.number,
+        clientName: existing.clientName,
+        issueDate: existing.issueDate,
+        totalAmount: existingTotal,
+        reason: `Mismo cliente, mismo concepto, mismo importe (${formatCurrency(candidateTotal)}) y misma fecha (${candidateDate})`,
         duplicateInvoice: existing,
       });
       continue;
@@ -364,13 +451,6 @@ function getManualEntryTotalDebit(entry: ManualJournalEntry): number {
   return round2(Number(entry.totalDebit ?? entry.totalDebe) || 0);
 }
 
-function getManualEntryAccounts(entry: ManualJournalEntry): string[] {
-  const rawLines = Array.isArray(entry.lines) ? entry.lines : [];
-  return rawLines
-    .map((l) => String(l.accountCode ?? l.account_code ?? '').trim())
-    .filter(Boolean);
-}
-
 function getManualEntryDate(entry: ManualJournalEntry): string {
   return String(entry.date || entry.entryDate || '').slice(0, 10);
 }
@@ -396,6 +476,9 @@ function conceptContainsDocumentNumber(concept: string, docNumber: string): bool
 
 /**
  * Checks whether an issued invoice duplicates a prior manual or imported journal entry.
+ * Strict zero-false-positive rules:
+ * 1) Matching invoice/document number AND exact same amount (± 0.01 €).
+ * 2) Exact same concept + exact same amount (± 0.01 €) + exact same date.
  */
 export function findCrossDuplicateJournalForIssued(
   candidate: {
@@ -403,6 +486,8 @@ export function findCrossDuplicateJournalForIssued(
     issueDate: string;
     totalAmount: number;
     clientName?: string;
+    concept?: string;
+    lines?: Array<{ description?: string | null; concept?: string | null }>;
   },
   manualEntries: ManualJournalEntry[]
 ): CrossJournalDuplicateMatch[] {
@@ -411,46 +496,46 @@ export function findCrossDuplicateJournalForIssued(
   const candNum = normalizeDocToken(candidate.invoiceNumber);
   const candDate = String(candidate.issueDate || '').slice(0, 10);
   const candTotal = round2(Number(candidate.totalAmount || 0));
+  const candConcept = extractNormalizedConcept(candidate.concept, candidate.lines);
 
   const matches: CrossJournalDuplicateMatch[] = [];
 
   for (const entry of manualEntries) {
     const entryDate = getManualEntryDate(entry);
     const entryDoc = normalizeDocToken(entry.documentNumber);
-    const entryConcept = String(entry.concept ?? '').trim();
+    const entryConceptRaw = String(entry.concept ?? '').trim();
+    const entryConcept = normalizeText(entryConceptRaw);
     const entryTotal = getManualEntryTotalDebit(entry);
-    const accounts = getManualEntryAccounts(entry);
 
-    const hasIssuedAccount = accounts.some(
-      (c) => c.startsWith('430') || c.startsWith('7')
-    );
+    const sameAmount = candTotal > 0 && isSameExactAmount(entryTotal, candTotal);
+    if (!sameAmount) continue;
 
     const sameDocNumber = Boolean(candNum && entryDoc && candNum === entryDoc);
     const docInConcept = Boolean(
-      candidate.invoiceNumber && conceptContainsDocumentNumber(entryConcept, candidate.invoiceNumber)
+      candidate.invoiceNumber && conceptContainsDocumentNumber(entryConceptRaw, candidate.invoiceNumber)
     );
     const sameDate = Boolean(candDate && entryDate && candDate === entryDate);
-    const sameAmount = candTotal > 0 && Math.abs(entryTotal - candTotal) <= 0.05;
+    const sameConcept = Boolean(candConcept && entryConcept && candConcept === entryConcept);
 
-    if (sameDocNumber || (docInConcept && (sameAmount || hasIssuedAccount))) {
+    if (sameDocNumber || docInConcept) {
       matches.push({
         entryId: entry.id,
         date: entryDate,
         documentNumber: entry.documentNumber || '',
-        concept: entryConcept,
+        concept: entryConceptRaw,
         amount: entryTotal,
         confidence: 'high',
-        reason: `Existe un asiento contable previo (${entryDate}) con el mismo nº de factura (${entry.documentNumber || candidate.invoiceNumber}).`,
+        reason: `Existe un asiento contable previo (${entryDate}) con el mismo nº de factura (${entry.documentNumber || candidate.invoiceNumber}) e importe (${formatCurrency(entryTotal)}).`,
       });
-    } else if (sameDate && sameAmount && hasIssuedAccount) {
+    } else if (sameConcept && sameDate) {
       matches.push({
         entryId: entry.id,
         date: entryDate,
         documentNumber: entry.documentNumber || '',
-        concept: entryConcept,
+        concept: entryConceptRaw,
         amount: entryTotal,
         confidence: 'medium',
-        reason: `Existe un asiento contable previo en la misma fecha (${entryDate}) con importe idéntico (${formatCurrency(entryTotal)}) en cuentas de clientes/ingresos.`,
+        reason: `Existe un asiento contable previo con el mismo concepto, importe (${formatCurrency(entryTotal)}) y fecha (${entryDate}).`,
       });
     }
   }
@@ -460,6 +545,9 @@ export function findCrossDuplicateJournalForIssued(
 
 /**
  * Checks whether a received expense invoice duplicates a prior manual or imported journal entry.
+ * Strict zero-false-positive rules:
+ * 1) Matching invoice/document number AND exact same amount (± 0.01 €).
+ * 2) Exact same concept + exact same amount (± 0.01 €) + exact same date.
  */
 export function findCrossDuplicateJournalForReceived(
   candidate: {
@@ -468,6 +556,7 @@ export function findCrossDuplicateJournalForReceived(
     accountingDate?: string;
     totalAmount: number;
     supplierName?: string;
+    concept?: string;
   },
   manualEntries: ManualJournalEntry[]
 ): CrossJournalDuplicateMatch[] {
@@ -477,48 +566,48 @@ export function findCrossDuplicateJournalForReceived(
   const candIssueDate = String(candidate.issueDate || '').slice(0, 10);
   const candAccDate = String(candidate.accountingDate || candidate.issueDate || '').slice(0, 10);
   const candTotal = round2(Number(candidate.totalAmount || 0));
+  const candConcept = normalizeText(candidate.concept);
 
   const matches: CrossJournalDuplicateMatch[] = [];
 
   for (const entry of manualEntries) {
     const entryDate = getManualEntryDate(entry);
     const entryDoc = normalizeDocToken(entry.documentNumber);
-    const entryConcept = String(entry.concept ?? '').trim();
+    const entryConceptRaw = String(entry.concept ?? '').trim();
+    const entryConcept = normalizeText(entryConceptRaw);
     const entryTotal = getManualEntryTotalDebit(entry);
-    const accounts = getManualEntryAccounts(entry);
 
-    const hasReceivedAccount = accounts.some(
-      (c) => c.startsWith('410') || c.startsWith('400') || c.startsWith('6')
-    );
+    const sameAmount = candTotal > 0 && isSameExactAmount(entryTotal, candTotal);
+    if (!sameAmount) continue;
 
     const sameDocNumber = Boolean(candNum && entryDoc && candNum === entryDoc);
     const docInConcept = Boolean(
-      candidate.invoiceNumber && conceptContainsDocumentNumber(entryConcept, candidate.invoiceNumber)
+      candidate.invoiceNumber && conceptContainsDocumentNumber(entryConceptRaw, candidate.invoiceNumber)
     );
     const sameDate = Boolean(
       entryDate && (entryDate === candIssueDate || entryDate === candAccDate)
     );
-    const sameAmount = candTotal > 0 && Math.abs(entryTotal - candTotal) <= 0.05;
+    const sameConcept = Boolean(candConcept && entryConcept && candConcept === entryConcept);
 
-    if (sameDocNumber || (docInConcept && (sameAmount || hasReceivedAccount))) {
+    if (sameDocNumber || docInConcept) {
       matches.push({
         entryId: entry.id,
         date: entryDate,
         documentNumber: entry.documentNumber || '',
-        concept: entryConcept,
+        concept: entryConceptRaw,
         amount: entryTotal,
         confidence: 'high',
-        reason: `Existe un asiento contable previo (${entryDate}) con el mismo nº de documento (${entry.documentNumber || candidate.invoiceNumber}).`,
+        reason: `Existe un asiento contable previo (${entryDate}) con el mismo nº de documento (${entry.documentNumber || candidate.invoiceNumber}) e importe (${formatCurrency(entryTotal)}).`,
       });
-    } else if (sameDate && sameAmount && hasReceivedAccount) {
+    } else if (sameConcept && sameDate) {
       matches.push({
         entryId: entry.id,
         date: entryDate,
         documentNumber: entry.documentNumber || '',
-        concept: entryConcept,
+        concept: entryConceptRaw,
         amount: entryTotal,
         confidence: 'medium',
-        reason: `Existe un asiento contable previo en la misma fecha (${entryDate}) con importe idéntico (${formatCurrency(entryTotal)}) en cuentas de proveedores/gastos.`,
+        reason: `Existe un asiento contable previo con el mismo concepto, importe (${formatCurrency(entryTotal)}) y fecha (${entryDate}).`,
       });
     }
   }
@@ -531,13 +620,13 @@ export interface DuplicateFlagsResult {
   issued: Record<string, string>;
   /** Map of ReceivedInvoice.id -> explanatory duplicate reason */
   received: Record<string, string>;
-  /** Map of journal entry id (ManualJournalEntry.id or auto-generated `entry-iss-*`/`entry-exp-*`) -> reason */
+  /** Map of journal entry id (ManualJournalEntry.id or auto-generated `entry-inv-*`/`entry-exp-*`) -> reason */
   journal: Record<string, string>;
 }
 
 /**
  * Pure scanner across issued invoices, received expenses, and manual/imported journal entries.
- * Flags all suspicious duplicates (same-type and cross-duplicates with manual entries).
+ * Flags ONLY true duplicates using strict zero-false-positive criteria.
  */
 export function detectDuplicateFlags(
   issuedInvoices: IssuedInvoice[],
@@ -563,6 +652,8 @@ export function detectDuplicateFlags(
         invoiceNumber: inv.number,
         issueDate: inv.issueDate,
         totalAmount: totals.total,
+        concept: inv.notes,
+        lines: inv.lines,
         currentInvoiceId: inv.id,
       },
       safeIssued
@@ -579,6 +670,8 @@ export function detectDuplicateFlags(
         issueDate: inv.issueDate,
         totalAmount: totals.total,
         clientName: inv.clientName,
+        concept: inv.notes,
+        lines: inv.lines,
       },
       safeManual
     );
@@ -604,9 +697,11 @@ export function detectDuplicateFlags(
 
     const expDups = findDuplicateReceivedInvoice(
       {
+        supplierId: exp.supplierId,
         supplierNif: exp.supplierNif,
         supplierName: exp.supplierName,
         invoiceNumber: exp.number,
+        concept: exp.concept,
         issueDate: exp.issueDate,
         totalAmount: expTotal,
         currentInvoiceId: exp.id,
@@ -626,6 +721,7 @@ export function detectDuplicateFlags(
         accountingDate: exp.accountingDate,
         totalAmount: expTotal,
         supplierName: exp.supplierName,
+        concept: exp.concept,
       },
       safeManual
     );
