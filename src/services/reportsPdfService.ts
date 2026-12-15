@@ -575,10 +575,16 @@ export interface GenerateAccountingReportPdfParams {
   dateTo?: string;
   mode: AccountingReportMode;
   selectedAccountCodes?: string[];
+  groupByParent3?: boolean;
   organization?: ReportOrganizationInfo;
 }
 
 export function generateAccountingReportPdf(params: GenerateAccountingReportPdfParams): jsPDF {
+  const selectedCodes = params.selectedAccountCodes || [];
+  const defaultGroupBy3 =
+    selectedCodes.length === 0 || selectedCodes.every((c) => c.trim().length <= 3);
+  const effectiveGroupByParent3 = params.groupByParent3 ?? defaultGroupBy3;
+
   const dataset = buildAccountingReportDataset({
     issuedInvoices: params.issuedInvoices,
     receivedInvoices: params.receivedInvoices,
@@ -590,6 +596,7 @@ export function generateAccountingReportPdf(params: GenerateAccountingReportPdfP
     dateTo: params.dateTo,
     mode: params.mode,
     selectedAccountCodes: params.selectedAccountCodes,
+    groupByParent3: effectiveGroupByParent3,
   });
 
   const doc = installWinAnsiTextSanitizer(new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' }));

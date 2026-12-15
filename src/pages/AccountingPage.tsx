@@ -153,6 +153,7 @@ interface AccountingPageProps {
   initialSubView?: AccountingSubView;
   initialAccountFilter?: string;
   initialSearchFilter?: string;
+  initialGroupByParent3?: boolean;
   onSubViewChange?: (subView: AccountingSubView) => void;
   onCreateManualEntry?: (entry: {
     date: string;
@@ -215,6 +216,7 @@ export function AccountingPage({
   initialSubView,
   initialAccountFilter,
   initialSearchFilter,
+  initialGroupByParent3,
   onSubViewChange,
   onCreateManualEntry,
   onUpdateManualEntry,
@@ -257,6 +259,10 @@ export function AccountingPage({
     () => initialSearchFilter || ''
   );
   const [selectedAccountCodeState, setSelectedAccountCodeState] = useState<string>('');
+  const [groupByParent3, setGroupByParent3] = useState<boolean>(() => {
+    if (typeof initialGroupByParent3 === 'boolean') return initialGroupByParent3;
+    return !(initialAccountFilter && initialAccountFilter.trim().length > 3);
+  });
 
   // Modals state
   const [isManualJournalModalOpen, setIsManualJournalModalOpen] = useState(false);
@@ -295,6 +301,9 @@ export function AccountingPage({
     if (initialAccountFilter !== undefined) {
       setLedgerAccountFilter(initialAccountFilter);
       setSelectedAccountCodeState(initialAccountFilter);
+      if (initialAccountFilter.trim().length > 3) {
+        setGroupByParent3(false);
+      }
     }
   }, [initialAccountFilter]);
 
@@ -347,13 +356,24 @@ export function AccountingPage({
       activityFilter,
       clients,
       suppliers,
+      groupByParent3,
     });
-  }, [issuedInvoices, receivedInvoices, manualEntries, selectedYear, selectedPeriod, activityFilter, clients, suppliers]);
+  }, [
+    issuedInvoices,
+    receivedInvoices,
+    manualEntries,
+    selectedYear,
+    selectedPeriod,
+    activityFilter,
+    clients,
+    suppliers,
+    groupByParent3,
+  ]);
 
   // Generate full General Ledger (Libro Mayor)
   const generalLedger = useMemo(() => {
-    return generateGeneralLedger(snapshot);
-  }, [snapshot]);
+    return generateGeneralLedger(snapshot, { groupByParent3 });
+  }, [snapshot, groupByParent3]);
 
   const ledgerComboboxAccounts = useMemo(
     () =>
@@ -1086,6 +1106,15 @@ export function AccountingPage({
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-2 rounded-xl bg-[#F5F5F7] px-3 py-2 text-[12.5px] font-medium text-[#1D1D1F] border border-black/[0.04] cursor-pointer select-none hover:bg-black/[0.05] transition-colors">
+                <input
+                  type="checkbox"
+                  checked={groupByParent3}
+                  onChange={(e) => setGroupByParent3(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded accent-[#0071E3] cursor-pointer"
+                />
+                <span>Agrupar por cuenta PGC (3 dígitos)</span>
+              </label>
               <div className="w-full sm:w-80">
                 <AccountSearchCombobox
                   value={trialAccountFilter}
@@ -1252,8 +1281,18 @@ export function AccountingPage({
               </div>
             </div>
 
-            {/* CSV Export Buttons */}
+            {/* Grouping toggle + CSV Export Buttons */}
             <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-2 rounded-xl bg-white px-3 py-2.5 text-[12.5px] font-medium text-[#1D1D1F] shadow-sm border border-black/[0.08] cursor-pointer select-none hover:bg-[#F5F5F7] transition-colors">
+                <input
+                  type="checkbox"
+                  checked={groupByParent3}
+                  onChange={(e) => setGroupByParent3(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded accent-[#0071E3] cursor-pointer"
+                />
+                <span>Agrupar por cuenta PGC (3 dígitos)</span>
+              </label>
+
               <button
                 type="button"
                 onClick={() =>

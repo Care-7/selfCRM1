@@ -46,11 +46,13 @@ export const PGC_ACCOUNT_NAMES: Record<string, string> = {
   '465': 'Remuneraciones pendientes de pago',
   '470': 'Hacienda Pública, deudora por diversos conceptos',
   '4700': 'H.P., deudora por IVA a compensar',
+  '4709': 'H.P., deudora por devolución de impuestos',
   '472': 'H.P., IVA soportado',
   '473': 'H.P., retenciones y pagos a cuenta',
   '475': 'Hacienda Pública, acreedora por conceptos fiscales',
   '4750': 'H.P., acreedora por IVA (Mod. 303)',
   '4751': 'H.P., acreedora por retenciones practicadas (Mod. 111)',
+  '4752': 'H.P., acreedora por impuesto sobre sociedades',
   '476': 'Organismos de la Seguridad Social acreedores',
   '477': 'H.P., IVA repercutido',
   '520': 'Deudas a corto plazo con entidades de crédito',
@@ -60,6 +62,8 @@ export const PGC_ACCOUNT_NAMES: Record<string, string> = {
   '572': 'Bancos e instituciones de crédito c/c',
   '600': 'Compras de mercaderías',
   '602': 'Compras de otros aprovisionamientos',
+  '608': 'Devoluciones de compras y operaciones similares',
+  '609': 'Rappels por compras',
   '621': 'Arrendamientos y cánones',
   '622': 'Reparaciones y conservación',
   '623': 'Servicios de profesionales independientes',
@@ -76,7 +80,49 @@ export const PGC_ACCOUNT_NAMES: Record<string, string> = {
   '669': 'Otros gastos financieros',
   '700': 'Ventas de mercaderías',
   '705': 'Prestaciones de servicios',
+  '708': 'Devoluciones de ventas y operaciones similares',
+  '709': 'Rappels sobre ventas',
 };
+
+/**
+ * Returns the 3-digit official PGC parent account code (stripping dots and spaces).
+ * Example: '4300106' -> '430', '572.0.0.01' -> '572', '6220002' -> '622'.
+ */
+export function getParent3AccountCode(code: string): string {
+  const clean = String(code ?? '').replace(/[\s.]+/g, '').trim();
+  if (!clean) return '';
+  return clean.length >= 3 ? clean.slice(0, 3) : clean;
+}
+
+/**
+ * Normalizes ContaSol / legacy 7+ digit subaccounts into official Spanish PGC accounts:
+ * - Strips dots and spaces ("570.0.0.00" -> "5700000").
+ * - Preserves individualized contact/personnel subaccounts intact: clients (430*),
+ *   suppliers/creditors (400*, 410*), and personnel (465*) with length > 3.
+ * - For all other general PGC accounts, preserves official 4-digit accounts in PGC_ACCOUNT_NAMES
+ *   (e.g. 4700, 4709, 4750, 4751, 4752, 5201) and otherwise normalizes to the 3-digit parent
+ *   (e.g. 5700000 -> 570, 5720001 -> 572, 6220002 -> 622, 7000002 -> 700, 2210000 -> 221).
+ */
+export function normalizeToOfficialPgcAccount(rawCode: string): string {
+  const clean = String(rawCode ?? '').replace(/[\s.]+/g, '').trim();
+  if (!clean || clean.length <= 3) return clean;
+
+  if (
+    clean.startsWith('430') ||
+    clean.startsWith('400') ||
+    clean.startsWith('410') ||
+    clean.startsWith('465')
+  ) {
+    return clean;
+  }
+
+  const prefix4 = clean.slice(0, 4);
+  if (PGC_ACCOUNT_NAMES[prefix4]) {
+    return prefix4;
+  }
+
+  return clean.slice(0, 3);
+}
 
 export function getPgcAccountName(code: string): string {
   const clean = String(code ?? '').trim();
@@ -243,13 +289,20 @@ export interface PgcTrialBalance {
   isBalanced: boolean;
 }
 
+export interface PgcProfitAndLossBreakdownItem {
+  code: string;
+  name: string;
+  amount: number;
+  subAccounts?: Array<{ code: string; name: string; amount: number }>;
+}
+
 export interface PgcProfitAndLoss {
   operatingRevenue: number;
   operatingExpenses: number;
   netOperatingProfit: number;
   netMarginPct: number;
-  revenueBreakdown: { code: string; name: string; amount: number }[];
-  expenseBreakdown: { code: string; name: string; amount: number }[];
+  revenueBreakdown: PgcProfitAndLossBreakdownItem[];
+  expenseBreakdown: PgcProfitAndLossBreakdownItem[];
 }
 
 export interface PgcBalanceSheetSubAccount {
@@ -312,6 +365,7 @@ export interface GenerateAccountingParams {
   clients?: Contact[];
   suppliers?: Contact[];
   manualEntries?: ManualJournalEntry[];
+  groupByParent3?: boolean;
 }
 
 export interface PgcLedgerMovement {
@@ -351,6 +405,7 @@ export interface PgcGeneralLedger {
 export interface GenerateLedgerOptions {
   accountCode?: string;
   search?: string;
+  groupByParent3?: boolean;
 }
 
 /**
@@ -690,11 +745,16 @@ export function generatePgcJournalEntries(
 
       const safeRawLines = Array.isArray(me.lines) ? me.lines : [];
       const lines: PgcJournalLine[] = safeRawLines.map((l) => {
-        const code = String(l?.accountCode ?? l?.account_code ?? '').trim();
-        const name = String(l?.accountName ?? l?.account_name ?? '').trim();
+        const rawCode = String(l?.accountCode ?? l?.account_code ?? '').trim();
+        const code = rawCode ? normalizeToOfficialPgcAccount(rawCode) : '';
+        const rawName = String(l?.accountName ?? l?.account_name ?? '').trim();
+        const resolvedName =
+          code && code !== rawCode && PGC_ACCOUNT_NAMES[code]
+            ? PGC_ACCOUNT_NAMES[code]
+            : rawName || (code ? getPgcAccountName(code) : '');
         return {
           accountCode: code,
-          accountName: name || (code ? getPgcAccountName(code) : ''),
+          accountName: resolvedName,
           debe: round2(Number(l?.debe ?? l?.debit) || 0),
           haber: round2(Number(l?.haber ?? l?.credit) || 0),
         };
@@ -741,20 +801,27 @@ function getYtdQuartersForPeriod(period: PgcAccountingPeriod): Array<'1T' | '2T'
   return ['1T', '2T', '3T', '4T'];
 }
 
-function buildTrialBalanceRows(entries: PgcJournalEntry[]): PgcTrialBalanceRow[] {
+function buildTrialBalanceRows(
+  entries: PgcJournalEntry[],
+  groupByParent3 = false
+): PgcTrialBalanceRow[] {
   const accountMap = new Map<string, { sumDebit: number; sumCredit: number; richName?: string }>();
 
   for (const entry of entries) {
     for (const line of entry.lines) {
-      const code = String(line.accountCode ?? '').trim();
+      const rawCode = String(line.accountCode ?? '').trim();
+      if (!rawCode) continue;
+      const code = groupByParent3 ? getParent3AccountCode(rawCode) : rawCode;
       if (!code) continue;
       const current = accountMap.get(code) || { sumDebit: 0, sumCredit: 0 };
       current.sumDebit = round2(current.sumDebit + line.debe);
       current.sumCredit = round2(current.sumCredit + line.haber);
-      // Preserve enriched contact subaccount label (e.g. "4300001 - Comunidad Alcalá") when available
-      const lineName = String(line.accountName ?? '').trim();
-      if (!current.richName && lineName && lineName.includes(' - ')) {
-        current.richName = lineName;
+      // Preserve enriched contact subaccount label (e.g. "4300001 - Comunidad Alcalá") when not grouped by 3 digits
+      if (!groupByParent3) {
+        const lineName = String(line.accountName ?? '').trim();
+        if (!current.richName && lineName && lineName.includes(' - ')) {
+          current.richName = lineName;
+        }
       }
       accountMap.set(code, current);
     }
@@ -768,13 +835,61 @@ function buildTrialBalanceRows(entries: PgcJournalEntry[]): PgcTrialBalanceRow[]
 
     return {
       accountCode: code,
-      accountName: acc.richName || getPgcAccountName(code),
+      accountName: groupByParent3 ? getPgcAccountName(code) : acc.richName || getPgcAccountName(code),
       sumDebit: acc.sumDebit,
       sumCredit: acc.sumCredit,
       debitBalance,
       creditBalance,
     };
   });
+}
+
+/**
+ * Groups an existing Trial Balance into official 3-digit parent PGC accounts, preserving strict balance.
+ */
+export function groupTrialBalanceByParent3(trialBalance: PgcTrialBalance): PgcTrialBalance {
+  const grouped = new Map<string, { sumDebit: number; sumCredit: number }>();
+
+  for (const row of trialBalance.rows) {
+    const parent3 = getParent3AccountCode(row.accountCode);
+    if (!parent3) continue;
+    const cur = grouped.get(parent3) || { sumDebit: 0, sumCredit: 0 };
+    cur.sumDebit = round2(cur.sumDebit + row.sumDebit);
+    cur.sumCredit = round2(cur.sumCredit + row.sumCredit);
+    grouped.set(parent3, cur);
+  }
+
+  const rows: PgcTrialBalanceRow[] = Array.from(grouped.keys())
+    .sort()
+    .map((code) => {
+      const acc = grouped.get(code)!;
+      const debitBalance = acc.sumDebit > acc.sumCredit ? round2(acc.sumDebit - acc.sumCredit) : 0;
+      const creditBalance = acc.sumCredit > acc.sumDebit ? round2(acc.sumCredit - acc.sumDebit) : 0;
+      return {
+        accountCode: code,
+        accountName: getPgcAccountName(code),
+        sumDebit: acc.sumDebit,
+        sumCredit: acc.sumCredit,
+        debitBalance,
+        creditBalance,
+      };
+    });
+
+  const totalDebit = round2(rows.reduce((s, r) => s + r.sumDebit, 0));
+  const totalCredit = round2(rows.reduce((s, r) => s + r.sumCredit, 0));
+  const totalDebitBalance = round2(rows.reduce((s, r) => s + r.debitBalance, 0));
+  const totalCreditBalance = round2(rows.reduce((s, r) => s + r.creditBalance, 0));
+
+  return {
+    rows,
+    totalDebit,
+    totalCredit,
+    totalDebitBalance,
+    totalCreditBalance,
+    isBalanced:
+      Math.abs(totalDebit - totalCredit) < 0.02 &&
+      Math.abs(totalDebitBalance - totalCreditBalance) < 0.02,
+  };
 }
 
 interface EpigrafeDef {
@@ -844,7 +959,7 @@ function buildPgcBalanceSheet(ytdTrialRows: PgcTrialBalanceRow[]): {
   totalClientDebitYtd: number;
   totalProvCreditYtd: number;
 } {
-  const buckets = new Map<string, PgcBalanceSheetSubAccount[]>();
+  const buckets = new Map<string, Map<string, PgcBalanceSheetSubAccount>>();
 
   const addToBucket = (
     epigrafeCode: string,
@@ -854,9 +969,22 @@ function buildPgcBalanceSheet(ytdTrialRows: PgcTrialBalanceRow[]): {
   ) => {
     const cleanAmt = round2(amount);
     if (cleanAmt === 0) return;
-    const list = buckets.get(epigrafeCode) ?? [];
-    list.push({ accountCode, accountName, amount: cleanAmt });
-    buckets.set(epigrafeCode, list);
+    let map = buckets.get(epigrafeCode);
+    if (!map) {
+      map = new Map<string, PgcBalanceSheetSubAccount>();
+      buckets.set(epigrafeCode, map);
+    }
+    const existing = map.get(accountCode);
+    if (existing) {
+      const merged = round2(existing.amount + cleanAmt);
+      if (merged === 0) {
+        map.delete(accountCode);
+      } else {
+        existing.amount = merged;
+      }
+    } else {
+      map.set(accountCode, { accountCode, accountName, amount: cleanAmt });
+    }
   };
 
   // Compute YTD net operating profit from Groups 6 & 7 (using net balances so returns/rappels 608/609/708/709 are exact)
@@ -872,195 +1000,222 @@ function buildPgcBalanceSheet(ytdTrialRows: PgcTrialBalanceRow[]): {
   );
   const ytdNetProfit = round2(ytdRevenue - ytdExpenses);
   if (ytdNetProfit !== 0) {
-    addToBucket('PN-VII', '129', 'Resultado del ejercicio (PyG acumulado)', ytdNetProfit);
+    addToBucket('PN-VII', '129', getPgcAccountName('129'), ytdNetProfit);
   }
 
-  // Track net VAT (472* vs 477*) and commercial balances for ratios
+  // Group all Balance Sheet accounts (excluding Groups 6 & 7) by 3-digit parent PGC account BEFORE classifying.
+  // This ensures subaccounts (e.g. 430xxxx, 410xxxx, 400xxxx, 570xxxx, 572xxxx) consolidate cleanly into
+  // one parent line and 410/400 never split across Activo Corriente and Pasivo Corriente.
+  const parentAggMap = new Map<string, { sumDebit: number; sumCredit: number }>();
+  for (const r of ytdTrialRows) {
+    const parent3 = getParent3AccountCode(r.accountCode);
+    if (!parent3 || parent3.startsWith('6') || parent3.startsWith('7')) continue;
+    const cur = parentAggMap.get(parent3) || { sumDebit: 0, sumCredit: 0 };
+    cur.sumDebit = round2(cur.sumDebit + r.sumDebit);
+    cur.sumCredit = round2(cur.sumCredit + r.sumCredit);
+    parentAggMap.set(parent3, cur);
+  }
+
+  // Track net VAT (472 vs 477) and commercial balances for ratios
   let sum472Net = 0;
   let sum477Net = 0;
   let totalClientDebitYtd = 0;
   let totalProvCreditYtd = 0;
 
-  for (const r of ytdTrialRows) {
-    const code = r.accountCode;
-    if (code.startsWith('6') || code.startsWith('7')) continue;
-
-    const netDebit = round2(r.debitBalance - r.creditBalance);
-    const netCredit = round2(r.creditBalance - r.debitBalance);
+  const sortedParentCodes = Array.from(parentAggMap.keys()).sort();
+  for (const code of sortedParentCodes) {
+    const agg = parentAggMap.get(code)!;
+    const netDebit = round2(agg.sumDebit - agg.sumCredit);
+    const netCredit = round2(agg.sumCredit - agg.sumDebit);
     if (netDebit === 0 && netCredit === 0) continue;
 
-    // Net VAT accounts (472* and 477*) are offset into 4700 (AC-III) or 4750 (PC-V)
-    if (code.startsWith('472')) {
+    const debitBalance = netDebit > 0 ? netDebit : 0;
+    const creditBalance = netCredit > 0 ? netCredit : 0;
+    const accountName = getPgcAccountName(code);
+
+    // Net VAT accounts (472 and 477) are offset into 470 (AC-III) or 475 (PC-V)
+    if (code === '472') {
       sum472Net = round2(sum472Net + netDebit);
       continue;
     }
-    if (code.startsWith('477')) {
+    if (code === '477') {
       sum477Net = round2(sum477Net + netCredit);
       continue;
     }
 
-    // Track 430-436 client debit & 40/41 (excl. 407) supplier credit for PMC/PMP ratios
-    if (startsWithAny(code, ['430', '431', '432', '433', '434', '435', '436']) && r.debitBalance > 0) {
-      totalClientDebitYtd = round2(totalClientDebitYtd + r.debitBalance);
+    // Account 410 (Acreedores por prestaciones de servicios) & 400 (Proveedores):
+    // Classify in Pasivo Corriente (PC-V) when net credit; ONLY if aggregated net balance is strictly debit,
+    // reclassify into Activo Corriente -> II. Existencias / Anticipos a proveedores (407) — never into AC-III.
+    if (code === '410' || code === '400') {
+      if (creditBalance > 0) {
+        addToBucket('PC-V', code, accountName, creditBalance);
+        totalProvCreditYtd = round2(totalProvCreditYtd + creditBalance);
+      } else if (debitBalance > 0) {
+        addToBucket('AC-II', '407', getPgcAccountName('407'), debitBalance);
+      }
+      continue;
     }
-    if ((code.startsWith('40') || code.startsWith('41')) && !code.startsWith('407') && r.creditBalance > 0) {
-      totalProvCreditYtd = round2(totalProvCreditYtd + r.creditBalance);
+
+    // Track 430-436 client debit & other 40/41 (excl. 407) supplier credit for PMC/PMP ratios
+    if (startsWithAny(code, ['430', '431', '432', '433', '434', '435', '436']) && debitBalance > 0) {
+      totalClientDebitYtd = round2(totalClientDebitYtd + debitBalance);
+    }
+    if ((code.startsWith('40') || code.startsWith('41')) && code !== '407' && creditBalance > 0) {
+      totalProvCreditYtd = round2(totalProvCreditYtd + creditBalance);
     }
 
     // --- ACTIVO NO CORRIENTE (A) ---
     if (startsWithAny(code, ['20', '280', '290'])) {
-      addToBucket('ANC-I', code, r.accountName, netDebit);
+      addToBucket('ANC-I', code, accountName, netDebit);
       continue;
     }
     if (startsWithAny(code, ['21', '23', '281', '291'])) {
-      addToBucket('ANC-II', code, r.accountName, netDebit);
+      addToBucket('ANC-II', code, accountName, netDebit);
       continue;
     }
     if (startsWithAny(code, ['22', '282', '292'])) {
-      addToBucket('ANC-III', code, r.accountName, netDebit);
+      addToBucket('ANC-III', code, accountName, netDebit);
       continue;
     }
     if (startsWithAny(code, ['24', '293', '294', '295'])) {
-      addToBucket('ANC-IV', code, r.accountName, netDebit);
+      addToBucket('ANC-IV', code, accountName, netDebit);
       continue;
     }
     if (startsWithAny(code, ['25', '26', '296', '297', '298'])) {
-      addToBucket('ANC-V', code, r.accountName, netDebit);
+      addToBucket('ANC-V', code, accountName, netDebit);
       continue;
     }
     if (code.startsWith('2')) {
-      // Any remaining Group 2 account (e.g. 289, 299)
-      addToBucket('ANC-II', code, r.accountName, netDebit);
+      addToBucket('ANC-II', code, accountName, netDebit);
       continue;
     }
-    if (code.startsWith('474')) {
-      if (r.debitBalance > 0) addToBucket('ANC-VI', code, r.accountName, r.debitBalance);
-      if (r.creditBalance > 0) addToBucket('PNC-IV', code, r.accountName, r.creditBalance);
+    if (code === '474') {
+      if (debitBalance > 0) addToBucket('ANC-VI', code, accountName, debitBalance);
+      if (creditBalance > 0) addToBucket('PNC-IV', code, accountName, creditBalance);
       continue;
     }
 
     // --- PATRIMONIO NETO (A) & PASIVO NO CORRIENTE (B) ---
     if (startsWithAny(code, ['100', '101', '102', '103', '104'])) {
-      addToBucket('PN-I', code, r.accountName, netCredit);
+      addToBucket('PN-I', code, accountName, netCredit);
       continue;
     }
     if (startsWithAny(code, ['108', '109'])) {
-      addToBucket('PN-IV', code, r.accountName, netCredit);
+      addToBucket('PN-IV', code, accountName, netCredit);
       continue;
     }
-    if (code.startsWith('110')) {
-      addToBucket('PN-II', code, r.accountName, netCredit);
+    if (code === '110') {
+      addToBucket('PN-II', code, accountName, netCredit);
       continue;
     }
-    if (code.startsWith('118')) {
-      addToBucket('PN-VI', code, r.accountName, netCredit);
+    if (code === '118') {
+      addToBucket('PN-VI', code, accountName, netCredit);
       continue;
     }
     if (code.startsWith('11')) {
-      addToBucket('PN-III', code, r.accountName, netCredit);
+      addToBucket('PN-III', code, accountName, netCredit);
       continue;
     }
-    if (startsWithAny(code, ['120', '121'])) {
-      addToBucket('PN-V', code, r.accountName, netCredit);
+    if (code === '120' || code === '121') {
+      addToBucket('PN-V', code, accountName, netCredit);
       continue;
     }
-    if (code.startsWith('129')) {
-      addToBucket('PN-VII', code, r.accountName, netCredit);
+    if (code === '129') {
+      addToBucket('PN-VII', code, accountName, netCredit);
       continue;
     }
-    if (code.startsWith('557')) {
-      addToBucket('PN-VIII', code, r.accountName, netCredit);
+    if (code === '557') {
+      addToBucket('PN-VIII', code, accountName, netCredit);
       continue;
     }
     if (code.startsWith('13')) {
-      addToBucket('PN-IX', code, r.accountName, netCredit);
+      addToBucket('PN-IX', code, accountName, netCredit);
       continue;
     }
     if (code.startsWith('14')) {
-      addToBucket('PNC-I', code, r.accountName, netCredit);
+      addToBucket('PNC-I', code, accountName, netCredit);
       continue;
     }
     if (code.startsWith('16')) {
-      addToBucket('PNC-III', code, r.accountName, netCredit);
+      addToBucket('PNC-III', code, accountName, netCredit);
       continue;
     }
-    if (code.startsWith('181')) {
-      addToBucket('PNC-V', code, r.accountName, netCredit);
+    if (code === '181') {
+      addToBucket('PNC-V', code, accountName, netCredit);
       continue;
     }
     if (startsWithAny(code, ['15', '17', '18'])) {
-      addToBucket('PNC-II', code, r.accountName, netCredit);
+      addToBucket('PNC-II', code, accountName, netCredit);
       continue;
     }
     if (code.startsWith('1')) {
-      // Any other Group 1 equity/reserve subaccount
-      addToBucket('PN-III', code, r.accountName, netCredit);
+      addToBucket('PN-III', code, accountName, netCredit);
       continue;
     }
-    if (code.startsWith('479')) {
-      addToBucket('PNC-IV', code, r.accountName, netCredit);
+    if (code === '479') {
+      addToBucket('PNC-IV', code, accountName, netCredit);
       continue;
     }
 
     // --- ACTIVO CORRIENTE (B) & PASIVO CORRIENTE (C) ---
     if (startsWithAny(code, ['580', '581', '582', '583', '584', '599'])) {
-      addToBucket('AC-I', code, r.accountName, netDebit);
+      addToBucket('AC-I', code, accountName, netDebit);
       continue;
     }
     if (startsWithAny(code, ['585', '586', '587', '588', '589'])) {
-      addToBucket('PC-I', code, r.accountName, netCredit);
+      addToBucket('PC-I', code, accountName, netCredit);
       continue;
     }
-    if (code.startsWith('3') || code.startsWith('407')) {
-      addToBucket('AC-II', code, r.accountName, netDebit);
+    if (code.startsWith('3') || code === '407') {
+      addToBucket('AC-II', code, accountName, netDebit);
       continue;
     }
     if (startsWithAny(code, ['437', '490', '493'])) {
-      addToBucket('AC-III', code, r.accountName, netDebit);
+      addToBucket('AC-III', code, accountName, netDebit);
       continue;
     }
     if (startsWithAny(code, ['499', '529'])) {
-      addToBucket('PC-II', code, r.accountName, netCredit);
+      addToBucket('PC-II', code, accountName, netCredit);
       continue;
     }
-    if (startsWithAny(code, ['480', '567'])) {
-      addToBucket('AC-VI', code, r.accountName, netDebit);
+    if (code === '480' || code === '567') {
+      addToBucket('AC-VI', code, accountName, netDebit);
       continue;
     }
-    if (startsWithAny(code, ['485', '568'])) {
-      addToBucket('PC-VI', code, r.accountName, netCredit);
+    if (code === '485' || code === '568') {
+      addToBucket('PC-VI', code, accountName, netCredit);
       continue;
     }
     if (code.startsWith('53') || startsWithAny(code, ['593', '594', '595'])) {
-      addToBucket('AC-IV', code, r.accountName, netDebit);
+      addToBucket('AC-IV', code, accountName, netDebit);
       continue;
     }
     if (code.startsWith('51')) {
-      addToBucket('PC-IV', code, r.accountName, netCredit);
+      addToBucket('PC-IV', code, accountName, netCredit);
       continue;
     }
-    if (code.startsWith('544')) {
-      if (r.debitBalance > 0) addToBucket('AC-III', code, r.accountName, r.debitBalance);
-      if (r.creditBalance > 0) addToBucket('PC-V', code, r.accountName, r.creditBalance);
+    if (code === '544') {
+      if (debitBalance > 0) addToBucket('AC-III', code, accountName, debitBalance);
+      if (creditBalance > 0) addToBucket('PC-V', code, accountName, creditBalance);
       continue;
     }
     if (startsWithAny(code, ['54', '559', '565', '566', '596', '597', '598'])) {
-      addToBucket('AC-V', code, r.accountName, netDebit);
+      addToBucket('AC-V', code, accountName, netDebit);
       continue;
     }
     if (startsWithAny(code, ['50', '52', '560', '561', '569'])) {
-      if (r.creditBalance > 0) addToBucket('PC-III', code, r.accountName, r.creditBalance);
-      if (r.debitBalance > 0) addToBucket('AC-V', code, r.accountName, r.debitBalance);
+      if (creditBalance > 0) addToBucket('PC-III', code, accountName, creditBalance);
+      if (debitBalance > 0) addToBucket('AC-V', code, accountName, debitBalance);
       continue;
     }
     if (startsWithAny(code, ['550', '551', '552', '554', '555', '556', '558'])) {
-      if (r.debitBalance > 0) addToBucket('AC-V', code, r.accountName, r.debitBalance);
-      if (r.creditBalance > 0) addToBucket('PC-III', code, r.accountName, r.creditBalance);
+      if (debitBalance > 0) addToBucket('AC-V', code, accountName, debitBalance);
+      if (creditBalance > 0) addToBucket('PC-III', code, accountName, creditBalance);
       continue;
     }
     if (code.startsWith('57')) {
-      if (r.debitBalance > 0) addToBucket('AC-VII', code, r.accountName, r.debitBalance);
-      if (r.creditBalance > 0) addToBucket('PC-III', code, r.accountName, r.creditBalance);
+      if (debitBalance > 0) addToBucket('AC-VII', code, accountName, debitBalance);
+      if (creditBalance > 0) addToBucket('PC-III', code, accountName, creditBalance);
       continue;
     }
     // Commercial debtors/creditors, personnel & Public Administrations (Group 4)
@@ -1072,29 +1227,32 @@ function buildPgcBalanceSheet(ytdTrialRows: PgcTrialBalanceRow[]): {
       code.startsWith('46') ||
       code.startsWith('47')
     ) {
-      if (r.debitBalance > 0) addToBucket('AC-III', code, r.accountName, r.debitBalance);
-      if (r.creditBalance > 0) addToBucket('PC-V', code, r.accountName, r.creditBalance);
+      if (debitBalance > 0) addToBucket('AC-III', code, accountName, debitBalance);
+      if (creditBalance > 0) addToBucket('PC-V', code, accountName, creditBalance);
       continue;
     }
 
     // Fallback for any non-standard account outside Groups 6 & 7
-    if (r.debitBalance > 0) addToBucket('AC-V', code, r.accountName, r.debitBalance);
-    if (r.creditBalance > 0) addToBucket('PC-III', code, r.accountName, r.creditBalance);
+    if (debitBalance > 0) addToBucket('AC-V', code, accountName, debitBalance);
+    if (creditBalance > 0) addToBucket('PC-III', code, accountName, creditBalance);
   }
 
-  // Offset VAT (472* vs 477*) into AC-III (4700) or PC-V (4750)
+  // Offset VAT (472 vs 477) into AC-III (470) or PC-V (475)
   const netVatDiff = round2(sum472Net - sum477Net);
   if (netVatDiff > 0) {
-    addToBucket('AC-III', '4700', getPgcAccountName('4700'), netVatDiff);
+    addToBucket('AC-III', '470', getPgcAccountName('470'), netVatDiff);
   } else if (netVatDiff < 0) {
-    addToBucket('PC-V', '4750', getPgcAccountName('4750'), round2(Math.abs(netVatDiff)));
+    addToBucket('PC-V', '475', getPgcAccountName('475'), round2(Math.abs(netVatDiff)));
   }
 
   const materializeMass = (defs: EpigrafeDef[]): PgcBalanceSheetItem[] => {
     const items: PgcBalanceSheetItem[] = [];
     for (const def of defs) {
-      const subAccounts = buckets.get(def.code);
-      if (!subAccounts || subAccounts.length === 0) continue;
+      const subMap = buckets.get(def.code);
+      if (!subMap || subMap.size === 0) continue;
+      const subAccounts = Array.from(subMap.values()).sort((a, b) =>
+        a.accountCode.localeCompare(b.accountCode)
+      );
       const total = round2(subAccounts.reduce((s, a) => s + a.amount, 0));
       if (total === 0) continue;
       items.push({
@@ -1196,6 +1354,7 @@ export function generateAccountingSnapshot(params: GenerateAccountingParams): Pg
     clients,
     suppliers,
     manualEntries = [],
+    groupByParent3 = false,
   } = params;
 
   const ytdQuarters = getYtdQuartersForPeriod(period);
@@ -1265,7 +1424,8 @@ export function generateAccountingSnapshot(params: GenerateAccountingParams): Pg
   );
 
   // 1. Build Trial Balance (Sumas y Saldos) for selected period
-  const trialRows = buildTrialBalanceRows(journalEntries);
+  const detailedTrialRows = buildTrialBalanceRows(journalEntries, false);
+  const trialRows = groupByParent3 ? buildTrialBalanceRows(journalEntries, true) : detailedTrialRows;
 
   const totalDebit = round2(trialRows.reduce((s, r) => s + r.sumDebit, 0));
   const totalCredit = round2(trialRows.reduce((s, r) => s + r.sumCredit, 0));
@@ -1283,9 +1443,49 @@ export function generateAccountingSnapshot(params: GenerateAccountingParams): Pg
       Math.abs(totalDebitBalance - totalCreditBalance) < 0.02,
   };
 
-  // 2. Build Profit and Loss (Pérdidas y Ganancias) using net balances (supports 608/609/708/709 returns & rebates)
-  const revenueRows = trialRows.filter((r) => r.accountCode.startsWith('7'));
-  const expenseRows = trialRows.filter((r) => r.accountCode.startsWith('6'));
+  // 2. Build Profit and Loss (Pérdidas y Ganancias) grouped cleanly by 3-digit parent PGC account
+  const revenueRows = detailedTrialRows.filter((r) => r.accountCode.startsWith('7'));
+  const expenseRows = detailedTrialRows.filter((r) => r.accountCode.startsWith('6'));
+
+  const groupPnlRowsByParent3 = (
+    rows: PgcTrialBalanceRow[],
+    isRevenue: boolean
+  ): PgcProfitAndLossBreakdownItem[] => {
+    const grouped = new Map<
+      string,
+      { amount: number; subAccounts: Array<{ code: string; name: string; amount: number }> }
+    >();
+
+    for (const r of rows) {
+      const amount = round2(
+        isRevenue ? r.creditBalance - r.debitBalance : r.debitBalance - r.creditBalance
+      );
+      if (amount === 0) continue;
+      const parent3 = getParent3AccountCode(r.accountCode);
+      const cur = grouped.get(parent3) || { amount: 0, subAccounts: [] };
+      cur.amount = round2(cur.amount + amount);
+      if (r.accountCode !== parent3) {
+        cur.subAccounts.push({
+          code: r.accountCode,
+          name: r.accountName,
+          amount,
+        });
+      }
+      grouped.set(parent3, cur);
+    }
+
+    return Array.from(grouped.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([parent3, info]) => ({
+        code: parent3,
+        name: getPgcAccountName(parent3),
+        amount: info.amount,
+        ...(info.subAccounts.length > 0
+          ? { subAccounts: info.subAccounts.sort((a, b) => a.code.localeCompare(b.code)) }
+          : {}),
+      }))
+      .filter((item) => item.amount !== 0);
+  };
 
   const operatingRevenue = round2(
     revenueRows.reduce((s, r) => s + (r.creditBalance - r.debitBalance), 0)
@@ -1302,26 +1502,14 @@ export function generateAccountingSnapshot(params: GenerateAccountingParams): Pg
     operatingExpenses,
     netOperatingProfit,
     netMarginPct,
-    revenueBreakdown: revenueRows
-      .map((r) => ({
-        code: r.accountCode,
-        name: r.accountName,
-        amount: round2(r.creditBalance - r.debitBalance),
-      }))
-      .filter((r) => r.amount !== 0),
-    expenseBreakdown: expenseRows
-      .map((r) => ({
-        code: r.accountCode,
-        name: r.accountName,
-        amount: round2(r.debitBalance - r.creditBalance),
-      }))
-      .filter((r) => r.amount !== 0),
+    revenueBreakdown: groupPnlRowsByParent3(revenueRows, true),
+    expenseBreakdown: groupPnlRowsByParent3(expenseRows, false),
   };
 
   // 3. Build Balance Sheet (Balance de Situación) on YTD cumulative entries through selected quarter
   let ytdTrialRows: PgcTrialBalanceRow[];
   if (period === 'ALL' || period === '1T') {
-    ytdTrialRows = trialRows;
+    ytdTrialRows = detailedTrialRows;
   } else {
     const ytdInputs = filterInputsByQuarters(ytdQuarters);
     const ytdEntries = generatePgcJournalEntries(
@@ -1332,7 +1520,7 @@ export function generateAccountingSnapshot(params: GenerateAccountingParams): Pg
       suppliers,
       ytdInputs.manual
     );
-    ytdTrialRows = buildTrialBalanceRows(ytdEntries);
+    ytdTrialRows = buildTrialBalanceRows(ytdEntries, false);
   }
 
   const { balanceSheet, totalClientDebitYtd, totalProvCreditYtd } =
@@ -1472,7 +1660,8 @@ export function generateGeneralLedger(
     ? snapshotOrEntries
     : snapshotOrEntries.journalEntries;
 
-  // Group lines by accountCode
+  // Group lines by accountCode (or 3-digit parent PGC account when options.groupByParent3 is enabled)
+  const groupByParent3 = Boolean(options?.groupByParent3);
   const accountLinesMap = new Map<
     string,
     { accountName: string; lines: Array<{ entry: PgcJournalEntry; line: PgcJournalLine; index: number }> }
@@ -1480,10 +1669,17 @@ export function generateGeneralLedger(
 
   for (const entry of entries) {
     entry.lines.forEach((line, index) => {
-      if (!accountLinesMap.has(line.accountCode)) {
-        accountLinesMap.set(line.accountCode, { accountName: line.accountName, lines: [] });
+      const code = groupByParent3
+        ? getParent3AccountCode(line.accountCode)
+        : line.accountCode;
+      if (!code) return;
+      if (!accountLinesMap.has(code)) {
+        accountLinesMap.set(code, {
+          accountName: groupByParent3 ? getPgcAccountName(code) : line.accountName,
+          lines: [],
+        });
       }
-      accountLinesMap.get(line.accountCode)!.lines.push({ entry, line, index });
+      accountLinesMap.get(code)!.lines.push({ entry, line, index });
     });
   }
 

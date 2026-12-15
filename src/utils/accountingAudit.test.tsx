@@ -230,7 +230,28 @@ test('AccountingPage renders ALL 6 tabs with populated and empty datasets withou
       assert.ok(htmlPopulated.includes('Extracto Cronológico'), 'Libro Mayor must render extract header');
     }
     if (tab === 'trial') {
-      assert.ok(htmlPopulated.includes('Ver ficha cliente'), 'Sumas y Saldos must render Ver ficha cliente');
+      assert.ok(
+        htmlPopulated.includes('Agrupar por cuenta PGC (3 dígitos)'),
+        'Sumas y Saldos must render 3-digit PGC grouping toggle'
+      );
+      const htmlDetailedTrial = renderToStaticMarkup(
+        React.createElement(AccountingPage, {
+          issuedInvoices: MOCK_ISSUED,
+          receivedInvoices: MOCK_RECEIVED,
+          manualEntries: MOCK_MANUAL,
+          clients: MOCK_CLIENTS,
+          suppliers: MOCK_SUPPLIERS,
+          activities: [{ id: 'act-1', name: 'Contabilidad Comunidades' }],
+          activityFilter: 'Todas las actividades',
+          initialSubView: 'trial',
+          initialGroupByParent3: false,
+          onOpenClientDashboard: () => {},
+        })
+      );
+      assert.ok(
+        htmlDetailedTrial.includes('Ver ficha cliente'),
+        'Detailed Sumas y Saldos must render Ver ficha cliente for individual 430* subaccounts'
+      );
     }
 
     // Also render completely empty dataset

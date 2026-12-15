@@ -492,3 +492,96 @@ test('detectDuplicateFlags resolves matchedEntryIds pairs for manual-vs-manual d
   assert.ok(flags.journalDetails['man-dup-b']?.matchedEntryIds.includes('dup-a'));
   assert.ok(flags.journalDetails['man-dup-b']?.matchedEntryIds.includes('man-dup-a'));
 });
+
+test('detectDuplicateFlags returns issuedDetails and receivedDetails with exact matchedIds for side-by-side comparison', () => {
+  const dupIssued: IssuedInvoice[] = [
+    {
+      id: 'iss-dup-1',
+      number: 'CEM-20-01',
+      series: 'CEM-20',
+      documentType: 'normal',
+      clientId: 'cli-1',
+      clientName: 'Comunidad Parque 20',
+      clientNif: 'H28000020',
+      activity: 'Contabilidad Comunidades',
+      issueDate: '2026-04-01',
+      dueDate: '2026-05-01',
+      lines: [{ id: 'l1', description: 'Cuota abril', quantity: 1, unitPrice: 500 }],
+      ivaRate: 21,
+      irpfRate: 0,
+      status: 'Pendiente',
+      veriFactuLocked: false,
+      taxBase: 500,
+      vatTotal: 105,
+      totalAmount: 605,
+    },
+    {
+      id: 'iss-dup-2',
+      number: 'CEM-20-01',
+      series: 'CEM-20',
+      documentType: 'normal',
+      clientId: 'cli-1',
+      clientName: 'Comunidad Parque 20',
+      clientNif: 'H28000020',
+      activity: 'Contabilidad Comunidades',
+      issueDate: '2026-04-02',
+      dueDate: '2026-05-02',
+      lines: [{ id: 'l2', description: 'Cuota abril', quantity: 1, unitPrice: 500 }],
+      ivaRate: 21,
+      irpfRate: 0,
+      status: 'Pendiente',
+      veriFactuLocked: false,
+      taxBase: 500,
+      vatTotal: 105,
+      totalAmount: 605,
+    },
+  ];
+
+  const dupReceived: ReceivedInvoice[] = [
+    {
+      id: 'rec-dup-1',
+      number: 'END-2026-77',
+      supplierId: 'sup-end',
+      supplierName: 'Endesa Energía SAU',
+      supplierNif: 'A81948077',
+      activity: 'Contabilidad Comunidades',
+      issueDate: '2026-04-10',
+      concept: 'Factura electricidad abril',
+      pgcAccountCode: '628',
+      pgcAccountName: 'Suministros',
+      baseAmount: 150,
+      ivaRate: 21,
+      status: 'Contabilizada',
+      deductible: true,
+      totalAmount: 181.5,
+    },
+    {
+      id: 'rec-dup-2',
+      number: 'END-2026-77',
+      supplierId: 'sup-end',
+      supplierName: 'Endesa Energía SAU',
+      supplierNif: 'A81948077',
+      activity: 'Contabilidad Comunidades',
+      issueDate: '2026-04-11',
+      concept: 'Factura electricidad abril',
+      pgcAccountCode: '628',
+      pgcAccountName: 'Suministros',
+      baseAmount: 150,
+      ivaRate: 21,
+      status: 'Pendiente',
+      deductible: true,
+      totalAmount: 181.5,
+    },
+  ];
+
+  const flags = detectDuplicateFlags(dupIssued, dupReceived, []);
+  assert.ok(flags.issuedDetails['iss-dup-1']);
+  assert.ok(flags.issuedDetails['iss-dup-1'].matchedIds.includes('iss-dup-1'));
+  assert.ok(flags.issuedDetails['iss-dup-1'].matchedIds.includes('iss-dup-2'));
+  assert.ok(flags.issuedDetails['iss-dup-2'].matchedIds.includes('iss-dup-1'));
+
+  assert.ok(flags.receivedDetails['rec-dup-1']);
+  assert.ok(flags.receivedDetails['rec-dup-1'].matchedIds.includes('rec-dup-1'));
+  assert.ok(flags.receivedDetails['rec-dup-1'].matchedIds.includes('rec-dup-2'));
+  assert.ok(flags.receivedDetails['rec-dup-2'].matchedIds.includes('rec-dup-1'));
+});

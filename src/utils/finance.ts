@@ -10,6 +10,7 @@ import type {
   IrpfRate,
   IssuedInvoice,
   JournalEntry,
+  ManualJournalEntry,
   MonthlyMetric,
   PeriodFilter,
   QuarterOption,
@@ -402,12 +403,100 @@ export const SPANISH_FULL_MONTHS = [
  * - Uses today's real ISO date when there are invoices/expenses in the current month (or when dataset is empty).
  * - Falls back to the most recent fiscal invoice/expense date in the active year when there are no movements in the current month yet.
  */
+function isOpeningOrClosingEntryConcept(concept?: string | null): boolean {
+  const norm = String(concept ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  return (
+    norm.includes('apertura') ||
+    norm.includes('cierre') ||
+    norm.includes('regularizacion') ||
+    norm.includes('saldo inicial')
+  );
+}
+
+function normalizeManualDocFingerprint(doc?: string | null): string {
+  return String(doc ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s._/-]/g, '');
+}
+
+function cleanAccountDigits(raw?: string | null): string {
+  return String(raw ?? '').replace(/[\s.]+/g, '').trim();
+}
+
+function matchesManualEntryActivity(
+  me: ManualJournalEntry,
+  activityFilter: ActivityFilter
+): boolean {
+  if (activityFilter === 'Todas las actividades') return true;
+  if (!me.activity && !me.activityId) return false;
+  return me.activity === activityFilter || me.activityId === activityFilter;
+}
+
+function buildNativeDocAmountKeySet(
+  issuedInvoices: IssuedInvoice[],
+  receivedInvoices: ReceivedInvoice[]
+): Set<string> {
+  const keys = new Set<string>();
+  for (const inv of issuedInvoices || []) {
+    if (!inv || inv.status === 'Borrador') continue;
+    if (inv.documentType && inv.documentType !== 'normal' && inv.documentType !== 'rectificativa') {
+      continue;
+    }
+    const docKey = normalizeManualDocFingerprint(inv.number);
+    if (!docKey) continue;
+    const t = getIssuedInvoiceTotals(inv);
+    keys.add(`${docKey}:${round2(Math.abs(t.baseImponible)).toFixed(2)}`);
+    keys.add(`${docKey}:${round2(Math.abs(t.total)).toFixed(2)}`);
+  }
+  for (const rec of receivedInvoices || []) {
+    if (!rec) continue;
+    const docKey = normalizeManualDocFingerprint(rec.number);
+    if (!docKey) continue;
+    const t = getReceivedInvoiceTotals(rec);
+    keys.add(`${docKey}:${round2(Math.abs(t.baseImponible)).toFixed(2)}`);
+    keys.add(`${docKey}:${round2(Math.abs(t.total)).toFixed(2)}`);
+  }
+  return keys;
+}
+
+function isManualEntryDuplicatingNativeDoc(
+  me: ManualJournalEntry,
+  nativeKeys: Set<string>
+): boolean {
+  if (nativeKeys.size === 0) return false;
+  const docKey = normalizeManualDocFingerprint(me.documentNumber);
+  if (!docKey) return false;
+  const safeLines = Array.isArray(me.lines) ? me.lines : [];
+  const totalDebit = round2(
+    safeLines.reduce((s, l) => s + (Number(l?.debe ?? l?.debit) || 0), 0)
+  );
+  if (nativeKeys.has(`${docKey}:${Math.abs(totalDebit).toFixed(2)}`)) return true;
+  for (const l of safeLines) {
+    const code = cleanAccountDigits(l?.accountCode ?? l?.account_code);
+    if (code.startsWith('6') || code.startsWith('7')) {
+      const amt = round2(
+        Math.abs((Number(l?.debe ?? l?.debit) || 0) - (Number(l?.haber ?? l?.credit) || 0))
+      );
+      if (amt > 0 && nativeKeys.has(`${docKey}:${amt.toFixed(2)}`)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function resolveDashboardReferenceDate(
   issuedInvoices: IssuedInvoice[],
   receivedInvoices: ReceivedInvoice[],
-  todayIso?: string
+  todayIso?: string,
+  manualEntries: ManualJournalEntry[] = []
 ): string {
-  const today = todayIso || new Date().toISOString().slice(0, 10);
+  const today = (todayIso || new Date().toISOString().slice(0, 10)).slice(0, 10);
   const currentMonth = today.slice(0, 7);
   const currentYear = today.slice(0, 4);
 
@@ -428,6 +517,22 @@ export function resolveDashboardReferenceDate(
     if (rec && rec.issueDate) {
       fiscalDates.push(rec.issueDate.slice(0, 10));
     }
+  }
+
+  const manualOperationalDates: string[] = [];
+  const manualAllDates: string[] = [];
+  for (const me of manualEntries || []) {
+    const d = String(me?.date || me?.entryDate || '').slice(0, 10);
+    if (!d || d.length < 10) continue;
+    manualAllDates.push(d);
+    if (!isOpeningOrClosingEntryConcept(me.concept)) {
+      manualOperationalDates.push(d);
+    }
+  }
+  if (manualOperationalDates.length > 0) {
+    fiscalDates.push(...manualOperationalDates);
+  } else if (manualAllDates.length > 0) {
+    fiscalDates.push(...manualAllDates);
   }
 
   if (fiscalDates.length === 0) return today;
@@ -453,7 +558,8 @@ export function calculateDashboardKPIs(
   receivedInvoices: ReceivedInvoice[],
   activityFilter: ActivityFilter,
   period: PeriodFilter,
-  referenceDate: string
+  referenceDate: string,
+  manualEntries: ManualJournalEntry[] = []
 ): DashboardKPIs {
   const activeIssued = issuedInvoices.filter(
     (inv) =>
@@ -494,6 +600,91 @@ export function calculateDashboardKPIs(
       rec.deductibleVatAmount != null ? Number(rec.deductibleVatAmount) : t.ivaAmount;
   }
 
+  // Integrate manual/imported accounting entries (Group 7 revenue, Group 6 expenses, VAT 477/472, IRPF 473)
+  // excluding opening/closing entries and skipping duplicates of native invoices/expenses
+  const safeManual = Array.isArray(manualEntries) ? manualEntries : [];
+  const nativeKeys =
+    safeManual.length > 0 ? buildNativeDocAmountKeySet(issuedInvoices, receivedInvoices) : new Set<string>();
+  const refYear = String(referenceDate || '').slice(0, 4);
+
+  let manualTreasuryBalance = 0;
+
+  for (const me of safeManual) {
+    if (!me || !matchesManualEntryActivity(me, activityFilter)) continue;
+    const entryDate = String(me.date || me.entryDate || '').slice(0, 10);
+    if (!entryDate) continue;
+    const safeLines = Array.isArray(me.lines) ? me.lines : [];
+    const duplicatesNative = isManualEntryDuplicatingNativeDoc(me, nativeKeys);
+
+    // Treasury balance (570* Caja + 572* Bancos) accumulates YTD across the active fiscal year (including opening)
+    if (!duplicatesNative && (!refYear || entryDate.startsWith(refYear))) {
+      for (const l of safeLines) {
+        const code = cleanAccountDigits(l?.accountCode ?? l?.account_code);
+        if (code.startsWith('570') || code.startsWith('572')) {
+          const debe = Number(l?.debe ?? l?.debit) || 0;
+          const haber = Number(l?.haber ?? l?.credit) || 0;
+          manualTreasuryBalance += debe - haber;
+        }
+      }
+    }
+
+    // Operational P&L and VAT from manual entries within the selected period (excluding opening/closing)
+    if (
+      duplicatesNative ||
+      isOpeningOrClosingEntryConcept(me.concept) ||
+      !isDateInPeriod(entryDate, period, referenceDate)
+    ) {
+      continue;
+    }
+
+    for (const l of safeLines) {
+      const code = cleanAccountDigits(l?.accountCode ?? l?.account_code);
+      if (!code) continue;
+      const debe = Number(l?.debe ?? l?.debit) || 0;
+      const haber = Number(l?.haber ?? l?.credit) || 0;
+
+      if (code.startsWith('7')) {
+        netRevenue += haber - debe;
+      } else if (code.startsWith('6')) {
+        deductibleExpenses += debe - haber;
+      } else if (code.startsWith('477')) {
+        ivaRepercutido += haber - debe;
+      } else if (code.startsWith('472')) {
+        ivaSoportado += debe - haber;
+      } else if (code.startsWith('473')) {
+        irpfRetenidoPorClientes += debe - haber;
+      }
+    }
+  }
+
+  // Native cash movements (collected issued - paid received) in active year
+  let nativeCashBalance = 0;
+  for (const inv of issuedInvoices || []) {
+    if (
+      inv &&
+      inv.status === 'Cobrada' &&
+      (inv.documentType === undefined ||
+        inv.documentType === 'normal' ||
+        inv.documentType === 'rectificativa') &&
+      matchesActivity(inv.activity, activityFilter) &&
+      (!refYear || (inv.paidAt || inv.issueDate || '').startsWith(refYear))
+    ) {
+      nativeCashBalance += getIssuedInvoiceTotals(inv).total;
+    }
+  }
+  for (const rec of receivedInvoices || []) {
+    if (
+      rec &&
+      rec.paymentStatus === 'paid' &&
+      matchesActivity(rec.activity, activityFilter) &&
+      (!refYear || (rec.paidAt || rec.issueDate || '').startsWith(refYear))
+    ) {
+      nativeCashBalance -= getReceivedInvoiceTotals(rec).total;
+    }
+  }
+
+  const availableTreasury = round2(nativeCashBalance + manualTreasuryBalance);
+
   netRevenue = round2(netRevenue);
   deductibleExpenses = round2(deductibleExpenses);
   const netProfit = round2(netRevenue - deductibleExpenses);
@@ -521,6 +712,7 @@ export function calculateDashboardKPIs(
     irpfForecast,
     previousNetRevenue,
     revenueTrendPct,
+    availableTreasury,
   };
 }
 
@@ -528,10 +720,13 @@ export function calculateMonthlySeries(
   issuedInvoices: IssuedInvoice[],
   receivedInvoices: ReceivedInvoice[],
   activityFilter: ActivityFilter,
-  referenceDate?: string
+  referenceDate?: string,
+  manualEntries: ManualJournalEntry[] = []
 ): MonthlyMetric[] {
+  const safeManual = Array.isArray(manualEntries) ? manualEntries : [];
   const resolvedRef =
-    referenceDate || resolveDashboardReferenceDate(issuedInvoices, receivedInvoices);
+    referenceDate ||
+    resolveDashboardReferenceDate(issuedInvoices, receivedInvoices, undefined, safeManual);
   const parts = resolvedRef.split('-').map((n) => parseInt(n, 10));
   const now = new Date();
   const refYear = Number.isFinite(parts[0]) ? parts[0] : now.getFullYear();
@@ -549,40 +744,59 @@ export function calculateMonthlySeries(
     months.push({ monthKey, label: SPANISH_SHORT_MONTHS[m] });
   }
 
-  return months.map(({ monthKey, label }) => {
-    const ingresos = round2(
-      issuedInvoices
-        .filter(
-          (inv) =>
-            (inv.documentType === undefined ||
-              inv.documentType === 'normal' ||
-              inv.documentType === 'rectificativa') &&
-            inv.status !== 'Borrador' &&
-            matchesActivity(inv.activity, activityFilter) &&
-            inv.issueDate.startsWith(monthKey)
-        )
-        .reduce((sum, inv) => sum + getIssuedInvoiceTotals(inv).baseImponible, 0)
-    );
+  const nativeKeys =
+    safeManual.length > 0 ? buildNativeDocAmountKeySet(issuedInvoices, receivedInvoices) : new Set<string>();
 
-    const gastos = round2(
-      receivedInvoices
-        .filter(
-          (rec) =>
-            matchesActivity(rec.activity, activityFilter) &&
-            rec.issueDate.startsWith(monthKey)
-        )
-        .reduce(
-          (sum, rec) =>
-            sum + (rec.deductibleExpenseAmount != null ? Number(rec.deductibleExpenseAmount) : rec.baseAmount),
-          0
-        )
-    );
+  return months.map(({ monthKey, label }) => {
+    let ingresos = issuedInvoices
+      .filter(
+        (inv) =>
+          (inv.documentType === undefined ||
+            inv.documentType === 'normal' ||
+            inv.documentType === 'rectificativa') &&
+          inv.status !== 'Borrador' &&
+          matchesActivity(inv.activity, activityFilter) &&
+          inv.issueDate.startsWith(monthKey)
+      )
+      .reduce((sum, inv) => sum + getIssuedInvoiceTotals(inv).baseImponible, 0);
+
+    let gastos = receivedInvoices
+      .filter(
+        (rec) =>
+          matchesActivity(rec.activity, activityFilter) &&
+          rec.issueDate.startsWith(monthKey)
+      )
+      .reduce(
+        (sum, rec) =>
+          sum + (rec.deductibleExpenseAmount != null ? Number(rec.deductibleExpenseAmount) : rec.baseAmount),
+        0
+      );
+
+    for (const me of safeManual) {
+      if (!me || !matchesManualEntryActivity(me, activityFilter)) continue;
+      const entryDate = String(me.date || me.entryDate || '').slice(0, 10);
+      if (!entryDate.startsWith(monthKey)) continue;
+      if (isOpeningOrClosingEntryConcept(me.concept)) continue;
+      if (isManualEntryDuplicatingNativeDoc(me, nativeKeys)) continue;
+
+      for (const l of Array.isArray(me.lines) ? me.lines : []) {
+        const code = cleanAccountDigits(l?.accountCode ?? l?.account_code);
+        if (!code) continue;
+        const debe = Number(l?.debe ?? l?.debit) || 0;
+        const haber = Number(l?.haber ?? l?.credit) || 0;
+        if (code.startsWith('7')) {
+          ingresos += haber - debe;
+        } else if (code.startsWith('6')) {
+          gastos += debe - haber;
+        }
+      }
+    }
 
     return {
       monthKey,
       label,
-      ingresos,
-      gastos,
+      ingresos: round2(ingresos),
+      gastos: round2(gastos),
     };
   });
 }

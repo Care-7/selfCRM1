@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BarChart,
   Bar,
@@ -12,6 +12,7 @@ import { ArrowUpRight, CalendarClock, ChevronRight, ArrowUpDown } from 'lucide-r
 import type {
   ActivityFilter,
   IssuedInvoice,
+  ManualJournalEntry,
   NavSection,
   PeriodFilter,
   ReceivedInvoice,
@@ -40,6 +41,7 @@ type DashboardInvoiceSortField = 'number' | 'issueDate' | 'clientName' | 'total'
 interface DashboardPageProps {
   issuedInvoices: IssuedInvoice[];
   receivedInvoices: ReceivedInvoice[];
+  manualEntries?: ManualJournalEntry[];
   activityFilter: ActivityFilter;
   period: PeriodFilter;
   onChangePeriod: (period: PeriodFilter) => void;
@@ -50,9 +52,9 @@ interface DashboardPageProps {
 }
 
 const PERIOD_OPTIONS: { value: PeriodFilter; label: string }[] = [
-  { value: 'month', label: 'Este mes' },
-  { value: 'quarter', label: 'Este trimestre' },
-  { value: 'year', label: 'Año actual' },
+  { value: 'month', label: 'Mes actual' },
+  { value: 'quarter', label: 'Trimestre' },
+  { value: 'year', label: 'Acumulado Ejercicio' },
 ];
 
 interface CustomTooltipProps {
@@ -93,6 +95,7 @@ function RevenueChartTooltip({ active, payload, label }: CustomTooltipProps) {
 export function DashboardPage({
   issuedInvoices,
   receivedInvoices,
+  manualEntries = [],
   activityFilter,
   period,
   onChangePeriod,
@@ -113,14 +116,49 @@ export function DashboardPage({
     }
   };
 
-  const referenceDate = useMemo(
-    () => resolveDashboardReferenceDate(issuedInvoices, receivedInvoices),
-    [issuedInvoices, receivedInvoices]
-  );
+  // Detect available years with activity (invoices, expenses, or manual/imported accounting entries)
+  const availableYears = useMemo(() => {
+    const years = new Set<number>();
+    const addYear = (rawDate?: string | null) => {
+      if (!rawDate) return;
+      const y = parseInt(String(rawDate).slice(0, 4), 10);
+      if (Number.isInteger(y) && y >= 2000 && y <= 2100) {
+        years.add(y);
+      }
+    };
+    for (const inv of issuedInvoices || []) addYear(inv?.issueDate);
+    for (const rec of receivedInvoices || []) addYear(rec?.accountingDate || rec?.issueDate);
+    for (const me of manualEntries || []) addYear(me?.date || me?.entryDate);
+    if (years.size === 0) {
+      years.add(new Date().getFullYear());
+    }
+    return Array.from(years).sort((a, b) => b - a);
+  }, [issuedInvoices, receivedInvoices, manualEntries]);
+
+  const [selectedYear, setSelectedYear] = useState<number>(() => availableYears[0] ?? new Date().getFullYear());
+  const [hasManualYearSelection, setHasManualYearSelection] = useState(false);
+
+  useEffect(() => {
+    if (!hasManualYearSelection && availableYears.length > 0 && !availableYears.includes(selectedYear)) {
+      setSelectedYear(availableYears[0]);
+    }
+  }, [availableYears, selectedYear, hasManualYearSelection]);
+
+  const referenceDate = useMemo(() => {
+    const yearPrefix = `${selectedYear}-`;
+    const yearIssued = (issuedInvoices || []).filter((i) => i?.issueDate?.startsWith(yearPrefix));
+    const yearReceived = (receivedInvoices || []).filter((r) => r?.issueDate?.startsWith(yearPrefix));
+    const yearManual = (manualEntries || []).filter((m) =>
+      String(m?.date || m?.entryDate || '').startsWith(yearPrefix)
+    );
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayForYear = todayIso.startsWith(yearPrefix) ? todayIso : `${selectedYear}-12-31`;
+    return resolveDashboardReferenceDate(yearIssued, yearReceived, todayForYear, yearManual);
+  }, [issuedInvoices, receivedInvoices, manualEntries, selectedYear]);
 
   const periodSubtitle = useMemo(() => {
     const [yStr, mStr] = referenceDate.split('-');
-    const year = parseInt(yStr || String(new Date().getFullYear()), 10);
+    const year = parseInt(yStr || String(selectedYear), 10);
     const month = parseInt(mStr || String(new Date().getMonth() + 1), 10);
     const quarterNum = Math.ceil(Math.max(1, Math.min(12, month)) / 3);
     if (period === 'month') {
@@ -131,7 +169,7 @@ export function DashboardPage({
       return `${quarterNum}º Trimestre ${year}`;
     }
     return `Ejercicio ${year}`;
-  }, [referenceDate, period]);
+  }, [referenceDate, period, selectedYear]);
 
   const kpis = useMemo(
     () =>
@@ -140,9 +178,10 @@ export function DashboardPage({
         receivedInvoices,
         activityFilter,
         period,
-        referenceDate
+        referenceDate,
+        manualEntries
       ),
-    [issuedInvoices, receivedInvoices, activityFilter, period, referenceDate]
+    [issuedInvoices, receivedInvoices, activityFilter, period, referenceDate, manualEntries]
   );
 
   const monthlySeries = useMemo(
@@ -151,9 +190,10 @@ export function DashboardPage({
         issuedInvoices,
         receivedInvoices,
         activityFilter,
-        referenceDate
+        referenceDate,
+        manualEntries
       ),
-    [issuedInvoices, receivedInvoices, activityFilter, referenceDate]
+    [issuedInvoices, receivedInvoices, activityFilter, referenceDate, manualEntries]
   );
 
   const taxSummary = useMemo(
@@ -242,6 +282,28 @@ export function DashboardPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {/* Discreet Fiscal Year Selector */}
+          <div className="flex items-center gap-1.5 bg-black/[0.045] rounded-xl p-1 text-[13px]">
+            <label htmlFor="dashboard-year" className="sr-only">
+              Ejercicio Fiscal
+            </label>
+            <select
+              id="dashboard-year"
+              value={selectedYear}
+              onChange={(e) => {
+                setHasManualYearSelection(true);
+                setSelectedYear(Number(e.target.value));
+              }}
+              aria-label="Seleccionar ejercicio fiscal del Dashboard"
+              className="bg-transparent font-medium text-[#1D1D1F] px-2.5 py-1 focus:outline-none cursor-pointer tabular-nums"
+            >
+              {availableYears.map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr}
+                </option>
+              ))}
+            </select>
+          </div>
           <SegmentedControl
             options={PERIOD_OPTIONS}
             value={period}
@@ -296,6 +358,14 @@ export function DashboardPage({
           </p>
           <p className="mt-3 text-[12px] text-[#6E6E73] tabular-nums">
             Margen operativo del <span className="font-medium text-[#1D1D1F]">{formatDecimalES(kpis.profitMarginPct, 1)}%</span>
+            {typeof kpis.availableTreasury === 'number' && kpis.availableTreasury !== 0 && (
+              <span className="block mt-1 text-[11.5px] text-[#6E6E73]">
+                Tesorería (570+572):{' '}
+                <strong className="font-semibold text-[#1D1D1F]">
+                  {formatCurrency(kpis.availableTreasury)}
+                </strong>
+              </span>
+            )}
           </p>
         </div>
 
@@ -387,9 +457,11 @@ export function DashboardPage({
 
       {/* Cashflow & Tax Reserve Forecast Card */}
       <CashflowTaxForecastCard
+        key={`cashflow-${selectedYear}`}
         issuedInvoices={issuedInvoices}
         receivedInvoices={receivedInvoices}
         activityFilter={activityFilter}
+        defaultYear={selectedYear}
       />
 
       {/* Lower Two-Column Grid: Próximas obligaciones fiscales + Últimas facturas */}

@@ -433,6 +433,7 @@ export function AccountingReportPdfModal({
   const [dateTo, setDateTo] = useState(`${defaultYear}-12-31`);
   const [mode, setMode] = useState<AccountingReportMode>('mayor');
   const [selectedAccounts, setSelectedAccounts] = useState<Array<{ code: string; name: string }>>([]);
+  const [groupByParent3, setGroupByParent3] = useState(true);
   const [comboboxKey, setComboboxKey] = useState(0);
   const [isGenerating, setIsGenerating] = useState(false);
 
@@ -451,6 +452,7 @@ export function AccountingReportPdfModal({
         dateTo: dateTo || undefined,
         mode,
         selectedAccountCodes: selectedCodes,
+        groupByParent3,
       }),
     [
       issuedInvoices,
@@ -463,6 +465,7 @@ export function AccountingReportPdfModal({
       dateTo,
       mode,
       selectedCodes,
+      groupByParent3,
     ]
   );
 
@@ -471,6 +474,9 @@ export function AccountingReportPdfModal({
   const handleAddAccount = (code: string, name: string) => {
     const clean = code.trim();
     if (!clean) return;
+    if (clean.length > 3) {
+      setGroupByParent3(false);
+    }
     setSelectedAccounts((prev) => {
       if (prev.some((a) => a.code.toLowerCase() === clean.toLowerCase())) return prev;
       return [...prev, { code: clean, name: name || clean }];
@@ -497,6 +503,7 @@ export function AccountingReportPdfModal({
         dateTo: dateTo || undefined,
         mode,
         selectedAccountCodes: selectedCodes,
+        groupByParent3,
         organization,
       });
       onClose();
@@ -595,6 +602,15 @@ export function AccountingReportPdfModal({
                 Balance Sumas y Saldos
               </button>
             </div>
+            <label className="mt-2.5 inline-flex items-center gap-2 text-[12.5px] font-medium text-[#1D1D1F] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={groupByParent3}
+                onChange={(e) => setGroupByParent3(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-[#0071E3] cursor-pointer"
+              />
+              <span>Agrupar cuentas PGC por cuenta padre (3 dígitos)</span>
+            </label>
           </div>
 
           <div className="space-y-2">

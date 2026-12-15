@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Search,
@@ -17,8 +17,10 @@ import {
   Pencil,
   ArrowUpDown,
   Trash2,
+  Eye,
+  X,
 } from 'lucide-react';
-import { downloadInvoicePdf } from '../services/invoicePdfService';
+import { downloadInvoicePdf, generateInvoicePdf } from '../services/invoicePdfService';
 import type {
   ActivityFilter,
   Contact,
@@ -68,6 +70,7 @@ interface InvoicesPageProps {
   onSelectReceivedInvoice?: (invoice: ReceivedInvoice) => void;
   onDuplicateInvoice?: (invoice: IssuedInvoice) => void;
   onDeleteIssuedInvoice?: (invoice: IssuedInvoice) => Promise<void> | void;
+  onDeleteReceivedInvoice?: (expense: ReceivedInvoice) => Promise<void> | void;
   onOpenClientDashboard?: (client: Contact) => void;
 }
 
@@ -101,6 +104,7 @@ export function InvoicesPage({
   onSelectReceivedInvoice,
   onDuplicateInvoice,
   onDeleteIssuedInvoice,
+  onDeleteReceivedInvoice,
   onOpenClientDashboard,
 }: InvoicesPageProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -111,13 +115,149 @@ export function InvoicesPage({
   const [chainStatus, setChainStatus] = useState<ChainVerificationResult | null>(null);
   const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
   const [deletingInvoiceId, setDeletingInvoiceId] = useState<string | null>(null);
+  const [deletingReceivedId, setDeletingReceivedId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isInvoicesPdfModalOpen, setIsInvoicesPdfModalOpen] = useState(false);
+  const [invoiceDuplicateCompare, setInvoiceDuplicateCompare] = useState<{
+    kind: 'issued' | 'received';
+    focusId: string;
+    ids: string[];
+    reason: string;
+  } | null>(null);
+  const duplicateCompareRef = useRef<HTMLDivElement | null>(null);
+  const [pdfPreviewState, setPdfPreviewState] = useState<{
+    invoice: IssuedInvoice;
+    blobUrl: string;
+  } | null>(null);
 
   const duplicateFlags = useMemo(
     () => detectDuplicateFlags(issuedInvoices, receivedInvoices, manualEntries),
     [issuedInvoices, receivedInvoices, manualEntries]
   );
+
+  // Revoke PDF blob URL cleanly on change/unmount
+  useEffect(() => {
+    return () => {
+      if (pdfPreviewState?.blobUrl) {
+        URL.revokeObjectURL(pdfPreviewState.blobUrl);
+      }
+    };
+  }, [pdfPreviewState]);
+
+  const handleClosePdfPreview = () => {
+    setPdfPreviewState((prev) => {
+      if (prev?.blobUrl) URL.revokeObjectURL(prev.blobUrl);
+      return null;
+    });
+  };
+
+  const handlePreviewInvoicePdf = (inv: IssuedInvoice) => {
+    const doc = generateInvoicePdf(inv, {
+      verifactuEnabled: veriFactuEnabled,
+      organizationName: organizationInfo?.name,
+      organizationTaxId: organizationInfo?.taxId,
+      organizationAddress: organizationInfo?.address,
+      organizationEmail: organizationInfo?.email,
+    });
+    const pdfBlob = doc.output('blob');
+    const blobUrl = URL.createObjectURL(pdfBlob);
+    setPdfPreviewState((prev) => {
+      if (prev?.blobUrl) URL.revokeObjectURL(prev.blobUrl);
+      return { invoice: inv, blobUrl };
+    });
+  };
+
+  const handleOpenIssuedDuplicateCompare = (inv: IssuedInvoice) => {
+    const detail = duplicateFlags.issuedDetails[inv.id];
+    const reason = detail?.reason || duplicateFlags.issued[inv.id] || 'Posible factura duplicada.';
+    const rawIds = detail?.matchedIds ?? [inv.id];
+    const orderedIds = [inv.id, ...rawIds.filter((id) => id !== inv.id)];
+    setInvoiceDuplicateCompare({
+      kind: 'issued',
+      focusId: inv.id,
+      ids: orderedIds,
+      reason,
+    });
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        duplicateCompareRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 40);
+    }
+  };
+
+  const handleOpenReceivedDuplicateCompare = (rec: ReceivedInvoice) => {
+    const detail = duplicateFlags.receivedDetails[rec.id];
+    const reason = detail?.reason || duplicateFlags.received[rec.id] || 'Posible gasto duplicado.';
+    const rawIds = detail?.matchedIds ?? [rec.id];
+    const orderedIds = [rec.id, ...rawIds.filter((id) => id !== rec.id)];
+    setInvoiceDuplicateCompare({
+      kind: 'received',
+      focusId: rec.id,
+      ids: orderedIds,
+      reason,
+    });
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        duplicateCompareRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 40);
+    }
+  };
+
+  const comparedIssuedInvoices = useMemo(() => {
+    if (!invoiceDuplicateCompare || invoiceDuplicateCompare.kind !== 'issued') return [];
+    const byId = new Map(issuedInvoices.map((i) => [i.id, i]));
+    return invoiceDuplicateCompare.ids
+      .map((id) => byId.get(id))
+      .filter((i): i is IssuedInvoice => Boolean(i));
+  }, [invoiceDuplicateCompare, issuedInvoices]);
+
+  const comparedReceivedInvoices = useMemo(() => {
+    if (!invoiceDuplicateCompare || invoiceDuplicateCompare.kind !== 'received') return [];
+    const byId = new Map(receivedInvoices.map((r) => [r.id, r]));
+    return invoiceDuplicateCompare.ids
+      .map((id) => byId.get(id))
+      .filter((r): r is ReceivedInvoice => Boolean(r));
+  }, [invoiceDuplicateCompare, receivedInvoices]);
+
+  useEffect(() => {
+    if (!invoiceDuplicateCompare) return;
+    if (
+      invoiceDuplicateCompare.kind === 'issued' &&
+      comparedIssuedInvoices.length === 0
+    ) {
+      setInvoiceDuplicateCompare(null);
+    }
+    if (
+      invoiceDuplicateCompare.kind === 'received' &&
+      comparedReceivedInvoices.length === 0
+    ) {
+      setInvoiceDuplicateCompare(null);
+    }
+  }, [invoiceDuplicateCompare, comparedIssuedInvoices.length, comparedReceivedInvoices.length]);
+
+  const handleQuickDeleteReceived = async (rec: ReceivedInvoice) => {
+    if (!onDeleteReceivedInvoice) return;
+    const totals = getReceivedInvoiceTotals(rec);
+    const confirmed = window.confirm(
+      `¿Estás seguro de eliminar el gasto ${rec.number} (${rec.supplierName}) por importe de ${formatCurrency(totals.total)}?\n\nEsta acción actualizará automáticamente Contabilidad, Ficha 360º e Impuestos.`
+    );
+    if (!confirmed) return;
+
+    try {
+      setDeleteError(null);
+      setDeletingReceivedId(rec.id);
+      await onDeleteReceivedInvoice(rec);
+      setInvoiceDuplicateCompare((prev) => {
+        if (!prev || prev.kind !== 'received') return prev;
+        const remaining = prev.ids.filter((id) => id !== rec.id);
+        return remaining.length >= 2 ? { ...prev, ids: remaining } : null;
+      });
+    } catch (err: any) {
+      setDeleteError(err?.message || 'No se pudo eliminar el gasto.');
+    } finally {
+      setDeletingReceivedId(null);
+    }
+  };
 
   const handleSort = (field: InvoiceSortField) => {
     if (sortField === field) {
@@ -164,6 +304,11 @@ export function InvoicesPage({
       setDeleteError(null);
       setDeletingInvoiceId(inv.id);
       await onDeleteIssuedInvoice(inv);
+      setInvoiceDuplicateCompare((prev) => {
+        if (!prev || prev.kind !== 'issued') return prev;
+        const remaining = prev.ids.filter((id) => id !== inv.id);
+        return remaining.length >= 2 ? { ...prev, ids: remaining } : null;
+      });
     } catch (err: any) {
       setDeleteError(err?.message || 'No se pudo eliminar el documento.');
     } finally {
@@ -503,6 +648,349 @@ export function InvoicesPage({
         </div>
       )}
 
+      {/* Side-by-Side Duplicate Comparison Panel */}
+      {invoiceDuplicateCompare &&
+        ((invoiceDuplicateCompare.kind === 'issued' && comparedIssuedInvoices.length > 0) ||
+          (invoiceDuplicateCompare.kind === 'received' && comparedReceivedInvoices.length > 0)) && (
+          <section
+            ref={duplicateCompareRef}
+            aria-label="Comparación en paralelo de documentos duplicados"
+            className="rounded-2xl border-2 border-[#F59E0B]/60 bg-[#FFFDF5] p-5 shadow-[0_6px_24px_rgba(245,158,11,0.10)] space-y-4"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#FEF3C7] text-[#B45309]">
+                  <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="text-[15px] font-semibold text-[#92400E]">
+                    Comparativa en paralelo ·{' '}
+                    {invoiceDuplicateCompare.kind === 'issued'
+                      ? `${comparedIssuedInvoices.length} ${comparedIssuedInvoices.length === 1 ? 'factura emitida' : 'facturas emitidas'}`
+                      : `${comparedReceivedInvoices.length} ${comparedReceivedInvoices.length === 1 ? 'gasto recibido' : 'gastos recibidos'}`}
+                  </h2>
+                  <p className="text-[12.5px] text-[#78350F] mt-0.5 leading-relaxed">
+                    {invoiceDuplicateCompare.reason}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInvoiceDuplicateCompare(null)}
+                className="inline-flex items-center gap-1 rounded-xl bg-white border border-black/[0.08] px-3 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.04] transition-colors shrink-0"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Cerrar comparativa</span>
+              </button>
+            </div>
+
+            {invoiceDuplicateCompare.kind === 'issued' ? (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {comparedIssuedInvoices.map((inv, idx) => {
+                  const totals = getIssuedInvoiceTotals(inv);
+                  const isFocus = inv.id === invoiceDuplicateCompare.focusId;
+                  const cardLabel = `Factura ${String.fromCharCode(65 + idx)}`;
+                  return (
+                    <div
+                      key={inv.id}
+                      className={`rounded-2xl bg-white p-4 border shadow-[0_1px_3px_rgba(0,0,0,0.04)] flex flex-col justify-between gap-4 ${
+                        isFocus ? 'border-[#F59E0B] ring-1 ring-[#F59E0B]/30' : 'border-black/[0.07]'
+                      }`}
+                    >
+                      <div className="space-y-3">
+                        <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-black/[0.05]">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="inline-flex items-center rounded-md bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-semibold text-[#92400E]">
+                                {cardLabel}
+                              </span>
+                              <span className="font-mono text-[14px] font-semibold text-[#1D1D1F]">
+                                {inv.number}
+                              </span>
+                              {isFocus && (
+                                <span className="text-[11px] font-medium text-[#6E6E73]">
+                                  (Seleccionada)
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[12px] text-[#6E6E73] mt-1 tabular-nums">
+                              Emisión: <strong className="text-[#1D1D1F]">{formatDateES(inv.issueDate)}</strong>
+                              {inv.dueDate ? ` · Vencimiento: ${formatDateES(inv.dueDate)}` : ''}
+                            </p>
+                          </div>
+                          <StatusBadge
+                            label={inv.status}
+                            tone={
+                              inv.status === 'Cobrada'
+                                ? 'success'
+                                : inv.status === 'Pendiente'
+                                ? 'warning'
+                                : 'neutral'
+                            }
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 text-[12.5px]">
+                          <div>
+                            <span className="block text-[11px] text-[#86868B]">Cliente</span>
+                            <span className="font-medium text-[#1D1D1F]">{inv.clientName || '—'}</span>
+                          </div>
+                          <div>
+                            <span className="block text-[11px] text-[#86868B]">NIF / CIF</span>
+                            <span className="font-mono text-[#1D1D1F]">{inv.clientNif || '—'}</span>
+                          </div>
+                          <div>
+                            <span className="block text-[11px] text-[#86868B]">Actividad</span>
+                            <span className="text-[#1D1D1F]">{inv.activity || '—'}</span>
+                          </div>
+                          <div>
+                            <span className="block text-[11px] text-[#86868B]">Método de pago</span>
+                            <span className="text-[#1D1D1F]">{inv.paymentMethod || 'Sin especificar'}</span>
+                          </div>
+                        </div>
+
+                        {/* Lines / Concepts */}
+                        <div className="rounded-xl bg-[#F5F5F7]/80 p-3 space-y-1.5 border border-black/[0.04]">
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#6E6E73]">
+                            Conceptos ({inv.lines?.length || 0})
+                          </p>
+                          {inv.lines && inv.lines.length > 0 ? (
+                            <ul className="space-y-1 text-[12px] text-[#1D1D1F]">
+                              {inv.lines.slice(0, 4).map((line, lIdx) => (
+                                <li
+                                  key={line.id || lIdx}
+                                  className="flex items-center justify-between gap-2"
+                                >
+                                  <span className="truncate">
+                                    {line.quantity} × {line.description || line.concept || 'Concepto'}
+                                  </span>
+                                  <span className="tabular-nums font-medium shrink-0">
+                                    {formatCurrency(
+                                      line.taxBase != null
+                                        ? line.taxBase
+                                        : Number(line.quantity || 0) * Number(line.unitPrice || 0)
+                                    )}
+                                  </span>
+                                </li>
+                              ))}
+                              {inv.lines.length > 4 && (
+                                <li className="text-[11px] text-[#6E6E73]">
+                                  +{inv.lines.length - 4} líneas adicionales
+                                </li>
+                              )}
+                            </ul>
+                          ) : (
+                            <p className="text-[12px] text-[#6E6E73] italic">
+                              {inv.notes || 'Sin desglose de líneas'}
+                            </p>
+                          )}
+                        </div>
+
+                        {/* Fiscal Totals */}
+                        <div className="grid grid-cols-4 gap-2 rounded-xl bg-[#FBFBFD] px-3 py-2.5 border border-black/[0.04] text-[12px] tabular-nums">
+                          <div>
+                            <span className="block text-[10.5px] text-[#86868B]">Base</span>
+                            <span className="font-medium text-[#1D1D1F]">
+                              {formatCurrency(totals.baseImponible)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[10.5px] text-[#86868B]">IVA ({inv.ivaRate}%)</span>
+                            <span className="font-medium text-[#1D1D1F]">
+                              {formatCurrency(totals.ivaAmount)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[10.5px] text-[#86868B]">IRPF ({inv.irpfRate}%)</span>
+                            <span className="font-medium text-[#1D1D1F]">
+                              {totals.irpfAmount !== 0 ? `-${formatCurrency(Math.abs(totals.irpfAmount))}` : '0,00 €'}
+                            </span>
+                          </div>
+                          <div className="text-right">
+                            <span className="block text-[10.5px] text-[#86868B]">Total</span>
+                            <span className="font-semibold text-[#1D1D1F]">
+                              {formatCurrency(totals.total)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-black/[0.05]">
+                        <button
+                          type="button"
+                          onClick={() => onSelectIssuedInvoice(inv)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5F5F7] px-3 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.07] transition-colors"
+                        >
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Editar</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePreviewInvoicePdf(inv)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0071E3]/[0.09] px-3 py-1.5 text-[12px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.18] transition-colors"
+                        >
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Previsualizar PDF</span>
+                        </button>
+                        {onDeleteIssuedInvoice && (
+                          <button
+                            type="button"
+                            disabled={deletingInvoiceId === inv.id}
+                            onClick={() => handleQuickDeleteIssued(inv)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFF2F2] border border-[#FFB8B8] px-3 py-1.5 text-[12px] font-semibold text-[#C92A2A] hover:bg-[#FFE3E3] transition-colors disabled:opacity-50"
+                          >
+                            {deletingInvoiceId === inv.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span>Eliminar duplicado</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {comparedReceivedInvoices.map((rec, idx) => {
+                  const totals = getReceivedInvoiceTotals(rec);
+                  const isFocus = rec.id === invoiceDuplicateCompare.focusId;
+                  const cardLabel = `Gasto ${String.fromCharCode(65 + idx)}`;
+                  return (
+                    <div
+                      key={rec.id}
+                      className={`rounded-2xl bg-white p-4 border shadow-[0_1px_3px_rgba(0,0,0,0.04)] flex flex-col justify-between gap-4 ${
+                        isFocus ? 'border-[#F59E0B] ring-1 ring-[#F59E0B]/30' : 'border-black/[0.07]'
+                      }`}
+                    >
+                      <div className="space-y-3">
+                        <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-black/[0.05]">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="inline-flex items-center rounded-md bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-semibold text-[#92400E]">
+                                {cardLabel}
+                              </span>
+                              <span className="font-mono text-[14px] font-semibold text-[#1D1D1F]">
+                                {rec.number}
+                              </span>
+                              {isFocus && (
+                                <span className="text-[11px] font-medium text-[#6E6E73]">
+                                  (Seleccionado)
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[12px] text-[#6E6E73] mt-1 tabular-nums">
+                              Emisión: <strong className="text-[#1D1D1F]">{formatDateES(rec.issueDate)}</strong>
+                              {rec.accountingDate && rec.accountingDate !== rec.issueDate
+                                ? ` · Contable: ${formatDateES(rec.accountingDate)}`
+                                : ''}
+                            </p>
+                          </div>
+                          <StatusBadge
+                            label={rec.paymentStatus === 'paid' ? 'Pagado' : rec.status}
+                            tone={
+                              rec.paymentStatus === 'paid' || rec.status === 'Contabilizada'
+                                ? 'success'
+                                : 'warning'
+                            }
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 text-[12.5px]">
+                          <div>
+                            <span className="block text-[11px] text-[#86868B]">Proveedor</span>
+                            <span className="font-medium text-[#1D1D1F]">{rec.supplierName || '—'}</span>
+                          </div>
+                          <div>
+                            <span className="block text-[11px] text-[#86868B]">NIF / CIF</span>
+                            <span className="font-mono text-[#1D1D1F]">{rec.supplierNif || '—'}</span>
+                          </div>
+                          <div>
+                            <span className="block text-[11px] text-[#86868B]">Cuenta PGC</span>
+                            <span className="font-mono text-[#1D1D1F]">
+                              {rec.pgcAccountCode} · {rec.pgcAccountName}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[11px] text-[#86868B]">Método de pago</span>
+                            <span className="text-[#1D1D1F]">{rec.paymentMethod || 'Sin especificar'}</span>
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl bg-[#F5F5F7]/80 p-3 border border-black/[0.04]">
+                          <span className="block text-[11px] font-semibold uppercase tracking-wide text-[#6E6E73] mb-1">
+                            Concepto
+                          </span>
+                          <p className="text-[12.5px] text-[#1D1D1F]">{rec.concept || 'Sin concepto'}</p>
+                        </div>
+
+                        <div className="grid grid-cols-4 gap-2 rounded-xl bg-[#FBFBFD] px-3 py-2.5 border border-black/[0.04] text-[12px] tabular-nums">
+                          <div>
+                            <span className="block text-[10.5px] text-[#86868B]">Base</span>
+                            <span className="font-medium text-[#1D1D1F]">
+                              {formatCurrency(totals.baseImponible)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[10.5px] text-[#86868B]">IVA ({rec.ivaRate}%)</span>
+                            <span className="font-medium text-[#1D1D1F]">
+                              {formatCurrency(totals.ivaAmount)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block text-[10.5px] text-[#86868B]">
+                              IRPF ({rec.irpfRetainedRate ?? 0}%)
+                            </span>
+                            <span className="font-medium text-[#1D1D1F]">
+                              {totals.irpfAmount > 0 ? `-${formatCurrency(totals.irpfAmount)}` : '0,00 €'}
+                            </span>
+                          </div>
+                          <div className="text-right">
+                            <span className="block text-[10.5px] text-[#86868B]">Total</span>
+                            <span className="font-semibold text-[#1D1D1F]">
+                              {formatCurrency(totals.total)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-black/[0.05]">
+                        {onSelectReceivedInvoice && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectReceivedInvoice(rec)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5F5F7] px-3 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.07] transition-colors"
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Editar</span>
+                          </button>
+                        )}
+                        {onDeleteReceivedInvoice && (
+                          <button
+                            type="button"
+                            disabled={deletingReceivedId === rec.id}
+                            onClick={() => handleQuickDeleteReceived(rec)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFF2F2] border border-[#FFB8B8] px-3 py-1.5 text-[12px] font-semibold text-[#C92A2A] hover:bg-[#FFE3E3] transition-colors disabled:opacity-50"
+                          >
+                            {deletingReceivedId === rec.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span>Eliminar duplicado</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
       {/* Table Surface */}
       <div className="overflow-hidden rounded-2xl bg-white shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
         {activeTab === 'emitidas' ? (
@@ -613,13 +1101,18 @@ export function InvoicesPage({
                               {inv.number}
                             </button>
                             {duplicateFlags.issued[inv.id] && (
-                              <span
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenIssuedDuplicateCompare(inv);
+                                }}
                                 title={duplicateFlags.issued[inv.id]}
-                                className="inline-flex items-center gap-1 rounded-full bg-[#FFF2F2] border border-[#FFB8B8] px-2 py-0.5 text-[10.5px] font-semibold text-[#C92A2A]"
+                                className="inline-flex items-center gap-1 rounded-full bg-[#FFF2F2] border border-[#FFB8B8] px-2 py-0.5 text-[10.5px] font-semibold text-[#C92A2A] hover:bg-[#FFE3E3] transition-colors cursor-pointer"
                               >
                                 <AlertTriangle className="h-3 w-3 shrink-0" />
-                                Posible duplicado
-                              </span>
+                                <span>Posible duplicado · Comparar</span>
+                              </button>
                             )}
                           </div>
                         </td>
@@ -985,13 +1478,18 @@ export function InvoicesPage({
                             )}
                           </div>
                           {duplicateFlags.received[rec.id] && (
-                            <span
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleOpenReceivedDuplicateCompare(rec);
+                              }}
                               title={duplicateFlags.received[rec.id]}
-                              className="inline-flex items-center gap-1 rounded-full bg-[#FFF2F2] border border-[#FFB8B8] px-2 py-0.5 font-sans text-[10.5px] font-semibold text-[#C92A2A]"
+                              className="inline-flex items-center gap-1 rounded-full bg-[#FFF2F2] border border-[#FFB8B8] px-2 py-0.5 font-sans text-[10.5px] font-semibold text-[#C92A2A] hover:bg-[#FFE3E3] transition-colors cursor-pointer"
                             >
                               <AlertTriangle className="h-3 w-3 shrink-0" />
-                              Posible duplicado
-                            </span>
+                              <span>Posible duplicado · Comparar</span>
+                            </button>
                           )}
                         </div>
                       </td>
@@ -1056,6 +1554,49 @@ export function InvoicesPage({
         clients={clients}
         organization={organizationInfo}
       />
+
+      {/* Inline PDF Preview Modal for Duplicate Comparison */}
+      {pdfPreviewState && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Vista previa PDF factura ${pdfPreviewState.invoice.number}`}
+        >
+          <div className="flex h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-[0_24px_60px_rgba(0,0,0,0.28)] border border-black/[0.08]">
+            <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-black/[0.06] bg-[#FBFBFD]">
+              <div className="min-w-0">
+                <h3 className="text-[15px] font-semibold text-[#1D1D1F] truncate">
+                  Vista previa · {pdfPreviewState.invoice.number} ({pdfPreviewState.invoice.clientName})
+                </h3>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleQuickDownloadPdf(pdfPreviewState.invoice)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0071E3] px-3.5 py-2 text-[12.5px] font-medium text-white hover:bg-[#0077ED] transition-colors"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Descargar PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClosePdfPreview}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5F5F7] px-3.5 py-2 text-[12.5px] font-medium text-[#1D1D1F] hover:bg-black/[0.08] transition-colors"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Cerrar vista previa</span>
+                </button>
+              </div>
+            </div>
+            <iframe
+              src={pdfPreviewState.blobUrl}
+              title={`Vista previa PDF ${pdfPreviewState.invoice.number}`}
+              className="flex-1 w-full bg-[#525659]"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

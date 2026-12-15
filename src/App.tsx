@@ -2044,6 +2044,7 @@ function MainApp() {
             <DashboardPage
               issuedInvoices={issuedInvoices}
               receivedInvoices={receivedInvoices}
+              manualEntries={manualEntries}
               activityFilter={activityFilter}
               period={periodFilter}
               onChangePeriod={setPeriodFilter}
@@ -2142,6 +2143,7 @@ function MainApp() {
               onConvertToInvoice={handleConvertDocumentToInvoice}
               onDuplicateInvoice={handleDuplicateInvoice}
               onDeleteIssuedInvoice={handleDeleteIssuedInvoice}
+              onDeleteReceivedInvoice={handleDeleteReceivedExpense}
               onOpenClientDashboard={handleOpenClientDashboard}
             />
           )}

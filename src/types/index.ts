@@ -175,6 +175,7 @@ export interface DashboardKPIs {
   irpfForecast: number;
   previousNetRevenue: number;
   revenueTrendPct: number;
+  availableTreasury?: number;
 }
 
 export interface MonthlyMetric {

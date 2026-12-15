@@ -621,11 +621,21 @@ export interface DuplicateJournalFlagDetail {
   matchedEntryIds: string[];
 }
 
+export interface DuplicateInvoiceFlagDetail {
+  reason: string;
+  /** Exact IDs of all involved issued invoices or received expenses */
+  matchedIds: string[];
+}
+
 export interface DuplicateFlagsResult {
   /** Map of IssuedInvoice.id -> explanatory duplicate reason */
   issued: Record<string, string>;
   /** Map of ReceivedInvoice.id -> explanatory duplicate reason */
   received: Record<string, string>;
+  /** Detailed map of IssuedInvoice.id -> { reason, matchedIds } */
+  issuedDetails: Record<string, DuplicateInvoiceFlagDetail>;
+  /** Detailed map of ReceivedInvoice.id -> { reason, matchedIds } */
+  receivedDetails: Record<string, DuplicateInvoiceFlagDetail>;
   /** Map of journal entry id (ManualJournalEntry.id or auto-generated `entry-inv-*`/`entry-exp-*`) -> reason */
   journal: Record<string, string>;
   /** Detailed map of journal entry id (including `man-` variants) -> { reason, matchedEntryIds } */
@@ -661,8 +671,38 @@ export function detectDuplicateFlags(
 
   const issued: Record<string, string> = {};
   const received: Record<string, string> = {};
+  const issuedDetails: Record<string, DuplicateInvoiceFlagDetail> = {};
+  const receivedDetails: Record<string, DuplicateInvoiceFlagDetail> = {};
   const journal: Record<string, string> = {};
   const journalDetails: Record<string, DuplicateJournalFlagDetail> = {};
+
+  const recordDocDetail = (
+    target: Record<string, DuplicateInvoiceFlagDetail>,
+    primaryId: string,
+    reason: string,
+    peerIds: string[]
+  ) => {
+    const cleanPrimary = String(primaryId ?? '').trim();
+    if (!cleanPrimary) return;
+    const allIds = new Set<string>([cleanPrimary]);
+    for (const pid of peerIds) {
+      const cleanPeer = String(pid ?? '').trim();
+      if (cleanPeer) allIds.add(cleanPeer);
+    }
+    const existing = target[cleanPrimary];
+    if (!existing) {
+      target[cleanPrimary] = {
+        reason,
+        matchedIds: Array.from(allIds),
+      };
+    } else {
+      const merged = new Set([...existing.matchedIds, ...allIds]);
+      target[cleanPrimary] = {
+        reason: existing.reason || reason,
+        matchedIds: Array.from(merged),
+      };
+    }
+  };
 
   const recordJournalFlag = (primaryId: string, reason: string, peerIds: string[]) => {
     const primaryVariants = expandJournalIdVariants(primaryId);
@@ -714,6 +754,11 @@ export function detectDuplicateFlags(
     if (Array.isArray(invDups) && invDups.length > 0) {
       const reason = `Duplicada con factura ${invDups[0].number} (${invDups[0].reason})`;
       issued[inv.id] = reason;
+      const peerDocIds = invDups.map((d) => d.existingId);
+      recordDocDetail(issuedDetails, inv.id, reason, peerDocIds);
+      for (const peerId of peerDocIds) {
+        recordDocDetail(issuedDetails, peerId, reason, [inv.id, ...peerDocIds]);
+      }
       const peerJournalIds = invDups.map((d) => `entry-inv-${d.existingId}`);
       recordJournalFlag(`entry-inv-${inv.id}`, reason, peerJournalIds);
     }
@@ -732,6 +777,7 @@ export function detectDuplicateFlags(
     if (crossDups.length > 0) {
       const reason = crossDups[0].reason;
       if (!issued[inv.id]) issued[inv.id] = reason;
+      recordDocDetail(issuedDetails, inv.id, reason, []);
       const peerManualIds = crossDups.map((m) => m.entryId);
       recordJournalFlag(`entry-inv-${inv.id}`, reason, peerManualIds);
       for (const m of crossDups) {
@@ -770,6 +816,11 @@ export function detectDuplicateFlags(
     if (Array.isArray(expDups) && expDups.length > 0) {
       const reason = `Duplicado con gasto ${expDups[0].number} (${expDups[0].reason})`;
       received[exp.id] = reason;
+      const peerDocIds = expDups.map((d) => d.existingId);
+      recordDocDetail(receivedDetails, exp.id, reason, peerDocIds);
+      for (const peerId of peerDocIds) {
+        recordDocDetail(receivedDetails, peerId, reason, [exp.id, ...peerDocIds]);
+      }
       const peerJournalIds = expDups.map((d) => `entry-exp-${d.existingId}`);
       recordJournalFlag(`entry-exp-${exp.id}`, reason, peerJournalIds);
     }
@@ -788,6 +839,7 @@ export function detectDuplicateFlags(
     if (crossDups.length > 0) {
       const reason = crossDups[0].reason;
       if (!received[exp.id]) received[exp.id] = reason;
+      recordDocDetail(receivedDetails, exp.id, reason, []);
       const peerManualIds = crossDups.map((m) => m.entryId);
       recordJournalFlag(`entry-exp-${exp.id}`, reason, peerManualIds);
       for (const m of crossDups) {
@@ -818,5 +870,5 @@ export function detectDuplicateFlags(
     }
   }
 
-  return { issued, received, journal, journalDetails };
+  return { issued, received, issuedDetails, receivedDetails, journal, journalDetails };
 }

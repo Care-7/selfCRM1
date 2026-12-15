@@ -1194,6 +1194,7 @@ export function buildAccountingReportDataset(params: {
   dateTo?: string;
   mode: AccountingReportMode;
   selectedAccountCodes?: string[];
+  groupByParent3?: boolean;
 }): AccountingReportDataset {
   const {
     issuedInvoices,
@@ -1206,6 +1207,7 @@ export function buildAccountingReportDataset(params: {
     dateTo,
     mode,
     selectedAccountCodes = [],
+    groupByParent3 = false,
   } = params;
 
   // Generate complete chronological journal entries across all dates
@@ -1230,7 +1232,7 @@ export function buildAccountingReportDataset(params: {
       entryNumber: idx + 1,
     }));
 
-  const fullLedger = generateGeneralLedger(periodEntries);
+  const fullLedger = generateGeneralLedger(periodEntries, { groupByParent3 });
 
   const normalizedSelected = selectedAccountCodes
     .map((c) => c.trim().toLowerCase())

@@ -9,6 +9,8 @@ import {
   generateNextSupplierAccountCode,
   generateNextClientAccountCode,
   getPgcAccountName,
+  getParent3AccountCode,
+  groupTrialBalanceByParent3,
 } from './pgcAccounting';
 import { calculateModel115, calculateModel111 } from './aeatTaxModels';
 import type { Contact, IssuedInvoice, ManualJournalEntry, ReceivedInvoice } from '../types';
@@ -633,20 +635,20 @@ test('Balance Sheet properly groups multiple 430* and 410* subaccounts and keeps
   assert.equal(balanceSheet.isBalanced, true, 'Balance sheet must balance strictly');
   assert.equal(trialBalance.isBalanced, true, 'Trial balance must balance strictly');
 
-  // Total clients in Activo Corriente -> III. Deudores comerciales (AC-III) should be 2420 + 1210 = 3630
+  // Total clients in Activo Corriente -> III. Deudores comerciales (AC-III) grouped cleanly under parent 430 (2420 + 1210 = 3630)
   const debtorsItem = balanceSheet.activoCorriente.find((i) => i.code === 'AC-III');
   assert.ok(debtorsItem);
   assert.equal(debtorsItem.epigrafe, 'III.');
   assert.equal(debtorsItem.amount, 3630);
-  assert.equal(debtorsItem.accounts?.find((a) => a.accountCode === '4300001')?.amount, 2420);
-  assert.equal(debtorsItem.accounts?.find((a) => a.accountCode === '4300002')?.amount, 1210);
+  assert.equal(debtorsItem.accounts?.length, 1);
+  assert.equal(debtorsItem.accounts?.find((a) => a.accountCode === '430')?.amount, 3630);
 
-  // Total creditors + net VAT in Pasivo Corriente -> V. Acreedores comerciales (PC-V): 4100005 (726) + 4750 (504) = 1230
+  // Total creditors + net VAT in Pasivo Corriente -> V. Acreedores comerciales (PC-V): 410 (726) + 475 (504) = 1230
   const creditorsItem = balanceSheet.pasivoCorriente.find((i) => i.code === 'PC-V');
   assert.ok(creditorsItem);
   assert.equal(creditorsItem.epigrafe, 'V.');
-  assert.equal(creditorsItem.accounts?.find((a) => a.accountCode === '4100005')?.amount, 726);
-  assert.equal(creditorsItem.accounts?.find((a) => a.accountCode === '4750')?.amount, 504);
+  assert.equal(creditorsItem.accounts?.find((a) => a.accountCode === '410')?.amount, 726);
+  assert.equal(creditorsItem.accounts?.find((a) => a.accountCode === '475')?.amount, 504);
   assert.equal(creditorsItem.amount, 1230);
 
   assert.equal(
@@ -1503,6 +1505,145 @@ test('Spanish PGC Balance Sheet classifies all official masses & epígrafes accu
     quarter: '1T',
   });
   assert.equal(m111.perceptores, 0, 'Model 111 must not double-count 621* rent withholdings');
+});
+
+test('Account 410 classifies solely in Pasivo Corriente (137,53 € for 44.088,61 Haber vs 43.951,08 Debe) and groups all 7-digit subaccounts by 3-digit parent across P&L, Balance, Trial Balance, and Mayor', () => {
+  // Real-world scenario: multiple 410xxxx subaccounts where one has a temporary debit balance (overpayment/advance)
+  // while total 410 Haber (44.088,61) > total 410 Debe (43.951,08) -> net credit = 137,53 €
+  const manualEntries: ManualJournalEntry[] = [
+    {
+      id: 'e-410-1',
+      organizationId: 'org-1',
+      date: '2026-02-01',
+      entryDate: '2026-02-01',
+      concept: 'Gastos reparación subcuenta 6220001 y 6220002',
+      documentNumber: 'G-01',
+      source: 'imported',
+      lines: [
+        { accountCode: '6220001', accountName: 'Reparaciones A', debit: 20000.0, credit: 0 },
+        { accountCode: '6220002', accountName: 'Reparaciones B', debit: 24088.61, credit: 0 },
+        { accountCode: '4100001', accountName: '4100001 - Acreedor Uno', debit: 0, credit: 19000.0 },
+        { accountCode: '4100002', accountName: '4100002 - Acreedor Dos', debit: 0, credit: 25088.61 },
+      ],
+    },
+    {
+      id: 'e-410-2',
+      organizationId: 'org-1',
+      date: '2026-02-15',
+      entryDate: '2026-02-15',
+      concept: 'Pagos a acreedores (4100001 queda deudor en 1000 y 4100002 acreedor en 1137,53)',
+      documentNumber: 'P-01',
+      source: 'imported',
+      lines: [
+        { accountCode: '4100001', accountName: '4100001 - Acreedor Uno', debit: 20000.0, credit: 0 },
+        { accountCode: '4100002', accountName: '4100002 - Acreedor Dos', debit: 23951.08, credit: 0 },
+        { accountCode: '5720001', accountName: 'Banco Principal', debit: 0, credit: 43951.08 },
+      ],
+    },
+    {
+      id: 'e-rev-1',
+      organizationId: 'org-1',
+      date: '2026-02-20',
+      entryDate: '2026-02-20',
+      concept: 'Cobros de ventas subcuentas 7000001 y 7000002',
+      documentNumber: 'V-01',
+      source: 'imported',
+      lines: [
+        { accountCode: '5720001', accountName: 'Banco Principal', debit: 50000.0, credit: 0 },
+        { accountCode: '7000001', accountName: 'Ventas A', debit: 0, credit: 30000.0 },
+        { accountCode: '7000002', accountName: 'Ventas B', debit: 0, credit: 20000.0 },
+      ],
+    },
+  ];
+
+  const snapshot = generateAccountingSnapshot({
+    issuedInvoices: [],
+    receivedInvoices: [],
+    manualEntries,
+    year: 2026,
+    period: 'ALL',
+    groupByParent3: true,
+  });
+
+  // 1. Strict double-entry & Balance Sheet equation
+  assert.equal(snapshot.trialBalance.isBalanced, true);
+  assert.equal(snapshot.balanceSheet.isBalanced, true);
+  assert.equal(snapshot.balanceSheet.totalActivo, snapshot.balanceSheet.totalPasivoYPatrimonio);
+
+  // 2. Account 410 MUST appear ONLY in Pasivo Corriente (PC-V) with exact 137.53 €, NEVER in Activo Corriente
+  const pcV = snapshot.balanceSheet.pasivoCorriente.find((i) => i.code === 'PC-V');
+  assert.ok(pcV, 'PC-V must exist in Pasivo Corriente');
+  const acc410InPc = pcV.accounts?.find((a) => a.accountCode === '410');
+  assert.ok(acc410InPc, '410 must be listed as a single 3-digit parent account in PC-V');
+  assert.equal(acc410InPc.amount, 137.53);
+
+  const any410InActivo = [
+    ...snapshot.balanceSheet.activoCorriente,
+    ...snapshot.balanceSheet.activoNoCorriente,
+  ].some((item) => item.accounts?.some((a) => a.accountCode.startsWith('410')));
+  assert.equal(any410InActivo, false, '410 must NEVER appear duplicated in Activo Corriente');
+
+  // 3. P&L grouped cleanly by 3-digit parent (622 and 700)
+  assert.equal(snapshot.profitAndLoss.revenueBreakdown.length, 1);
+  assert.equal(snapshot.profitAndLoss.revenueBreakdown[0].code, '700');
+  assert.equal(snapshot.profitAndLoss.revenueBreakdown[0].amount, 50000);
+  assert.equal(snapshot.profitAndLoss.expenseBreakdown.length, 1);
+  assert.equal(snapshot.profitAndLoss.expenseBreakdown[0].code, '622');
+  assert.equal(snapshot.profitAndLoss.expenseBreakdown[0].amount, 44088.61);
+
+  // 4. Trial Balance and General Ledger grouped by 3-digit parent
+  assert.equal(getParent3AccountCode('4100002'), '410');
+  const tb410 = snapshot.trialBalance.rows.find((r) => r.accountCode === '410');
+  assert.ok(tb410);
+  assert.equal(tb410.sumDebit, 43951.08);
+  assert.equal(tb410.sumCredit, 44088.61);
+  assert.equal(tb410.creditBalance, 137.53);
+
+  const groupedLedger = generateGeneralLedger(snapshot, { groupByParent3: true });
+  assert.ok(groupedLedger.accountMap['410']);
+  assert.equal(groupedLedger.accountMap['410'].closingBalance, 137.53);
+  assert.equal(groupedLedger.accountMap['410'].closingBalanceType, 'H');
+  assert.ok(groupedLedger.accountMap['572']);
+  assert.equal(groupedLedger.accountMap['572'].closingBalance, 6048.92);
+
+  // Also test groupTrialBalanceByParent3 helper on an ungrouped snapshot
+  const detailedSnap = generateAccountingSnapshot({
+    issuedInvoices: [],
+    receivedInvoices: [],
+    manualEntries,
+    year: 2026,
+    groupByParent3: false,
+  });
+  const regroupped = groupTrialBalanceByParent3(detailedSnap.trialBalance);
+  assert.equal(regroupped.isBalanced, true);
+  assert.equal(regroupped.rows.find((r) => r.accountCode === '410')?.creditBalance, 137.53);
+
+  // 5. Net debit 410 edge case -> reclassified to AC-II (407 Anticipos a proveedores), never AC-III
+  const debitOnly410Snap = generateAccountingSnapshot({
+    issuedInvoices: [],
+    receivedInvoices: [],
+    manualEntries: [
+      {
+        id: 'e-410-adv',
+        organizationId: 'org-1',
+        date: '2026-03-01',
+        entryDate: '2026-03-01',
+        concept: 'Anticipo pagado a acreedor',
+        source: 'manual',
+        lines: [
+          { accountCode: '4100009', accountName: 'Acreedor Anticipo', debit: 300, credit: 0 },
+          { accountCode: '572', accountName: 'Bancos', debit: 0, credit: 300 },
+        ],
+      },
+    ],
+    year: 2026,
+  });
+  assert.equal(debitOnly410Snap.balanceSheet.isBalanced, true);
+  const acII = debitOnly410Snap.balanceSheet.activoCorriente.find((i) => i.code === 'AC-II');
+  assert.equal(acII?.amount, 300);
+  assert.equal(acII?.accounts?.find((a) => a.accountCode === '407')?.amount, 300);
+  const acIII = debitOnly410Snap.balanceSheet.activoCorriente.find((i) => i.code === 'AC-III');
+  assert.equal(acIII, undefined, '410 net debit must not go to AC-III');
 });
 
 

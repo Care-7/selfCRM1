@@ -2,7 +2,12 @@ import type { ActivityType, Contact, IssuedInvoice, ManualJournalEntry, Received
 import type { CreateManualJournalEntryInput, ManualJournalLineDb } from '../types/database';
 import { parseCsvText, stripBom } from './csvImport';
 import { formatCurrency, round2 } from './finance';
-import { PGC_ACCOUNT_NAMES, type PgcJournalEntry } from './pgcAccounting';
+import {
+  PGC_ACCOUNT_NAMES,
+  getPgcAccountName,
+  normalizeToOfficialPgcAccount,
+  type PgcJournalEntry,
+} from './pgcAccounting';
 import {
   findDuplicateIssuedInvoice,
   findDuplicateReceivedInvoice,
@@ -536,7 +541,7 @@ export function parseContaSolJournalCsv(
     const ordapuRaw = colIndex.ordapu >= 0 ? row[colIndex.ordapu] : '';
     const parsedOrdapu = ordapuRaw !== '' && ordapuRaw != null ? parseInt(String(ordapuRaw).trim(), 10) : NaN;
     const ordapu = Number.isFinite(parsedOrdapu) ? parsedOrdapu : Number.MAX_SAFE_INTEGER;
-    const cueapu = (row[colIndex.cueapu] || '').trim();
+    const cueapu = normalizeToOfficialPgcAccount(row[colIndex.cueapu] || '');
     const conapu = (colIndex.conapu >= 0 ? row[colIndex.conapu] : '')?.trim() || '';
     const docapu = (colIndex.docapu >= 0 ? row[colIndex.docapu] : '')?.trim() || '';
     const dh = (row[colIndex.dhapu] || 'D').trim().toUpperCase();
@@ -601,11 +606,10 @@ export function parseContaSolJournalCsv(
     const lines: ManualJournalLineDb[] = rawLines.map((l) => {
       totalDebe = round2(totalDebe + l.debe);
       totalHaber = round2(totalHaber + l.haber);
-      const prefix3 = l.accountCode.slice(0, 3);
       const linkedContactName = contactNameByAccountCode.get(l.accountCode.trim().toLowerCase());
       const resolvedAccountName = linkedContactName
         ? `${l.accountCode} - ${linkedContactName}`
-        : PGC_ACCOUNT_NAMES[l.accountCode] || PGC_ACCOUNT_NAMES[prefix3] || `Cuenta ${l.accountCode}`;
+        : PGC_ACCOUNT_NAMES[l.accountCode] || getPgcAccountName(l.accountCode);
       const lineConcept = l.concept.trim() || concept;
 
       return {
@@ -734,7 +738,9 @@ function extractEntrySignature(entry: {
   const normDoc = normalizeMatchKeyText(entry.document_number ?? entry.documentNumber);
   const safeLines = Array.isArray(entry.lines) ? entry.lines : [];
   const accountCodes = safeLines
-    .map((l) => String(l?.accountCode ?? l?.account_code ?? '').trim().toLowerCase())
+    .map((l) =>
+      normalizeToOfficialPgcAccount(String(l?.accountCode ?? l?.account_code ?? '')).toLowerCase()
+    )
     .filter(Boolean)
     .sort();
   const sortedAccountKey = accountCodes.join('|');

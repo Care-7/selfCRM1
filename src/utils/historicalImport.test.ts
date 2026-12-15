@@ -9,6 +9,7 @@ import {
   filterNewContaSolEntries,
   detectPrimaryYearFromEntries,
 } from './historicalImport';
+import { normalizeToOfficialPgcAccount } from './pgcAccounting';
 import type { Contact, ManualJournalEntry } from '../types';
 
 test('parseSpanishNumber parses Spanish number formats correctly', () => {
@@ -116,9 +117,9 @@ test('parseContaSolJournalCsv parses and groups F_APU entries by ASIAPU, verifyi
   const entry1 = result.validEntries.find((e) => e.entry_number === '1');
   assert.ok(entry1);
   assert.equal(entry1?.lines.length, 2);
-  assert.equal(entry1?.lines[0].account_code, '5720000');
+  assert.equal(entry1?.lines[0].account_code, '572');
   assert.equal(entry1?.lines[0].debe, 3000);
-  assert.equal(entry1?.lines[1].account_code, '1000000');
+  assert.equal(entry1?.lines[1].account_code, '100');
   assert.equal(entry1?.lines[1].haber, 3000);
 });
 
@@ -194,17 +195,17 @@ test('parseContaSolJournalCsv handles timestamped FECAPU, unordered ORDAPU rows,
   assert.equal(entry12.entry_date, '2026-01-05');
   assert.equal(entry12.concept, 'FRA. 2026/001 COMUNIDAD ALCALA');
   assert.equal(entry12.lines.length, 3);
-  // Lines sorted by ORDAPU ascending: 1 (4300001), 2 (7050000), 4 (4770000)
+  // Lines sorted by ORDAPU ascending: 1 (4300001 preserved), 2 (705 normalized), 4 (477 normalized)
   assert.equal(entry12.lines[0].accountCode, '4300001');
   assert.equal(entry12.lines[0].accountName, '4300001 - Comunidad Alcalá 42');
-  assert.equal(entry12.lines[1].accountCode, '7050000');
-  assert.equal(entry12.lines[2].accountCode, '4770000');
+  assert.equal(entry12.lines[1].accountCode, '705');
+  assert.equal(entry12.lines[2].accountCode, '477');
 
   const entry13 = result.validEntries.find((e) => e.entry_number === '13');
   assert.ok(entry13);
   assert.equal(entry13.entry_date, '2026-01-07');
   assert.equal(entry13.concept, 'COBRO BANCO COMUNIDAD ALCALA');
-  assert.equal(entry13.lines[0].accountCode, '5720001');
+  assert.equal(entry13.lines[0].accountCode, '572');
   assert.equal(entry13.lines[1].accountCode, '4300001');
   assert.equal(entry13.lines[1].accountName, '4300001 - Comunidad Alcalá 42');
 });
@@ -294,6 +295,47 @@ test('filterNewContaSolEntries omits already-imported entries and passes only br
   assert.equal(newEntries.length, 1);
   assert.equal(newEntries[0].entry_number, '3');
   assert.equal(newEntries[0].concept, 'COBRO NUEVO CLIENTE');
+});
+
+test('normalizeToOfficialPgcAccount normalizes general accounts (5700000->570, 5720001->572, 4751000->4751) while preserving 430*/410*/400*/465* subaccounts', () => {
+  assert.equal(normalizeToOfficialPgcAccount('570.0.0.00'), '570');
+  assert.equal(normalizeToOfficialPgcAccount('5700000'), '570');
+  assert.equal(normalizeToOfficialPgcAccount('5720001'), '572');
+  assert.equal(normalizeToOfficialPgcAccount('4720000'), '472');
+  assert.equal(normalizeToOfficialPgcAccount('4760000'), '476');
+  assert.equal(normalizeToOfficialPgcAccount('6000000'), '600');
+  assert.equal(normalizeToOfficialPgcAccount('6220002'), '622');
+  assert.equal(normalizeToOfficialPgcAccount('7000002'), '700');
+  assert.equal(normalizeToOfficialPgcAccount('2210000'), '221');
+  assert.equal(normalizeToOfficialPgcAccount('1200000'), '120');
+  assert.equal(normalizeToOfficialPgcAccount('1210000'), '121');
+  assert.equal(normalizeToOfficialPgcAccount('1290000'), '129');
+
+  // Official 4-digit PGC accounts preserved
+  assert.equal(normalizeToOfficialPgcAccount('4700000'), '4700');
+  assert.equal(normalizeToOfficialPgcAccount('4709000'), '4709');
+  assert.equal(normalizeToOfficialPgcAccount('4750000'), '4750');
+  assert.equal(normalizeToOfficialPgcAccount('4751000'), '4751');
+  assert.equal(normalizeToOfficialPgcAccount('4752000'), '4752');
+  assert.equal(normalizeToOfficialPgcAccount('5201000'), '5201');
+
+  // Individualized third-party & personnel subaccounts preserved intact
+  assert.equal(normalizeToOfficialPgcAccount('4300106'), '4300106');
+  assert.equal(normalizeToOfficialPgcAccount('430.0.1.06'), '4300106');
+  assert.equal(normalizeToOfficialPgcAccount('4100011'), '4100011');
+  assert.equal(normalizeToOfficialPgcAccount('4000003'), '4000003');
+  assert.equal(normalizeToOfficialPgcAccount('4650000'), '4650000');
+
+  // ContaSol CSV import normalizes 5700000 -> 570 and 5720001 -> 572 cleanly
+  const csv = `ASIAPU;FECAPU;ORDAPU;CUEAPU;CONAPU;DOCAPU;D-HAPU;IMEAPU
+1;05/01/2026 0:00:00;1;5700000;RETIRADA EFECTIVO CAJA;CAJ-01;D;500,00
+1;05/01/2026 0:00:00;2;5720001;RETIRADA EFECTIVO BANCO;CAJ-01;H;500,00`;
+
+  const parsed = parseContaSolJournalCsv(csv, { omitCommercialAccounts: false });
+  assert.equal(parsed.summary.validEntries, 1);
+  assert.equal(parsed.validEntries[0].lines[0].accountCode, '570');
+  assert.equal(parsed.validEntries[0].lines[1].accountCode, '572');
+  assert.equal(parsed.validEntries[0].concept, 'RETIRADA EFECTIVO CAJA');
 });
 
 

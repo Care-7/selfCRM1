@@ -13,7 +13,9 @@ import {
   generateVeriFactuHash,
   getNextClientInvoiceNumber,
   getNextInvoiceNumber,
+  resolveDashboardReferenceDate,
 } from './finance';
+import type { ManualJournalEntry } from '../types';
 import {
   INITIAL_ISSUED_INVOICES,
   INITIAL_RECEIVED_INVOICES,
@@ -562,6 +564,121 @@ test('getNextClientInvoiceNumber increments client-specific correlative preservi
     ),
     'CC-2026-100'
   );
+});
+
+test('Dashboard KPIs, monthly series, and reference date sync in real time with manualEntries (Group 7, Group 6, 570/572 treasury) without duplicating native invoices', () => {
+  const nativeIssued = [
+    {
+      id: 'inv-native-1',
+      number: 'FAC-2026-01',
+      series: 'FAC',
+      documentType: 'normal' as const,
+      clientId: 'c1',
+      clientName: 'Cliente Uno',
+      clientNif: 'B11111111',
+      activity: 'Contabilidad Comunidades',
+      issueDate: '2026-03-10',
+      dueDate: '2026-04-10',
+      lines: [{ id: 'l1', description: 'Servicios', quantity: 1, unitPrice: 1000 }],
+      ivaRate: 21 as const,
+      irpfRate: 0 as const,
+      taxBase: 1000,
+      vatTotal: 210,
+      irpfTotal: 0,
+      totalAmount: 1210,
+      status: 'Cobrada' as const,
+      veriFactuLocked: false,
+    },
+  ];
+
+  const manualEntries: ManualJournalEntry[] = [
+    // Opening entry (should affect 570/572 treasury, NOT revenue/expenses)
+    {
+      id: 'man-open',
+      date: '2026-01-01',
+      entryDate: '2026-01-01',
+      concept: 'Asiento de apertura 2026',
+      documentNumber: 'AP-2026',
+      source: 'imported',
+      lines: [
+        { accountCode: '570', accountName: 'Caja', debit: 500, credit: 0 },
+        { accountCode: '572', accountName: 'Bancos', debit: 4500, credit: 0 },
+        { accountCode: '100', accountName: 'Capital', debit: 0, credit: 5000 },
+      ],
+    },
+    // Operational manual revenue + expense in March 2026
+    {
+      id: 'man-rev',
+      date: '2026-03-15',
+      entryDate: '2026-03-15',
+      concept: 'Ingresos contables importados marzo',
+      documentNumber: 'IMP-01',
+      source: 'imported',
+      lines: [
+        { accountCode: '572', accountName: 'Bancos', debit: 2420, credit: 0 },
+        { accountCode: '705', accountName: 'Prestaciones servicios', debit: 0, credit: 2000 },
+        { accountCode: '477', accountName: 'IVA repercutido', debit: 0, credit: 420 },
+      ],
+    },
+    {
+      id: 'man-exp',
+      date: '2026-03-18',
+      entryDate: '2026-03-18',
+      concept: 'Nómina y suministros marzo',
+      documentNumber: 'IMP-02',
+      source: 'imported',
+      lines: [
+        { accountCode: '640', accountName: 'Sueldos y salarios', debit: 800, credit: 0 },
+        { accountCode: '572', accountName: 'Bancos', debit: 0, credit: 800 },
+      ],
+    },
+    // Duplicate of native invoice FAC-2026-01 (must NOT be double-counted!)
+    {
+      id: 'man-dup-native',
+      date: '2026-03-10',
+      entryDate: '2026-03-10',
+      concept: 'Factura FAC-2026-01',
+      documentNumber: 'FAC-2026-01',
+      source: 'imported',
+      lines: [
+        { accountCode: '4300001', accountName: 'Cliente Uno', debit: 1210, credit: 0 },
+        { accountCode: '705', accountName: 'Servicios', debit: 0, credit: 1000 },
+        { accountCode: '477', accountName: 'IVA', debit: 0, credit: 210 },
+      ],
+    },
+  ];
+
+  // resolveDashboardReferenceDate resolves to 2026-03-18 when today (2026-05-01) has no movements
+  const refDate = resolveDashboardReferenceDate([], [], '2026-05-01', manualEntries);
+  assert.equal(refDate, '2026-03-18');
+
+  // KPIs combine native (1000) + manual non-duplicate (2000) = 3000 revenue, 800 expenses, 2200 net profit
+  // Treasury: native collected (1210) + manual 570/572 (500 + 4500 + 2420 - 800 = 6620) = 7830
+  const kpis = calculateDashboardKPIs(
+    nativeIssued,
+    [],
+    'Todas las actividades',
+    'year',
+    '2026-03-18',
+    manualEntries
+  );
+  assert.equal(kpis.netRevenue, 3000);
+  assert.equal(kpis.deductibleExpenses, 800);
+  assert.equal(kpis.netProfit, 2200);
+  assert.equal(kpis.availableTreasury, 7830);
+
+  // Monthly series includes manualEntries in 2026-03 without duplicating native FAC-2026-01
+  const series = calculateMonthlySeries(
+    nativeIssued,
+    [],
+    'Todas las actividades',
+    '2026-03-18',
+    manualEntries
+  );
+  const marchPoint = series.find((m) => m.monthKey === '2026-03');
+  assert.ok(marchPoint);
+  assert.equal(marchPoint.ingresos, 3000);
+  assert.equal(marchPoint.gastos, 800);
 });
 
 
