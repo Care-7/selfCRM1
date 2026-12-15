@@ -142,6 +142,11 @@ function MainApp() {
     refreshTenant,
   } = useTenant();
 
+  const customRules = useMemo(
+    () => getOrganizationCustomRules(organization ?? null),
+    [organization]
+  );
+
   const initialNavRef = useRef<PersistedNavigationState | null>(null);
   if (initialNavRef.current === null) {
     initialNavRef.current = readPersistedNavigationState();
@@ -168,6 +173,18 @@ function MainApp() {
   const [issuedInvoices, setIssuedInvoices] = useState<IssuedInvoice[]>(() => (isDemo ? INITIAL_ISSUED_INVOICES : []));
   const [receivedInvoices, setReceivedInvoices] = useState<ReceivedInvoice[]>(() => (isDemo ? INITIAL_RECEIVED_INVOICES : []));
   const [manualEntries, setManualEntries] = useState<ManualJournalEntry[]>([]);
+
+  const usedAccountCodes = useMemo(() => {
+    const codes = new Set<string>();
+    for (const entry of manualEntries ?? []) {
+      if (!Array.isArray(entry?.lines)) continue;
+      for (const line of entry.lines) {
+        const code = String(line?.accountCode ?? line?.account_code ?? '').trim();
+        if (code) codes.add(code);
+      }
+    }
+    return Array.from(codes);
+  }, [manualEntries]);
 
   // Reset in-memory state on sign-out / session loss in live mode (only after initial auth loading completes)
   useEffect(() => {
@@ -1023,18 +1040,6 @@ function MainApp() {
     setInvoiceModal({ open: true, invoice: duplicated });
     showToast(`Borrador duplicado a partir de ${source.number}.`);
   };
-
-  const usedAccountCodes = useMemo(() => {
-    const codes = new Set<string>();
-    for (const entry of manualEntries) {
-      if (!Array.isArray(entry.lines)) continue;
-      for (const line of entry.lines) {
-        const code = String(line.accountCode ?? line.account_code ?? '').trim();
-        if (code) codes.add(code);
-      }
-    }
-    return Array.from(codes);
-  }, [manualEntries]);
 
   const handleSaveReceivedExpense = async (expense: ReceivedInvoice, file?: File | null) => {
     const isNew = !expenseModal.expense;
@@ -2057,11 +2062,6 @@ function MainApp() {
     address: effectiveUserProfile.address,
     email: effectiveUserProfile.email,
   };
-
-  const customRules = useMemo(
-    () => getOrganizationCustomRules(organization),
-    [organization]
-  );
 
   const activeClientDashboard = selectedClientDashboardId
     ? clients.find((c) => c.id === selectedClientDashboardId) || null

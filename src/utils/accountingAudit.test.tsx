@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup, renderToString } from 'react-dom/server';
 import type { Contact, IssuedInvoice, ManualJournalEntry, ReceivedInvoice } from '../types';
@@ -1184,6 +1186,306 @@ test('App and DashboardPage boot and render cleanly via renderToString across mo
       populatedHtml.includes('Resumen financiero'),
       `DashboardPage populated state (${period}) must render cleanly`
     );
+  }
+});
+
+test('Static Rules-of-Hooks audit: zero TSX components in src/ invoke React hooks after an early return or inside conditionals', () => {
+  const HOOK_CALL_RE =
+    /\b(useState|useMemo|useEffect|useCallback|useRef|useContext|useLayoutEffect|useReducer|useLanguage|useTenant)\s*(?:<[^>()]*>)?\s*\(/g;
+
+  const walkTsx = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walkTsx(full));
+      else if (entry.name.endsWith('.tsx') && !entry.name.endsWith('.test.tsx')) out.push(full);
+    }
+    return out;
+  };
+
+  const stripCommentsAndStrings = (code: string): string => {
+    let out = '';
+    let i = 0;
+    while (i < code.length) {
+      const ch = code[i];
+      const next = code[i + 1];
+      if (ch === '/' && next === '/') {
+        while (i < code.length && code[i] !== '\n') {
+          out += ' ';
+          i++;
+        }
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        out += '  ';
+        i += 2;
+        while (i < code.length && !(code[i] === '*' && code[i + 1] === '/')) {
+          out += code[i] === '\n' ? '\n' : ' ';
+          i++;
+        }
+        if (i < code.length) {
+          out += '  ';
+          i += 2;
+        }
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        const quote = ch;
+        out += quote;
+        i++;
+        while (i < code.length && code[i] !== quote) {
+          if (code[i] === '\\' && i + 1 < code.length) {
+            out += '  ';
+            i += 2;
+            continue;
+          }
+          out += code[i] === '\n' ? '\n' : ' ';
+          i++;
+        }
+        if (i < code.length) {
+          out += quote;
+          i++;
+        }
+        continue;
+      }
+      out += ch;
+      i++;
+    }
+    return out;
+  };
+
+  const tsxFiles = walkTsx(path.join(process.cwd(), 'src'));
+  assert.ok(tsxFiles.length > 10, 'Should scan all TSX components in src/');
+  const violations: string[] = [];
+
+  const compStartRe =
+    /^(?:export\s+(?:default\s+)?)?(?:function\s+([A-Z]\w*)|const\s+([A-Z]\w*)\s*(?::[^=]+)?=\s*(?:\([^)]*\)|[a-zA-Z_$]\w*)\s*=>)/;
+
+  for (const file of tsxFiles) {
+    const cleaned = stripCommentsAndStrings(fs.readFileSync(file, 'utf8'));
+    const lines = cleaned.split('\n');
+    let i = 0;
+
+    while (i < lines.length) {
+      const m = lines[i].match(compStartRe);
+      if (!m) {
+        i++;
+        continue;
+      }
+      const compName = m[1] || m[2];
+      let k = i;
+      let braceDepth = 0;
+      let enteredBody = false;
+      let earlyReturnLine: number | null = null;
+      let innerFnDepth: number | null = null;
+      let conditionalDepth: number | null = null;
+
+      while (k < lines.length) {
+        const line = lines[k];
+        const trimmed = line.trim();
+
+        if (enteredBody && innerFnDepth === null) {
+          // Detect early return at component top-level (or inside a top-level if block)
+          if (
+            (braceDepth === 1 && /^\s*if\s*\([^)]*\)\s*return\b/.test(line)) ||
+            (braceDepth === 1 && /^\s*return\b/.test(trimmed)) ||
+            (conditionalDepth !== null && /^\s*return\b/.test(trimmed))
+          ) {
+            if (earlyReturnLine === null) earlyReturnLine = k + 1;
+          }
+
+          HOOK_CALL_RE.lastIndex = 0;
+          let hm: RegExpExecArray | null;
+          while ((hm = HOOK_CALL_RE.exec(line)) !== null) {
+            const hookName = hm[1];
+            if (earlyReturnLine !== null) {
+              violations.push(
+                `${path.relative(process.cwd(), file)} :: ${compName} calls ${hookName} at line ${k + 1} AFTER early return at line ${earlyReturnLine}`
+              );
+            }
+            if (conditionalDepth !== null) {
+              violations.push(
+                `${path.relative(process.cwd(), file)} :: ${compName} calls ${hookName} conditionally at line ${k + 1}`
+              );
+            }
+          }
+        }
+
+        // Track entering an inner function or a conditional block
+        if (enteredBody && innerFnDepth === null && braceDepth >= 1) {
+          const isHookCallLine = HOOK_CALL_RE.test(line);
+          HOOK_CALL_RE.lastIndex = 0;
+          if (/(?:=>\s*\{|\bfunction\b[^{]*\{)/.test(line) && !isHookCallLine) {
+            innerFnDepth = braceDepth;
+          } else if (
+            conditionalDepth === null &&
+            braceDepth === 1 &&
+            /^\s*(?:if|else\s+if|else|for|while|switch)\b/.test(trimmed) &&
+            line.includes('{')
+          ) {
+            conditionalDepth = braceDepth;
+          }
+        }
+
+        for (const ch of line) {
+          if (ch === '{') {
+            braceDepth++;
+            if (!enteredBody) enteredBody = true;
+          } else if (ch === '}') {
+            braceDepth--;
+            if (innerFnDepth !== null && braceDepth <= innerFnDepth) innerFnDepth = null;
+            if (conditionalDepth !== null && braceDepth <= conditionalDepth) conditionalDepth = null;
+            if (enteredBody && braceDepth === 0) break;
+          }
+        }
+
+        if (enteredBody && braceDepth === 0) break;
+        k++;
+      }
+
+      i = Math.max(k + 1, i + 1);
+    }
+  }
+
+  assert.deepEqual(
+    violations,
+    [],
+    `Rules of Hooks violations detected:\n${violations.join('\n')}`
+  );
+});
+
+test('Multi-render state transitions (loading true->false, Dashboard month->quarter->year, Accounting balance->avisos->diario) trigger 0 React #310 hook errors', async () => {
+  const { createRoot } = await import('react-dom/client');
+  const { doc, win, MiniElement, MiniEvent } = createMiniDom();
+  (MiniElement.prototype as any).getBoundingClientRect = () => ({
+    width: 640,
+    height: 300,
+    top: 0,
+    left: 0,
+    right: 640,
+    bottom: 300,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  });
+  (MiniElement.prototype as any).getElementsByClassName = () => [];
+  (MiniElement.prototype as any).getBBox = () => ({ x: 0, y: 0, width: 40, height: 14 });
+  win.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  win.localStorage = {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+  };
+  win.sessionStorage = {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+  };
+  win.location = { hash: '#/inicio', search: '', reload: () => {} };
+
+  const globalKeys = [
+    'window',
+    'document',
+    'HTMLElement',
+    'HTMLInputElement',
+    'Node',
+    'Element',
+    'Event',
+    'ResizeObserver',
+    'IS_REACT_ACT_ENVIRONMENT',
+  ];
+  const prevGlobals: Record<string, any> = {};
+  for (const key of globalKeys) {
+    prevGlobals[key] = (globalThis as any)[key];
+  }
+
+  try {
+    (globalThis as any).window = win;
+    (globalThis as any).document = doc;
+    (globalThis as any).HTMLElement = MiniElement;
+    (globalThis as any).HTMLInputElement = MiniElement;
+    (globalThis as any).Node = MiniElement;
+    (globalThis as any).Element = MiniElement;
+    (globalThis as any).Event = MiniEvent;
+    (globalThis as any).ResizeObserver = win.ResizeObserver;
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    const root = createRoot(container as any);
+
+    // 1. Transition loading: true -> loading: false wrapper + DashboardPage month -> quarter -> year
+    function LoadingWrapper({
+      loading,
+      period,
+    }: {
+      loading: boolean;
+      period: 'month' | 'quarter' | 'year';
+    }) {
+      if (loading) {
+        return React.createElement('div', null, 'Cargando...');
+      }
+      return React.createElement(DashboardPage, {
+        issuedInvoices: MOCK_ISSUED,
+        receivedInvoices: MOCK_RECEIVED,
+        manualEntries: MOCK_MANUAL,
+        activityFilter: 'Todas las actividades',
+        period,
+        onChangePeriod: () => {},
+        taxRegime: 'autonomo',
+        onNavigate: () => {},
+        onSelectInvoice: () => {},
+        onNewInvoice: () => {},
+      });
+    }
+
+    const renderWrapped = async (el: React.ReactElement) => {
+      await React.act(async () => {
+        root.render(
+          React.createElement(
+            LanguageProvider,
+            null,
+            React.createElement(TenantProvider, null, el)
+          )
+        );
+      });
+    };
+
+    await renderWrapped(React.createElement(LoadingWrapper, { loading: true, period: 'month' }));
+    await renderWrapped(React.createElement(LoadingWrapper, { loading: false, period: 'month' }));
+    await renderWrapped(React.createElement(LoadingWrapper, { loading: false, period: 'quarter' }));
+    await renderWrapped(React.createElement(LoadingWrapper, { loading: false, period: 'year' }));
+
+    // 2. AccountingPage live subview transitions: balance -> avisos -> diario
+    for (const subView of ['balance', 'avisos', 'diario'] as AccountingSubView[]) {
+      await renderWrapped(
+        React.createElement(AccountingPage, {
+          issuedInvoices: MOCK_ISSUED,
+          receivedInvoices: MOCK_RECEIVED,
+          manualEntries: MOCK_MANUAL,
+          clients: MOCK_CLIENTS,
+          suppliers: MOCK_SUPPLIERS,
+          activityFilter: 'Todas las actividades',
+          initialSubView: subView,
+        })
+      );
+    }
+
+    await React.act(async () => {
+      root.unmount();
+    });
+  } finally {
+    for (const key of globalKeys) {
+      if (prevGlobals[key] === undefined) {
+        delete (globalThis as any)[key];
+      } else {
+        (globalThis as any)[key] = prevGlobals[key];
+      }
+    }
   }
 });
 
