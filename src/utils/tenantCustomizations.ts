@@ -6,6 +6,7 @@
 
 export interface OrganizationCustomRules {
   client430LeadingNumberMapping?: boolean;
+  dismissedDuplicates?: string[];
 }
 
 export interface OrganizationRuleSource {
@@ -24,9 +25,15 @@ function normalizeOrgName(name?: string | null): string {
 
 /**
  * Checks whether the `4300XXX` leading client-number association rule is enabled for this tenant.
- * Strictly opt-in via `custom_rules.client430LeadingNumberMapping === true` or pilot tenant match.
+ * Strictly opt-in via `custom_rules.client430LeadingNumberMapping === true`, pilot tenant match,
+ * or auto-detected when the tenant has numbered clients (`^\s*\d{1,3}\b`) and 430xxxx journal lines
+ * (unless explicitly disabled with `client430LeadingNumberMapping === false`).
  */
-export function isClient430LeadingNumberEnabled(org?: OrganizationRuleSource | null): boolean {
+export function isClient430LeadingNumberEnabled(
+  org?: OrganizationRuleSource | null,
+  clients?: Array<{ name?: string | null }>,
+  manualEntries?: Array<{ lines?: Array<{ accountCode?: string; account_code?: string }> }>
+): boolean {
   if (!org || typeof org !== 'object') return false;
   const rules = org.custom_rules && typeof org.custom_rules === 'object' ? org.custom_rules : null;
   if (rules && rules.client430LeadingNumberMapping === true) {
@@ -36,14 +43,43 @@ export function isClient430LeadingNumberEnabled(org?: OrganizationRuleSource | n
     return false;
   }
   const normName = normalizeOrgName(org.name);
-  return normName.includes('playa paraiso');
+  if (normName.includes('playa paraiso')) {
+    return true;
+  }
+  const safeClients = Array.isArray(clients) ? clients : [];
+  const safeEntries = Array.isArray(manualEntries) ? manualEntries : [];
+  if (safeClients.length > 0 && safeEntries.length > 0) {
+    const hasNumberedClients = safeClients.some(
+      (c) => extractLeadingClientNumber(c?.name) !== null
+    );
+    if (hasNumberedClients) {
+      const has430Subaccounts = safeEntries.some((entry) =>
+        Array.isArray(entry?.lines) &&
+        entry.lines.some((line) => {
+          const code = String(line?.accountCode ?? line?.account_code ?? '')
+            .replace(/[\s.]/g, '')
+            .trim();
+          return code.startsWith('430') && code.length > 3;
+        })
+      );
+      if (has430Subaccounts) return true;
+    }
+  }
+  return false;
 }
 
 export function getOrganizationCustomRules(
-  org?: OrganizationRuleSource | null
+  org?: OrganizationRuleSource | null,
+  clients?: Array<{ name?: string | null }>,
+  manualEntries?: Array<{ lines?: Array<{ accountCode?: string; account_code?: string }> }>
 ): OrganizationCustomRules {
+  const rules = org?.custom_rules && typeof org.custom_rules === 'object' ? org.custom_rules : null;
+  const dismissedDuplicates = Array.isArray(rules?.dismissedDuplicates)
+    ? rules!.dismissedDuplicates.filter((k): k is string => typeof k === 'string')
+    : undefined;
   return {
-    client430LeadingNumberMapping: isClient430LeadingNumberEnabled(org),
+    client430LeadingNumberMapping: isClient430LeadingNumberEnabled(org, clients, manualEntries),
+    ...(dismissedDuplicates ? { dismissedDuplicates } : {}),
   };
 }
 

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildAccountingAlerts } from './accountingAlerts';
-import { detectDuplicateFlags } from './duplicateDetector';
+import { buildDuplicatePairKey, detectDuplicateFlags } from './duplicateDetector';
 import { generateAccountingSnapshot } from './pgcAccounting';
 import type { Contact, ManualJournalEntry } from '../types';
 
@@ -104,4 +104,17 @@ test('buildAccountingAlerts detects duplicate entries, unbalanced entries, unlin
     ),
     'Must detect negative/credit cash balance on 570'
   );
+
+  // Dismissed duplicate alert must be excluded when its pair key is in dismissedDuplicateKeys
+  const dupAlert = alerts.find((a) => a.category === 'duplicate');
+  assert.ok(dupAlert);
+  const dismissedKey = buildDuplicatePairKey('journal', dupAlert.matchedEntryIds || [dupAlert.entryId!]);
+  const filteredAlerts = buildAccountingAlerts({
+    snapshot,
+    duplicateFlags,
+    clients,
+    suppliers: [],
+    dismissedDuplicateKeys: [dismissedKey],
+  });
+  assert.equal(filteredAlerts.some((a) => a.category === 'duplicate'), false);
 });

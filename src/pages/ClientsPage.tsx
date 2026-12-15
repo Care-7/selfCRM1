@@ -8,6 +8,8 @@ import type {
 } from '../types';
 import type { MissingAccountingContact } from '../utils/clientReports';
 import type { OrganizationCustomRules } from '../utils/tenantCustomizations';
+import type { DuplicateEntityType } from '../utils/duplicateDetector';
+import type { ContactMergePayload } from '../components/ContactMergeModal';
 
 export interface ClientsPageProps {
   clients: Contact[];
@@ -18,6 +20,10 @@ export interface ClientsPageProps {
   activityOptions?: ActivityFilter[];
   isLoading?: boolean;
   customRules?: OrganizationCustomRules;
+  dismissedDuplicateKeys?: Set<string>;
+  onDismissDuplicateAlert?: (entityType: DuplicateEntityType, ids: string[]) => void;
+  onRestoreDismissedDuplicates?: (entityType?: DuplicateEntityType) => void;
+  onMergeContacts?: (payload: ContactMergePayload) => Promise<void> | void;
   onOpenClient: (client: Contact) => void;
   onCreateClient: () => void;
   onSyncMissingContacts?: (missing: MissingAccountingContact[]) => Promise<void> | void;
@@ -33,6 +39,10 @@ export function ClientsPage({
   activityOptions,
   isLoading,
   customRules,
+  dismissedDuplicateKeys,
+  onDismissDuplicateAlert,
+  onRestoreDismissedDuplicates,
+  onMergeContacts,
   onOpenClient,
   onCreateClient,
   onSyncMissingContacts,
@@ -49,6 +59,10 @@ export function ClientsPage({
       activityOptions={activityOptions}
       isLoading={isLoading}
       customRules={customRules}
+      dismissedDuplicateKeys={dismissedDuplicateKeys}
+      onDismissDuplicateAlert={onDismissDuplicateAlert}
+      onRestoreDismissedDuplicates={onRestoreDismissedDuplicates}
+      onMergeContacts={onMergeContacts}
       onOpenContact={onOpenClient}
       onCreateContact={onCreateClient}
       onSyncMissingContacts={onSyncMissingContacts}

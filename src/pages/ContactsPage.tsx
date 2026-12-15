@@ -10,6 +10,9 @@ import {
   LayoutDashboard,
   Upload,
   RefreshCw,
+  AlertTriangle,
+  GitMerge,
+  X,
 } from 'lucide-react';
 import type {
   ActivityFilter,
@@ -34,9 +37,16 @@ import {
   resolvePilotoClient430Code,
   type OrganizationCustomRules,
 } from '../utils/tenantCustomizations';
+import {
+  findDuplicateContacts,
+  isDuplicateClusterDismissed,
+  type DuplicateEntityType,
+} from '../utils/duplicateDetector';
 import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { StatusBadge } from '../components/StatusBadge';
 import { ClientsReportPdfModal } from '../components/ReportExportModals';
+import { ContactMergeModal, type ContactMergePayload } from '../components/ContactMergeModal';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 
 interface ContactsPageProps {
   kind: ContactKind;
@@ -49,6 +59,10 @@ interface ContactsPageProps {
   isLoading?: boolean;
   organizationInfo?: ReportOrganizationInfo;
   customRules?: OrganizationCustomRules;
+  dismissedDuplicateKeys?: Set<string>;
+  onDismissDuplicateAlert?: (entityType: DuplicateEntityType, ids: string[]) => void;
+  onRestoreDismissedDuplicates?: (entityType?: DuplicateEntityType) => void;
+  onMergeContacts?: (payload: ContactMergePayload) => Promise<void> | void;
   onOpenContact: (contact: Contact) => void;
   onCreateContact: () => void;
   onOpenLedger?: (contact: Contact) => void;
@@ -69,6 +83,10 @@ export function ContactsPage({
   isLoading = false,
   organizationInfo,
   customRules,
+  dismissedDuplicateKeys,
+  onDismissDuplicateAlert,
+  onRestoreDismissedDuplicates,
+  onMergeContacts,
   onOpenContact,
   onCreateContact,
   onOpenLedger,
@@ -82,8 +100,53 @@ export function ContactsPage({
   const [isClientsPdfModalOpen, setIsClientsPdfModalOpen] = useState(false);
   const [isSyncingContacts, setIsSyncingContacts] = useState(false);
   const [isAssigning430, setIsAssigning430] = useState(false);
+  const [contactDuplicateCompare, setContactDuplicateCompare] = useState<{
+    focusId: string;
+    ids: string[];
+    reason: string;
+  } | null>(null);
+  const [mergeModalState, setMergeModalState] = useState<{
+    candidates: Contact[];
+    initialPrimaryId?: string;
+    initialSecondaryId?: string;
+  } | null>(null);
 
   const isClient = kind === 'cliente';
+  const dupEntityType: DuplicateEntityType = isClient ? 'client' : 'supplier';
+
+  const duplicateResult = useMemo(
+    () => findDuplicateContacts(contacts, customRules),
+    [contacts, customRules]
+  );
+
+  const visibleDuplicateMap = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const [id, reason] of Object.entries(duplicateResult.contactMap)) {
+      const ids = duplicateResult.contactDetails[id]?.matchedIds ?? [id];
+      if (!isDuplicateClusterDismissed(dupEntityType, ids, dismissedDuplicateKeys)) {
+        out[id] = reason;
+      }
+    }
+    return out;
+  }, [duplicateResult, dupEntityType, dismissedDuplicateKeys]);
+
+  const dismissedContactCount = useMemo(() => {
+    if (!dismissedDuplicateKeys) return 0;
+    const prefix = `${dupEntityType}:`;
+    let count = 0;
+    for (const k of dismissedDuplicateKeys) {
+      if (k.startsWith(prefix)) count += 1;
+    }
+    return count;
+  }, [dismissedDuplicateKeys, dupEntityType]);
+
+  const comparedDuplicateContacts = useMemo(() => {
+    if (!contactDuplicateCompare) return [];
+    const byId = new Map(contacts.map((c) => [c.id, c]));
+    return contactDuplicateCompare.ids
+      .map((id) => byId.get(id))
+      .filter((c): c is Contact => Boolean(c));
+  }, [contactDuplicateCompare, contacts]);
   const title = isClient ? 'Clientes' : 'Proveedores';
   const singular = isClient ? 'Cliente' : 'Proveedor';
 
@@ -245,6 +308,16 @@ export function ContactsPage({
               </button>
             )}
 
+          {dismissedContactCount > 0 && onRestoreDismissedDuplicates && (
+            <button
+              type="button"
+              onClick={() => onRestoreDismissedDuplicates(dupEntityType)}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-[13px] font-medium text-amber-800 hover:bg-amber-100 transition-colors"
+            >
+              Ver {dismissedContactCount} {dismissedContactCount === 1 ? 'aviso omitido' : 'avisos omitidos'}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onCreateContact}
@@ -255,6 +328,106 @@ export function ContactsPage({
           </button>
         </div>
       </div>
+
+      {/* Side-by-Side Contact Duplicate Comparison Panel */}
+      {contactDuplicateCompare && comparedDuplicateContacts.length > 0 && (
+        <section
+          aria-label="Comparativa de contactos duplicados"
+          className="rounded-2xl border-2 border-[#F59E0B]/60 bg-[#FFFDF5] p-5 shadow-[0_6px_24px_rgba(245,158,11,0.10)] space-y-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#FEF3C7] text-[#B45309]">
+                <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <h2 className="text-[15px] font-semibold text-[#92400E]">
+                  Comparativa en paralelo · {comparedDuplicateContacts.length} {isClient ? 'clientes' : 'proveedores'}
+                </h2>
+                <p className="text-[12.5px] text-[#78350F] mt-0.5 leading-relaxed">
+                  {contactDuplicateCompare.reason}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onMergeContacts && comparedDuplicateContacts.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMergeModalState({
+                      candidates: comparedDuplicateContacts,
+                      initialPrimaryId: comparedDuplicateContacts[0]?.id,
+                      initialSecondaryId: comparedDuplicateContacts[1]?.id,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0071E3] px-3 py-1.5 text-[12px] font-semibold text-white shadow-sm hover:bg-[#0077ED] transition-colors"
+                >
+                  <GitMerge className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Fusionar</span>
+                </button>
+              )}
+              {onDismissDuplicateAlert && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDismissDuplicateAlert(dupEntityType, contactDuplicateCompare.ids);
+                    setContactDuplicateCompare(null);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl bg-amber-100/80 border border-amber-300/80 px-3 py-1.5 text-[12px] font-semibold text-amber-900 hover:bg-amber-200/80 transition-colors"
+                >
+                  Omitir aviso
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setContactDuplicateCompare(null)}
+                className="inline-flex items-center gap-1 rounded-xl bg-white border border-black/[0.08] px-3 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.04] transition-colors"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Cerrar comparativa</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {comparedDuplicateContacts.map((cmp) => {
+              const summary = contactSummaryMap.get(cmp.id);
+              return (
+                <div
+                  key={cmp.id}
+                  className={`rounded-xl border p-4 bg-white space-y-2 ${
+                    cmp.id === contactDuplicateCompare.focusId
+                      ? 'border-[#0071E3]/40'
+                      : 'border-black/[0.08]'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-[14px] font-semibold text-[#1D1D1F]">{cmp.name}</p>
+                      <p className="text-[12px] font-mono text-[#6E6E73]">
+                        NIF: {cmp.nif || '—'} · Subcuenta: {cmp.accountCode || '—'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenContact(cmp)}
+                      className="rounded-lg border border-black/10 px-2.5 py-1 text-[11.5px] font-medium text-[#1D1D1F] hover:bg-[#F5F5F7]"
+                    >
+                      Editar
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#6E6E73] pt-1 border-t border-black/[0.05]">
+                    <span>{cmp.email || 'Sin email'}</span>
+                    <span className="font-semibold tabular-nums text-[#1D1D1F]">
+                      Volumen: {formatCurrency(summary?.totalBilledOrPurchased ?? 0)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Accounting Sync Banner for Missing 430x, 410x and 400x Contacts */}
       {missingAccountingContacts.length > 0 && onSyncMissingContacts && (
@@ -421,6 +594,57 @@ export function ContactsPage({
                           </p>
                           <p className="text-[12px] text-[#6E6E73] mt-0.5">{contact.email || '—'}</p>
                         </button>
+                        {visibleDuplicateMap[contact.id] && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const detail = duplicateResult.contactDetails[contact.id];
+                                const rawIds = detail?.matchedIds ?? [contact.id];
+                                const orderedIds = [
+                                  contact.id,
+                                  ...rawIds.filter((id) => id !== contact.id),
+                                ];
+                                setContactDuplicateCompare({
+                                  focusId: contact.id,
+                                  ids: orderedIds,
+                                  reason:
+                                    detail?.reason ||
+                                    visibleDuplicateMap[contact.id] ||
+                                    'Posible duplicado.',
+                                });
+                              }}
+                              title={visibleDuplicateMap[contact.id]}
+                              className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-300 px-2 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 transition-colors"
+                            >
+                              <AlertTriangle className="h-3 w-3 shrink-0" />
+                              Posible duplicado
+                            </button>
+                            {onMergeContacts && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const detail = duplicateResult.contactDetails[contact.id];
+                                  const ids = detail?.matchedIds ?? [contact.id];
+                                  const candidates = contacts.filter((c) => ids.includes(c.id));
+                                  if (candidates.length >= 2) {
+                                    setMergeModalState({
+                                      candidates,
+                                      initialPrimaryId: contact.id,
+                                      initialSecondaryId: candidates.find((c) => c.id !== contact.id)?.id,
+                                    });
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 rounded-full bg-[#0071E3]/10 px-2 py-0.5 text-[11px] font-semibold text-[#0071E3] hover:bg-[#0071E3]/20 transition-colors"
+                              >
+                                <GitMerge className="h-3 w-3 shrink-0" />
+                                Fusionar
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="py-4 px-4 font-mono text-[13px] tabular-nums text-[#1D1D1F] whitespace-nowrap">
                         <div>{contact.nif || '—'}</div>
@@ -514,6 +738,22 @@ export function ContactsPage({
           issuedInvoices={issuedInvoices}
           organization={organizationInfo}
         />
+      )}
+
+      {onMergeContacts && (
+        <ErrorBoundary title="Error al abrir fusión de contactos">
+          <ContactMergeModal
+            isOpen={Boolean(mergeModalState)}
+            onClose={() => setMergeModalState(null)}
+            candidates={mergeModalState?.candidates || []}
+            initialPrimaryId={mergeModalState?.initialPrimaryId}
+            initialSecondaryId={mergeModalState?.initialSecondaryId}
+            issuedInvoices={issuedInvoices}
+            receivedInvoices={receivedInvoices}
+            manualEntries={manualEntries}
+            onConfirmMerge={onMergeContacts}
+          />
+        </ErrorBoundary>
       )}
     </div>
   );

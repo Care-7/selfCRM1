@@ -123,3 +123,21 @@ test('matchClientForAccount and buildContact360Summary apply 4300XXX leading num
   assert.equal(enabledSummary.pendingBalance, 250);
   assert.equal(enabledSummary.accountCode, '4300046');
 });
+
+test('isClient430LeadingNumberEnabled auto-detects numbered clients with 430xxxx entries unless explicitly disabled', () => {
+  const numberedClients = [{ name: '46 C Juan Mateo Ordoñez' }];
+  const entriesWith430 = [{ lines: [{ accountCode: '4300046' }] }];
+
+  assert.equal(
+    isClient430LeadingNumberEnabled({ name: 'Comunidad Demo', custom_rules: null }, numberedClients, entriesWith430),
+    true
+  );
+  assert.equal(
+    isClient430LeadingNumberEnabled(
+      { name: 'Comunidad Demo', custom_rules: { client430LeadingNumberMapping: false } },
+      numberedClients,
+      entriesWith430
+    ),
+    false
+  );
+});

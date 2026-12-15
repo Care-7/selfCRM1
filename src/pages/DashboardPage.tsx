@@ -52,9 +52,30 @@ interface DashboardPageProps {
   onChangePeriod: (period: PeriodFilter) => void;
   taxRegime: TaxRegime;
   onNavigate: (section: NavSection) => void;
+  onNavigateToInvoicesWithFilter?: (opts: {
+    tab: 'emitidas' | 'recibidas';
+    dateFrom: string;
+    dateTo: string;
+    label: string;
+  }) => void;
   onSelectInvoice: (invoice: IssuedInvoice) => void;
   onNewInvoice: () => void;
 }
+
+const MONTH_FULL_NAMES_ES = [
+  'Enero',
+  'Febrero',
+  'Marzo',
+  'Abril',
+  'Mayo',
+  'Junio',
+  'Julio',
+  'Agosto',
+  'Septiembre',
+  'Octubre',
+  'Noviembre',
+  'Diciembre',
+];
 
 const PERIOD_OPTIONS: { value: PeriodFilter; label: string }[] = [
   { value: 'month', label: 'Mes actual' },
@@ -71,6 +92,7 @@ interface CustomTooltipProps {
 function RevenueChartTooltip({ active, payload, label }: CustomTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
   const tooltipYear = payload[0]?.payload?.monthKey?.slice(0, 4) || new Date().getFullYear();
+
   return (
     <div className="rounded-xl bg-white/95 backdrop-blur-md px-3.5 py-2.5 shadow-[0_8px_24px_rgba(0,0,0,0.08)] border border-black/[0.06] text-[12px]">
       <p className="font-semibold text-[#1D1D1F] mb-1.5">
@@ -106,6 +128,7 @@ export function DashboardPage({
   onChangePeriod,
   taxRegime,
   onNavigate,
+  onNavigateToInvoicesWithFilter,
   onSelectInvoice,
   onNewInvoice,
 }: DashboardPageProps) {
@@ -358,6 +381,32 @@ export function DashboardPage({
     return items;
   }, [taxSummary, taxRegime]);
 
+  const handleBarMonthClick = (
+    tab: 'emitidas' | 'recibidas',
+    barData: unknown,
+    fallbackMonthKey?: string
+  ) => {
+    const rawObj = barData as { monthKey?: string; payload?: { monthKey?: string } } | null;
+    const monthKey = rawObj?.monthKey || rawObj?.payload?.monthKey || fallbackMonthKey || '';
+    const match = String(monthKey).match(/^(\d{4})-(\d{2})$/);
+    if (!match || !onNavigateToInvoicesWithFilter) {
+      onNavigate('facturas');
+      return;
+    }
+    const yearNum = Number(match[1]);
+    const monthNum = Number(match[2]);
+    const lastDay = new Date(yearNum, monthNum, 0).getDate();
+    const dateFrom = `${match[1]}-${match[2]}-01`;
+    const dateTo = `${match[1]}-${match[2]}-${String(lastDay).padStart(2, '0')}`;
+    const monthLabel = MONTH_FULL_NAMES_ES[monthNum - 1] || match[2];
+    onNavigateToInvoicesWithFilter({
+      tab,
+      dateFrom,
+      dateTo,
+      label: `${monthLabel} ${yearNum}`,
+    });
+  };
+
   return (
     <div className="space-y-8">
       {/* Page Header */}
@@ -592,8 +641,24 @@ export function DashboardPage({
                       tickFormatter={(v) => `${v === 0 ? '0' : `${(v / 1000).toFixed(1)}k`}€`}
                     />
                     <Tooltip cursor={{ fill: 'rgba(0, 113, 227, 0.04)' }} />
-                    <Bar dataKey="ingresos" name={t('dash_month_due_income')} fill="#1D7A3F" radius={[6, 6, 0, 0]} maxBarSize={44} />
-                    <Bar dataKey="gastos" name={t('dash_month_due_expense')} fill="#D32F2F" radius={[6, 6, 0, 0]} maxBarSize={44} />
+                    <Bar
+                      dataKey="ingresos"
+                      name={t('dash_month_due_income')}
+                      fill="#1D7A3F"
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={44}
+                      cursor="pointer"
+                      onClick={(data) => handleBarMonthClick('emitidas', data, activeMonthKey)}
+                    />
+                    <Bar
+                      dataKey="gastos"
+                      name={t('dash_month_due_expense')}
+                      fill="#D32F2F"
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={44}
+                      cursor="pointer"
+                      onClick={(data) => handleBarMonthClick('recibidas', data, activeMonthKey)}
+                    />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -668,8 +733,24 @@ export function DashboardPage({
                       tickFormatter={(v) => `${v === 0 ? '0' : `${(v / 1000).toFixed(1)}k`}€`}
                     />
                     <Tooltip cursor={{ fill: 'rgba(0, 113, 227, 0.04)' }} content={<RevenueChartTooltip />} />
-                    <Bar dataKey="ingresos" name={t('dash_income')} fill="#0071E3" radius={[6, 6, 0, 0]} maxBarSize={26} />
-                    <Bar dataKey="gastos" name={t('dash_expenses')} fill="#D2D2D7" radius={[6, 6, 0, 0]} maxBarSize={26} />
+                    <Bar
+                      dataKey="ingresos"
+                      name={t('dash_income')}
+                      fill="#0071E3"
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={26}
+                      cursor="pointer"
+                      onClick={(data) => handleBarMonthClick('emitidas', data, activeMonthKey)}
+                    />
+                    <Bar
+                      dataKey="gastos"
+                      name={t('dash_expenses')}
+                      fill="#D2D2D7"
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={26}
+                      cursor="pointer"
+                      onClick={(data) => handleBarMonthClick('recibidas', data, activeMonthKey)}
+                    />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -789,9 +870,33 @@ export function DashboardPage({
                     tickFormatter={(v) => `${v === 0 ? '0' : `${(v / 1000).toFixed(1)}k`}€`}
                   />
                   <Tooltip cursor={{ fill: 'rgba(0, 113, 227, 0.04)', radius: 8 }} content={<RevenueChartTooltip />} />
-                  <Bar dataKey="ingresos" name={t('dash_income')} fill="#0071E3" radius={[6, 6, 0, 0]} maxBarSize={26} />
-                  <Bar dataKey="gastos" name={t('dash_expenses')} fill="#D2D2D7" radius={[6, 6, 0, 0]} maxBarSize={26} />
-                  <Bar dataKey="pagos" name={t('dash_q_payments_series')} fill="#1D7A3F" radius={[6, 6, 0, 0]} maxBarSize={26} />
+                  <Bar
+                    dataKey="ingresos"
+                    name={t('dash_income')}
+                    fill="#0071E3"
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={26}
+                    cursor="pointer"
+                    onClick={(data) => handleBarMonthClick('emitidas', data)}
+                  />
+                  <Bar
+                    dataKey="gastos"
+                    name={t('dash_expenses')}
+                    fill="#D2D2D7"
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={26}
+                    cursor="pointer"
+                    onClick={(data) => handleBarMonthClick('recibidas', data)}
+                  />
+                  <Bar
+                    dataKey="pagos"
+                    name={t('dash_q_payments_series')}
+                    fill="#1D7A3F"
+                    radius={[6, 6, 0, 0]}
+                    maxBarSize={26}
+                    cursor="pointer"
+                    onClick={(data) => handleBarMonthClick('recibidas', data)}
+                  />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -839,8 +944,24 @@ export function DashboardPage({
                   tickFormatter={(v) => `${v === 0 ? '0' : `${(v / 1000).toFixed(1)}k`}€`}
                 />
                 <Tooltip cursor={{ fill: 'rgba(0, 113, 227, 0.04)', radius: 8 }} content={<RevenueChartTooltip />} />
-                <Bar dataKey="ingresos" name={t('dash_income')} fill="#0071E3" radius={[5, 5, 0, 0]} maxBarSize={18} />
-                <Bar dataKey="gastos" name={t('dash_expenses')} fill="#D2D2D7" radius={[5, 5, 0, 0]} maxBarSize={18} />
+                <Bar
+                  dataKey="ingresos"
+                  name={t('dash_income')}
+                  fill="#0071E3"
+                  radius={[5, 5, 0, 0]}
+                  maxBarSize={18}
+                  cursor="pointer"
+                  onClick={(data) => handleBarMonthClick('emitidas', data)}
+                />
+                <Bar
+                  dataKey="gastos"
+                  name={t('dash_expenses')}
+                  fill="#D2D2D7"
+                  radius={[5, 5, 0, 0]}
+                  maxBarSize={18}
+                  cursor="pointer"
+                  onClick={(data) => handleBarMonthClick('recibidas', data)}
+                />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -1036,7 +1157,33 @@ export function DashboardPage({
                 <tbody className="divide-y divide-black/[0.05]">
                   {recentInvoices.map((inv) => {
                     const totals = getIssuedInvoiceTotals(inv);
-                    return (
+                    const handleBarMonthClick = (
+    tab: 'emitidas' | 'recibidas',
+    barData: unknown,
+    fallbackMonthKey?: string
+  ) => {
+    const rawObj = barData as { monthKey?: string; payload?: { monthKey?: string } } | null;
+    const monthKey = rawObj?.monthKey || rawObj?.payload?.monthKey || fallbackMonthKey || '';
+    const match = String(monthKey).match(/^(\d{4})-(\d{2})$/);
+    if (!match || !onNavigateToInvoicesWithFilter) {
+      onNavigate('facturas');
+      return;
+    }
+    const yearNum = Number(match[1]);
+    const monthNum = Number(match[2]);
+    const lastDay = new Date(yearNum, monthNum, 0).getDate();
+    const dateFrom = `${match[1]}-${match[2]}-01`;
+    const dateTo = `${match[1]}-${match[2]}-${String(lastDay).padStart(2, '0')}`;
+    const monthLabel = MONTH_FULL_NAMES_ES[monthNum - 1] || match[2];
+    onNavigateToInvoicesWithFilter({
+      tab,
+      dateFrom,
+      dateTo,
+      label: `${monthLabel} ${yearNum}`,
+    });
+  };
+
+  return (
                       <tr
                         key={inv.id}
                         onClick={() => onSelectInvoice(inv)}

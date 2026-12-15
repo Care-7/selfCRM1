@@ -1,10 +1,15 @@
 import type {
+  Contact,
   IssuedInvoice,
   ManualJournalEntry,
   ReceivedInvoice,
 } from '../types';
 import type { PgcJournalEntry } from './pgcAccounting';
 import { formatCurrency, getIssuedInvoiceTotals, round2 } from './finance';
+import {
+  extractLeadingClientNumber,
+  type OrganizationCustomRules,
+} from './tenantCustomizations';
 
 export interface DuplicateJournalMatch {
   existingId: string;
@@ -867,8 +872,234 @@ export function detectDuplicateFlags(
     if (Array.isArray(entryDups) && entryDups.length > 0) {
       const peerIds = entryDups.map((d) => d.existingId);
       recordJournalFlag(entry.id, entryDups[0].reason, peerIds);
+      for (const peerId of peerIds) {
+        recordJournalFlag(peerId, entryDups[0].reason, [entry.id, ...peerIds]);
+      }
     }
   }
 
   return { issued, received, issuedDetails, receivedDetails, journal, journalDetails };
+}
+
+export type DuplicateEntityType = 'client' | 'supplier' | 'issued' | 'received' | 'journal';
+
+export interface DuplicateContactDetail {
+  reason: string;
+  matchedIds: string[];
+}
+
+export interface DuplicateContactsResult {
+  contactMap: Record<string, string>;
+  contactDetails: Record<string, DuplicateContactDetail>;
+}
+
+function normalizeContactTaxId(raw?: string | null): string {
+  return String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s.-]/g, '');
+}
+
+function normalizeContactNameForDup(raw?: string | null): string {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[.,;:/\-_'"()]/g, ' ')
+    .replace(/\b(s\.?l\.?u?|s\.?a\.?u?|s\.?c\.?p?|c\.?b\.?|s\.?l\.?l?|s\.?a\.?l?|coop|sociedad limitada|sociedad anonima)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeContactAccountCode(raw?: string | null): string {
+  return String(raw ?? '')
+    .replace(/[\s.]/g, '')
+    .trim();
+}
+
+/**
+ * Symmetric duplicate contact detection across NIF/CIF, normalized corporate name,
+ * individualized PGC subaccount (length > 3), and optional leading client number.
+ */
+export function findDuplicateContacts(
+  contacts: Contact[],
+  customRules?: OrganizationCustomRules
+): DuplicateContactsResult {
+  const safeContacts = Array.isArray(contacts) ? contacts : [];
+  const contactMap: Record<string, string> = {};
+  const contactDetails: Record<string, DuplicateContactDetail> = {};
+
+  if (safeContacts.length < 2) {
+    return { contactMap, contactDetails };
+  }
+
+  const groupMatches = (
+    keyFn: (c: Contact) => string | null,
+    reasonBuilder: (key: string, group: Contact[]) => string
+  ) => {
+    const buckets = new Map<string, Contact[]>();
+    for (const c of safeContacts) {
+      if (!c || !c.id) continue;
+      const key = keyFn(c);
+      if (!key) continue;
+      const list = buckets.get(key) || [];
+      list.push(c);
+      buckets.set(key, list);
+    }
+    for (const [key, group] of buckets.entries()) {
+      if (group.length < 2) continue;
+      const reason = reasonBuilder(key, group);
+      const groupIds = group.map((c) => c.id);
+      for (const c of group) {
+        if (!contactMap[c.id]) {
+          contactMap[c.id] = reason;
+        }
+        const existing = contactDetails[c.id];
+        if (!existing) {
+          contactDetails[c.id] = {
+            reason,
+            matchedIds: Array.from(new Set(groupIds)),
+          };
+        } else {
+          contactDetails[c.id] = {
+            reason: existing.reason || reason,
+            matchedIds: Array.from(new Set([...existing.matchedIds, ...groupIds])),
+          };
+        }
+      }
+    }
+  };
+
+  // 1. Same normalized NIF/CIF
+  groupMatches(
+    (c) => {
+      const nif = normalizeContactTaxId(c.nif);
+      return nif.length >= 5 ? nif : null;
+    },
+    (nif) => `Mismo NIF/CIF (${nif})`
+  );
+
+  // 2. Same normalized name ignoring accents/punctuation/SL/SA
+  groupMatches(
+    (c) => {
+      const name = normalizeContactNameForDup(c.name);
+      return name.length >= 3 ? name : null;
+    },
+    (_name, group) => `Nombre / razón social coincidente («${group[0].name}»)`
+  );
+
+  // 3. Same individualized PGC subaccount (length > 3)
+  groupMatches(
+    (c) => {
+      const code = normalizeContactAccountCode(c.accountCode);
+      return code.length > 3 ? code : null;
+    },
+    (code) => `Misma subcuenta contable (${code})`
+  );
+
+  // 4. Tenant-specific leading client number when enabled
+  if (customRules?.client430LeadingNumberMapping) {
+    groupMatches(
+      (c) => {
+        if (c.kind !== 'cliente') return null;
+        const num = extractLeadingClientNumber(c.name);
+        return num !== null ? String(num) : null;
+      },
+      (num) => `Mismo nº inicial de cliente (${num})`
+    );
+  }
+
+  return { contactMap, contactDetails };
+}
+
+/**
+ * Builds a deterministic, order-independent key for a duplicate cluster.
+ */
+export function buildDuplicatePairKey(
+  entityType: DuplicateEntityType,
+  ids: string[]
+): string {
+  const cleanIds = Array.from(
+    new Set(
+      (Array.isArray(ids) ? ids : [])
+        .map((raw) => {
+          const s = String(raw ?? '').trim();
+          if (!s) return '';
+          if (entityType === 'journal' && s.startsWith('man-')) {
+            return s.slice(4);
+          }
+          return s;
+        })
+        .filter(Boolean)
+    )
+  ).sort();
+  return `${entityType}:${cleanIds.join('|')}`;
+}
+
+export function getDismissedDuplicatesStorageKey(organizationId?: string | null): string {
+  const cleanOrg = String(organizationId || 'demo').trim() || 'demo';
+  return `selfsme_dismissed_duplicates_${cleanOrg}`;
+}
+
+export function readDismissedDuplicateKeys(
+  organizationId?: string | null,
+  orgCustomRules?: OrganizationCustomRules | null
+): Set<string> {
+  const result = new Set<string>();
+  if (Array.isArray(orgCustomRules?.dismissedDuplicates)) {
+    for (const k of orgCustomRules.dismissedDuplicates) {
+      if (typeof k === 'string' && k.trim()) result.add(k.trim());
+    }
+  }
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(getDismissedDuplicatesStorageKey(organizationId));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (typeof item === 'string' && item.trim()) {
+              result.add(item.trim());
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore storage access errors in private mode / SSR
+  }
+  return result;
+}
+
+export function writeDismissedDuplicateKeys(
+  organizationId: string | null | undefined,
+  keys: Iterable<string>
+): string[] {
+  const list = Array.from(
+    new Set(Array.from(keys).map((k) => String(k ?? '').trim()).filter(Boolean))
+  ).sort();
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        getDismissedDuplicatesStorageKey(organizationId),
+        JSON.stringify(list)
+      );
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return list;
+}
+
+export function isDuplicateClusterDismissed(
+  entityType: DuplicateEntityType,
+  ids: string[],
+  dismissedKeys?: Set<string> | string[] | null
+): boolean {
+  if (!dismissedKeys) return false;
+  const set = dismissedKeys instanceof Set ? dismissedKeys : new Set(dismissedKeys);
+  if (set.size === 0) return false;
+  const key = buildDuplicatePairKey(entityType, ids);
+  return set.has(key);
 }

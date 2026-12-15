@@ -42,7 +42,11 @@ import {
   type MinimalVerifactuInvoice,
   type ChainVerificationResult,
 } from '../utils/verifactu';
-import { detectDuplicateFlags } from '../utils/duplicateDetector';
+import {
+  detectDuplicateFlags,
+  isDuplicateClusterDismissed,
+  type DuplicateEntityType,
+} from '../utils/duplicateDetector';
 import { matchClientForInvoice } from '../utils/clientReports';
 import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { SegmentedControl } from '../components/SegmentedControl';
@@ -63,6 +67,11 @@ interface InvoicesPageProps {
   activityFilter: ActivityFilter;
   veriFactuEnabled?: boolean;
   organizationInfo?: ReportOrganizationInfo;
+  externalDateFilter?: { dateFrom: string; dateTo: string; label: string } | null;
+  onClearExternalDateFilter?: () => void;
+  dismissedDuplicateKeys?: Set<string>;
+  onDismissDuplicateAlert?: (entityType: DuplicateEntityType, ids: string[]) => void;
+  onRestoreDismissedDuplicates?: (entityType?: DuplicateEntityType) => void;
   onOpenNewInvoice: () => void;
   onSelectIssuedInvoice: (invoice: IssuedInvoice) => void;
   onOpenAiExpenseModal: () => void;
@@ -97,6 +106,11 @@ export function InvoicesPage({
   activityFilter,
   veriFactuEnabled = false,
   organizationInfo,
+  externalDateFilter,
+  onClearExternalDateFilter,
+  dismissedDuplicateKeys,
+  onDismissDuplicateAlert,
+  onRestoreDismissedDuplicates,
   onOpenNewInvoice,
   onSelectIssuedInvoice,
   onOpenAiExpenseModal,
@@ -110,6 +124,8 @@ export function InvoicesPage({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'Todas' | IssuedInvoiceStatus>('Todas');
   const [docTypeFilter, setDocTypeFilter] = useState<DocTypeFilter>('all');
+  const [dateFrom, setDateFrom] = useState<string>(externalDateFilter?.dateFrom || '');
+  const [dateTo, setDateTo] = useState<string>(externalDateFilter?.dateTo || '');
   const [sortField, setSortField] = useState<InvoiceSortField>('issueDate');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [chainStatus, setChainStatus] = useState<ChainVerificationResult | null>(null);
@@ -134,6 +150,45 @@ export function InvoicesPage({
     () => detectDuplicateFlags(issuedInvoices, receivedInvoices, manualEntries),
     [issuedInvoices, receivedInvoices, manualEntries]
   );
+
+  const visibleIssuedDuplicateMap = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const [id, reason] of Object.entries(duplicateFlags.issued)) {
+      const ids = duplicateFlags.issuedDetails[id]?.matchedIds ?? [id];
+      if (!isDuplicateClusterDismissed('issued', ids, dismissedDuplicateKeys)) {
+        out[id] = reason;
+      }
+    }
+    return out;
+  }, [duplicateFlags, dismissedDuplicateKeys]);
+
+  const visibleReceivedDuplicateMap = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const [id, reason] of Object.entries(duplicateFlags.received)) {
+      const ids = duplicateFlags.receivedDetails[id]?.matchedIds ?? [id];
+      if (!isDuplicateClusterDismissed('received', ids, dismissedDuplicateKeys)) {
+        out[id] = reason;
+      }
+    }
+    return out;
+  }, [duplicateFlags, dismissedDuplicateKeys]);
+
+  const dismissedInvoicesCount = useMemo(() => {
+    if (!dismissedDuplicateKeys) return 0;
+    const prefix = activeTab === 'emitidas' ? 'issued:' : 'received:';
+    let count = 0;
+    for (const k of dismissedDuplicateKeys) {
+      if (k.startsWith(prefix)) count += 1;
+    }
+    return count;
+  }, [dismissedDuplicateKeys, activeTab]);
+
+  useEffect(() => {
+    if (externalDateFilter) {
+      setDateFrom(externalDateFilter.dateFrom);
+      setDateTo(externalDateFilter.dateTo);
+    }
+  }, [externalDateFilter]);
 
   // Revoke PDF blob URL cleanly on change/unmount
   useEffect(() => {
@@ -360,6 +415,8 @@ export function InvoicesPage({
           if (type !== docTypeFilter) return false;
         }
         if (statusFilter !== 'Todas' && inv.status !== statusFilter) return false;
+        if (dateFrom && (inv.issueDate || '') < dateFrom) return false;
+        if (dateTo && (inv.issueDate || '') > dateTo) return false;
         if (!q) return true;
         return (
           inv.number.toLowerCase().includes(q) ||
@@ -382,7 +439,7 @@ export function InvoicesPage({
             return mult * (a.issueDate || '').localeCompare(b.issueDate || '');
         }
       });
-  }, [issuedInvoices, activityFilter, docTypeFilter, statusFilter, searchQuery, sortField, sortDir]);
+  }, [issuedInvoices, activityFilter, docTypeFilter, statusFilter, dateFrom, dateTo, searchQuery, sortField, sortDir]);
 
   const filteredReceived = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -390,6 +447,9 @@ export function InvoicesPage({
     return [...receivedInvoices]
       .filter((rec) => {
         if (!matchesActivity(rec.activity, activityFilter)) return false;
+        const fiscalDate = rec.accountingDate || rec.issueDate || '';
+        if (dateFrom && fiscalDate < dateFrom) return false;
+        if (dateTo && fiscalDate > dateTo) return false;
         if (!q) return true;
         return (
           rec.number.toLowerCase().includes(q) ||
@@ -412,7 +472,7 @@ export function InvoicesPage({
             return mult * (a.issueDate || '').localeCompare(b.issueDate || '');
         }
       });
-  }, [receivedInvoices, activityFilter, searchQuery, sortField, sortDir]);
+  }, [receivedInvoices, activityFilter, dateFrom, dateTo, searchQuery, sortField, sortDir]);
 
   const issuedSummary = useMemo(() => {
     let totalBilled = 0;
@@ -534,6 +594,77 @@ export function InvoicesPage({
               }
               className="w-full rounded-xl bg-white py-2 pl-10 pr-4 text-[13px] text-[#1D1D1F] placeholder:text-[#86868B] shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04] focus:border-[#0071E3] focus:outline-none focus:ring-2 focus:ring-[#0071E3]/15"
             />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 rounded-xl bg-white px-2.5 py-1.5 text-[12px] text-[#6E6E73] shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04]">
+              <span>Desde</span>
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => {
+                  setDateFrom(e.target.value);
+                  onClearExternalDateFilter?.();
+                }}
+                aria-label="Fecha desde"
+                className="bg-transparent text-[12.5px] font-medium text-[#1D1D1F] focus:outline-none"
+              />
+            </label>
+            <label className="inline-flex items-center gap-1.5 rounded-xl bg-white px-2.5 py-1.5 text-[12px] text-[#6E6E73] shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04]">
+              <span>Hasta</span>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => {
+                  setDateTo(e.target.value);
+                  onClearExternalDateFilter?.();
+                }}
+                aria-label="Fecha hasta"
+                className="bg-transparent text-[12.5px] font-medium text-[#1D1D1F] focus:outline-none"
+              />
+            </label>
+            {(dateFrom || dateTo) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDateFrom('');
+                  setDateTo('');
+                  onClearExternalDateFilter?.();
+                }}
+                className="inline-flex items-center gap-1 rounded-xl bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#6E6E73] hover:text-[#1D1D1F] border border-black/[0.06] shadow-xs transition-colors"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                Limpiar fechas
+              </button>
+            )}
+            {externalDateFilter && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#0071E3]/10 px-3 py-1 text-[12px] font-medium text-[#0071E3]">
+                Mes seleccionado: {externalDateFilter.label}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDateFrom('');
+                    setDateTo('');
+                    onClearExternalDateFilter?.();
+                  }}
+                  aria-label="Quitar filtro de mes seleccionado"
+                  className="rounded-full hover:bg-[#0071E3]/20 p-0.5"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            )}
+            {dismissedInvoicesCount > 0 && onRestoreDismissedDuplicates && (
+              <button
+                type="button"
+                onClick={() =>
+                  onRestoreDismissedDuplicates(activeTab === 'emitidas' ? 'issued' : 'received')
+                }
+                className="inline-flex items-center gap-1 rounded-xl bg-amber-50 px-2.5 py-1.5 text-[12px] font-medium text-amber-800 border border-amber-200 hover:bg-amber-100 transition-colors"
+              >
+                Ver {dismissedInvoicesCount} {dismissedInvoicesCount === 1 ? 'aviso omitido' : 'avisos omitidos'}
+              </button>
+            )}
           </div>
 
           {activeTab === 'emitidas' && (
@@ -674,14 +805,31 @@ export function InvoicesPage({
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setInvoiceDuplicateCompare(null)}
-                className="inline-flex items-center gap-1 rounded-xl bg-white border border-black/[0.08] px-3 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.04] transition-colors shrink-0"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Cerrar comparativa</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {onDismissDuplicateAlert && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDismissDuplicateAlert(
+                        invoiceDuplicateCompare.kind === 'issued' ? 'issued' : 'received',
+                        invoiceDuplicateCompare.ids
+                      );
+                      setInvoiceDuplicateCompare(null);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl bg-amber-100/80 border border-amber-300/80 px-3 py-1.5 text-[12px] font-semibold text-amber-900 hover:bg-amber-200/80 transition-colors"
+                  >
+                    Omitir aviso
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setInvoiceDuplicateCompare(null)}
+                  className="inline-flex items-center gap-1 rounded-xl bg-white border border-black/[0.08] px-3 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.04] transition-colors shrink-0"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Cerrar comparativa</span>
+                </button>
+              </div>
             </div>
 
             {invoiceDuplicateCompare.kind === 'issued' ? (
@@ -1100,14 +1248,14 @@ export function InvoicesPage({
                             >
                               {inv.number}
                             </button>
-                            {duplicateFlags.issued[inv.id] && (
+                            {visibleIssuedDuplicateMap[inv.id] && (
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   handleOpenIssuedDuplicateCompare(inv);
                                 }}
-                                title={duplicateFlags.issued[inv.id]}
+                                title={visibleIssuedDuplicateMap[inv.id]}
                                 className="inline-flex items-center gap-1 rounded-full bg-[#FFF2F2] border border-[#FFB8B8] px-2 py-0.5 text-[10.5px] font-semibold text-[#C92A2A] hover:bg-[#FFE3E3] transition-colors cursor-pointer"
                               >
                                 <AlertTriangle className="h-3 w-3 shrink-0" />
@@ -1477,14 +1625,14 @@ export function InvoicesPage({
                               </span>
                             )}
                           </div>
-                          {duplicateFlags.received[rec.id] && (
+                          {visibleReceivedDuplicateMap[rec.id] && (
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 handleOpenReceivedDuplicateCompare(rec);
                               }}
-                              title={duplicateFlags.received[rec.id]}
+                              title={visibleReceivedDuplicateMap[rec.id]}
                               className="inline-flex items-center gap-1 rounded-full bg-[#FFF2F2] border border-[#FFB8B8] px-2 py-0.5 font-sans text-[10.5px] font-semibold text-[#C92A2A] hover:bg-[#FFE3E3] transition-colors cursor-pointer"
                             >
                               <AlertTriangle className="h-3 w-3 shrink-0" />

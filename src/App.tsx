@@ -38,6 +38,14 @@ import {
   resolvePilotoClient430Code,
   type OrganizationCustomRules,
 } from './utils/tenantCustomizations';
+import {
+  buildDuplicatePairKey,
+  readDismissedDuplicateKeys,
+  writeDismissedDuplicateKeys,
+  type DuplicateEntityType,
+} from './utils/duplicateDetector';
+import { normalizePgcAccountCode } from './utils/clientReports';
+import type { ContactMergePayload } from './components/ContactMergeModal';
 import { Sidebar } from './components/Sidebar';
 import { ContactSlideOver } from './components/ContactSlideOver';
 import { InvoiceEditorModal } from './components/InvoiceEditorModal';
@@ -142,32 +150,8 @@ function MainApp() {
     refreshTenant,
   } = useTenant();
 
-  const customRules = useMemo(
-    () => getOrganizationCustomRules(organization ?? null),
-    [organization]
-  );
-
-  const initialNavRef = useRef<PersistedNavigationState | null>(null);
-  if (initialNavRef.current === null) {
-    initialNavRef.current = readPersistedNavigationState();
-  }
-  const initialNav = initialNavRef.current;
-
-  const [activeSection, setActiveSection] = useState<NavSection>(initialNav.activeSection);
-  const [activityFilter, setActivityFilter] = useState<ActivityFilter>(initialNav.activityFilter);
-  const [periodFilter, setPeriodFilter] = useState<PeriodFilter>(initialNav.periodFilter);
-  const [invoicesTab, setInvoicesTab] = useState<InvoicesTab>(initialNav.invoicesTab);
-  const [taxRegime, setTaxRegime] = useState<TaxRegime>('autonomo');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
   const isDemo = !isConfigured;
 
-  // In-memory stateful domain collections (Strictly empty in live mode)
-  const [userProfile, setUserProfile] = useState<UserProfile>(INITIAL_USER_PROFILE);
-  const effectiveVeriFactuEnabled =
-    isConfigured && organization
-      ? Boolean(organization.verifactu_enabled)
-      : Boolean(userProfile.veriFactuEnabled);
   const [clients, setClients] = useState<Contact[]>(() => (isDemo ? INITIAL_CLIENTS : []));
   const [suppliers, setSuppliers] = useState<Contact[]>(() => (isDemo ? INITIAL_SUPPLIERS : []));
   const [issuedInvoices, setIssuedInvoices] = useState<IssuedInvoice[]>(() => (isDemo ? INITIAL_ISSUED_INVOICES : []));
@@ -185,6 +169,95 @@ function MainApp() {
     }
     return Array.from(codes);
   }, [manualEntries]);
+
+  const customRules = useMemo(
+    () => getOrganizationCustomRules(organization ?? null, clients, manualEntries),
+    [organization, clients, manualEntries]
+  );
+
+  const [dismissedDuplicateKeys, setDismissedDuplicateKeys] = useState<string[]>(() =>
+    Array.from(readDismissedDuplicateKeys(organization?.id, organization?.custom_rules))
+  );
+
+  useEffect(() => {
+    setDismissedDuplicateKeys(
+      Array.from(readDismissedDuplicateKeys(organization?.id, organization?.custom_rules))
+    );
+  }, [organization?.id, organization?.custom_rules]);
+
+  const dismissedDuplicateSet = useMemo(
+    () => new Set(dismissedDuplicateKeys),
+    [dismissedDuplicateKeys]
+  );
+
+  const [invoiceExternalFilter, setInvoiceExternalFilter] = useState<{
+    dateFrom: string;
+    dateTo: string;
+    label: string;
+  } | null>(null);
+
+  const auto430SyncRef = useRef<string>('');
+  useEffect(() => {
+    if (!customRules.client430LeadingNumberMapping) return;
+    if (!Array.isArray(clients) || clients.length === 0) return;
+
+    const pending = clients
+      .map((c) => {
+        const current = String(c.accountCode ?? '').trim();
+        if (current && current !== '430') return null;
+        const resolved = resolvePilotoClient430Code(c.name);
+        if (!resolved) return null;
+        return { contact: c, accountCode: resolved };
+      })
+      .filter((x): x is { contact: Contact; accountCode: string } => x !== null);
+
+    if (pending.length === 0) return;
+    const batchKey = `${organization?.id ?? 'demo'}:${pending
+      .map((p) => `${p.contact.id}=${p.accountCode}`)
+      .join(',')}`;
+    if (auto430SyncRef.current === batchKey) return;
+    auto430SyncRef.current = batchKey;
+
+    const codeById = new Map(pending.map((p) => [p.contact.id, p.accountCode]));
+    setClients((prev) =>
+      prev.map((c) => {
+        const nextCode = codeById.get(c.id);
+        return nextCode ? { ...c, accountCode: nextCode } : c;
+      })
+    );
+
+    if (isConfigured && organization?.id) {
+      void (async () => {
+        for (const { contact, accountCode } of pending) {
+          try {
+            await updateClient(contact.id, organization.id, { account_code: accountCode });
+          } catch (err) {
+            console.warn(`Auto-asignación 4300XXX omitida para ${contact.name}:`, err);
+          }
+        }
+      })();
+    }
+  }, [customRules.client430LeadingNumberMapping, clients, isConfigured, organization?.id]);
+
+  const initialNavRef = useRef<PersistedNavigationState | null>(null);
+  if (initialNavRef.current === null) {
+    initialNavRef.current = readPersistedNavigationState();
+  }
+  const initialNav = initialNavRef.current;
+
+  const [activeSection, setActiveSection] = useState<NavSection>(initialNav.activeSection);
+  const [activityFilter, setActivityFilter] = useState<ActivityFilter>(initialNav.activityFilter);
+  const [periodFilter, setPeriodFilter] = useState<PeriodFilter>(initialNav.periodFilter);
+  const [invoicesTab, setInvoicesTab] = useState<InvoicesTab>(initialNav.invoicesTab);
+  const [taxRegime, setTaxRegime] = useState<TaxRegime>('autonomo');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // In-memory stateful domain collections (Strictly empty in live mode)
+  const [userProfile, setUserProfile] = useState<UserProfile>(INITIAL_USER_PROFILE);
+  const effectiveVeriFactuEnabled =
+    isConfigured && organization
+      ? Boolean(organization.verifactu_enabled)
+      : Boolean(userProfile.veriFactuEnabled);
 
   // Reset in-memory state on sign-out / session loss in live mode (only after initial auth loading completes)
   useEffect(() => {
@@ -1971,6 +2044,245 @@ function MainApp() {
     }
   };
 
+  const handleDismissDuplicateAlert = async (
+    entityType: DuplicateEntityType,
+    ids: string[]
+  ) => {
+    const key = buildDuplicatePairKey(entityType, ids);
+    const nextList = writeDismissedDuplicateKeys(organization?.id, [
+      ...dismissedDuplicateKeys,
+      key,
+    ]);
+    setDismissedDuplicateKeys(nextList);
+    if (isConfigured && organization?.id) {
+      try {
+        const mergedCustomRules = {
+          ...(organization.custom_rules || {}),
+          dismissedDuplicates: nextList,
+        };
+        await (supabase.from('organizations') as any)
+          .update({ custom_rules: mergedCustomRules })
+          .eq('id', organization.id);
+      } catch (err) {
+        console.warn('No se pudo persistir aviso omitido en Supabase:', err);
+      }
+    }
+    showToast('Aviso de duplicado omitido.');
+  };
+
+  const handleRestoreDismissedDuplicates = async (entityType?: DuplicateEntityType) => {
+    const nextKeys = entityType
+      ? dismissedDuplicateKeys.filter((k) => !k.startsWith(`${entityType}:`))
+      : [];
+    const savedList = writeDismissedDuplicateKeys(organization?.id, nextKeys);
+    setDismissedDuplicateKeys(savedList);
+    if (isConfigured && organization?.id) {
+      try {
+        const mergedCustomRules = {
+          ...(organization.custom_rules || {}),
+          dismissedDuplicates: savedList,
+        };
+        await (supabase.from('organizations') as any)
+          .update({ custom_rules: mergedCustomRules })
+          .eq('id', organization.id);
+      } catch (err) {
+        console.warn('No se pudieron restaurar los avisos omitidos en Supabase:', err);
+      }
+    }
+    showToast('Avisos omitidos restaurados.');
+  };
+
+  const handleNavigateToInvoicesWithFilter = (opts: {
+    tab: InvoicesTab;
+    dateFrom: string;
+    dateTo: string;
+    label: string;
+  }) => {
+    setInvoicesTab(opts.tab);
+    setInvoiceExternalFilter({
+      dateFrom: opts.dateFrom,
+      dateTo: opts.dateTo,
+      label: opts.label,
+    });
+    setActiveSection('facturas');
+  };
+
+  const handleMergeContacts = async ({
+    primaryContact,
+    secondaryContact,
+    targetAccountCode,
+  }: ContactMergePayload) => {
+    const cleanCode = targetAccountCode.replace(/[\s.]/g, '').trim();
+    const mergedNif = primaryContact.nif?.trim() || secondaryContact.nif?.trim() || '';
+    const mergedEmail = primaryContact.email?.trim() || secondaryContact.email?.trim() || '';
+    const mergedPhone = primaryContact.phone?.trim() || secondaryContact.phone?.trim() || '';
+    const mergedAddress = primaryContact.address?.trim() || secondaryContact.address?.trim() || '';
+    const mergedNotes = primaryContact.notes?.trim() || secondaryContact.notes?.trim() || '';
+
+    const updatedPrimary: Contact = {
+      ...primaryContact,
+      nif: mergedNif,
+      email: mergedEmail,
+      phone: mergedPhone,
+      address: mergedAddress,
+      notes: mergedNotes,
+      accountCode: cleanCode,
+    };
+
+    const secNormCode = normalizePgcAccountCode(secondaryContact.accountCode);
+    const secNormName = String(secondaryContact.name || '').trim().toLowerCase();
+
+    const updatedManualEntries: ManualJournalEntry[] = [];
+    const changedEntryIds = new Set<string>();
+    for (const me of manualEntries) {
+      let modified = false;
+      const nextLines = (me.lines || []).map((line) => {
+        const lineCode = normalizePgcAccountCode(line.accountCode || line.account_code);
+        const lineName = String(line.accountName || line.account_name || '');
+        const lineNameLower = lineName.trim().toLowerCase();
+        const matchesSecCode = secNormCode.length > 3 && lineCode === secNormCode;
+        const matchesSecName = secNormName.length >= 4 && lineNameLower.includes(secNormName);
+        if (matchesSecCode || matchesSecName) {
+          modified = true;
+          return {
+            ...line,
+            accountCode: cleanCode,
+            account_code: cleanCode,
+            accountName: `${cleanCode} - ${updatedPrimary.name}`,
+            account_name: `${cleanCode} - ${updatedPrimary.name}`,
+          };
+        }
+        return line;
+      });
+      if (modified) {
+        changedEntryIds.add(me.id);
+        updatedManualEntries.push({ ...me, lines: nextLines });
+      } else {
+        updatedManualEntries.push(me);
+      }
+    }
+
+    if (isConfigured && organization?.id) {
+      // 1. Update primary contact
+      const contactPatch = {
+        tax_id: mergedNif || null,
+        email: mergedEmail || null,
+        phone: mergedPhone || null,
+        address: mergedAddress || null,
+        notes: mergedNotes || null,
+        account_code: cleanCode || null,
+      };
+      if (primaryContact.kind === 'cliente') {
+        await updateClient(primaryContact.id, organization.id, contactPatch);
+      } else {
+        await updateSupplier(primaryContact.id, organization.id, contactPatch);
+      }
+
+      // 2. Migrate affected manual journal entries
+      for (const me of updatedManualEntries) {
+        if (!changedEntryIds.has(me.id)) continue;
+        await updateManualJournalEntry(me.id, {
+          entry_date: me.date || me.entryDate || '',
+          concept: me.concept,
+          document_number: me.documentNumber || null,
+          activity_id: me.activityId || null,
+          lines: (me.lines || []).map((l) => ({
+            accountCode: l.accountCode || l.account_code || '',
+            accountName: l.accountName || l.account_name || '',
+            debit: Number(l.debe ?? l.debit ?? 0),
+            credit: Number(l.haber ?? l.credit ?? 0),
+          })),
+        });
+      }
+
+      // 3. Migrate invoices or expenses
+      if (primaryContact.kind === 'cliente') {
+        const affectedInvoices = issuedInvoices.filter(
+          (inv) => inv.clientId === secondaryContact.id
+        );
+        const snapshot = createClientSnapshot(updatedPrimary);
+        for (const inv of affectedInvoices) {
+          await updateIssuedInvoice(
+            inv.id,
+            organization.id,
+            {
+              client_id: updatedPrimary.id,
+              client_snapshot: snapshot,
+            },
+            effectiveVeriFactuEnabled
+          );
+        }
+      } else {
+        const affectedExpenses = receivedInvoices.filter(
+          (exp) => exp.supplierId === secondaryContact.id
+        );
+        for (const exp of affectedExpenses) {
+          await updateReceivedInvoice(exp.id, organization.id, {
+            supplier_id: updatedPrimary.id,
+            supplier_snapshot: {
+              name: updatedPrimary.name,
+              tax_id: mergedNif || '',
+              address: mergedAddress || undefined,
+              email: mergedEmail || undefined,
+              phone: mergedPhone || undefined,
+            },
+          });
+        }
+      }
+
+      // 4. Delete secondary contact
+      if (primaryContact.kind === 'cliente') {
+        await deleteClient(secondaryContact.id, organization.id);
+      } else {
+        await deleteSupplier(secondaryContact.id, organization.id);
+      }
+    }
+
+    // Update local state
+    if (primaryContact.kind === 'cliente') {
+      setClients((prev) =>
+        prev
+          .filter((c) => c.id !== secondaryContact.id)
+          .map((c) => (c.id === updatedPrimary.id ? updatedPrimary : c))
+      );
+      setIssuedInvoices((prev) =>
+        prev.map((inv) =>
+          inv.clientId === secondaryContact.id
+            ? {
+                ...inv,
+                clientId: updatedPrimary.id,
+                clientName: updatedPrimary.name,
+                clientNif: updatedPrimary.nif,
+              }
+            : inv
+        )
+      );
+    } else {
+      setSuppliers((prev) =>
+        prev
+          .filter((s) => s.id !== secondaryContact.id)
+          .map((s) => (s.id === updatedPrimary.id ? updatedPrimary : s))
+      );
+      setReceivedInvoices((prev) =>
+        prev.map((exp) =>
+          exp.supplierId === secondaryContact.id
+            ? {
+                ...exp,
+                supplierId: updatedPrimary.id,
+                supplierName: updatedPrimary.name,
+                supplierNif: updatedPrimary.nif,
+              }
+            : exp
+        )
+      );
+    }
+    setManualEntries(updatedManualEntries);
+
+    showToast(
+      `«${secondaryContact.name}» fusionado en «${updatedPrimary.name}» (${changedEntryIds.size} asientos actualizados).`
+    );
+  };
+
   const handleSaveProfile = async (
     next: UserProfile,
     nextCustomRules?: OrganizationCustomRules
@@ -2148,6 +2460,7 @@ function MainApp() {
               onChangePeriod={setPeriodFilter}
               taxRegime={taxRegime}
               onNavigate={handleSelectSection}
+              onNavigateToInvoicesWithFilter={handleNavigateToInvoicesWithFilter}
               onSelectInvoice={(invoice) => setInvoiceModal({ open: true, invoice })}
               onNewInvoice={() => setInvoiceModal({ open: true, invoice: null })}
             />
@@ -2188,6 +2501,10 @@ function MainApp() {
                 isLoading={isContactsLoading}
                 organizationInfo={organizationInfo}
                 customRules={customRules}
+                dismissedDuplicateKeys={dismissedDuplicateSet}
+                onDismissDuplicateAlert={handleDismissDuplicateAlert}
+                onRestoreDismissedDuplicates={handleRestoreDismissedDuplicates}
+                onMergeContacts={handleMergeContacts}
                 onOpenContact={(contact) =>
                   setContactModal({ open: true, kind: 'cliente', contact })
                 }
@@ -2214,6 +2531,11 @@ function MainApp() {
               activityOptions={activityOptions}
               isLoading={isContactsLoading}
               organizationInfo={organizationInfo}
+              customRules={customRules}
+              dismissedDuplicateKeys={dismissedDuplicateSet}
+              onDismissDuplicateAlert={handleDismissDuplicateAlert}
+              onRestoreDismissedDuplicates={handleRestoreDismissedDuplicates}
+              onMergeContacts={handleMergeContacts}
               onOpenContact={(contact) =>
                 setContactModal({ open: true, kind: 'proveedor', contact })
               }
@@ -2237,6 +2559,11 @@ function MainApp() {
               activityFilter={activityFilter}
               veriFactuEnabled={effectiveVeriFactuEnabled}
               organizationInfo={organizationInfo}
+              externalDateFilter={invoiceExternalFilter}
+              onClearExternalDateFilter={() => setInvoiceExternalFilter(null)}
+              dismissedDuplicateKeys={dismissedDuplicateSet}
+              onDismissDuplicateAlert={handleDismissDuplicateAlert}
+              onRestoreDismissedDuplicates={handleRestoreDismissedDuplicates}
               onOpenNewInvoice={() => setInvoiceModal({ open: true, invoice: null })}
               onSelectIssuedInvoice={(invoice) => setInvoiceModal({ open: true, invoice })}
               onOpenAiExpenseModal={() => setExpenseModal({ open: true, expense: null })}
@@ -2264,6 +2591,9 @@ function MainApp() {
                 manualEntries={manualEntries}
                 organizationInfo={organizationInfo}
                 customRules={customRules}
+                dismissedDuplicateKeys={dismissedDuplicateSet}
+                onDismissDuplicateAlert={handleDismissDuplicateAlert}
+                onRestoreDismissedDuplicates={handleRestoreDismissedDuplicates}
                 initialSubView={accountingNav.subView}
                 initialAccountFilter={accountingNav.accountFilter}
                 initialSearchFilter={accountingNav.searchFilter}

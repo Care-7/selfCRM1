@@ -35,6 +35,8 @@ import { matchClientForAccount } from '../utils/clientReports';
 import {
   detectDuplicateFlags,
   findDuplicateJournalEntries,
+  isDuplicateClusterDismissed,
+  type DuplicateEntityType,
 } from '../utils/duplicateDetector';
 import { buildAccountingAlerts, type AccountingAlert } from '../utils/accountingAlerts';
 import type { OrganizationCustomRules } from '../utils/tenantCustomizations';
@@ -154,6 +156,9 @@ interface AccountingPageProps {
   manualEntries?: ManualJournalEntry[];
   organizationInfo?: ReportOrganizationInfo;
   customRules?: OrganizationCustomRules;
+  dismissedDuplicateKeys?: Set<string>;
+  onDismissDuplicateAlert?: (entityType: DuplicateEntityType, ids: string[]) => void;
+  onRestoreDismissedDuplicates?: (entityType?: DuplicateEntityType) => void;
   initialSubView?: AccountingSubView;
   initialAccountFilter?: string;
   initialSearchFilter?: string;
@@ -220,6 +225,9 @@ export function AccountingPage({
   manualEntries = [],
   organizationInfo,
   customRules,
+  dismissedDuplicateKeys,
+  onDismissDuplicateAlert,
+  onRestoreDismissedDuplicates,
   initialSubView,
   initialAccountFilter,
   initialSearchFilter,
@@ -366,6 +374,7 @@ export function AccountingPage({
       clients,
       suppliers,
       groupByParent3,
+      customRules,
     });
   }, [
     issuedInvoices,
@@ -377,6 +386,7 @@ export function AccountingPage({
     clients,
     suppliers,
     groupByParent3,
+    customRules,
   ]);
 
   // Generate full General Ledger (Libro Mayor)
@@ -461,9 +471,19 @@ export function AccountingPage({
         clients,
         suppliers,
         customRules,
+        dismissedDuplicateKeys,
       }),
-    [snapshot, duplicateFlags, clients, suppliers, customRules]
+    [snapshot, duplicateFlags, clients, suppliers, customRules, dismissedDuplicateKeys]
   );
+
+  const dismissedJournalCount = useMemo(() => {
+    if (!dismissedDuplicateKeys) return 0;
+    let count = 0;
+    for (const k of dismissedDuplicateKeys) {
+      if (k.startsWith('journal:')) count += 1;
+    }
+    return count;
+  }, [dismissedDuplicateKeys]);
 
   const subViewOptions = useMemo(() => {
     const hasCritical = alerts.some((a) => a.severity === 'critical');
@@ -500,7 +520,9 @@ export function AccountingPage({
       }
     }
 
-    // Recalibrate live matches against ALL entries in snapshot (ignoring active search/account filters)
+    const allJournalPool = snapshot.allYearJournalEntries ?? snapshot.journalEntries;
+
+    // Recalibrate live matches against ALL entries in full-year snapshot (ignoring active search/quarter filters)
     const liveMatches = findDuplicateJournalEntries(
       {
         date: entry.date,
@@ -509,7 +531,7 @@ export function AccountingPage({
         lines: entry.lines,
         currentEntryId: entry.id,
       },
-      snapshot.journalEntries
+      allJournalPool
     );
     if (Array.isArray(liveMatches)) {
       for (const m of liveMatches) {
@@ -519,8 +541,8 @@ export function AccountingPage({
       }
     }
 
-    // Resolve matched entries from full snapshot preserving focus entry first
-    const peerEntries = snapshot.journalEntries.filter((e) => {
+    // Resolve matched entries from full-year snapshot preserving focus entry first
+    const peerEntries = allJournalPool.filter((e) => {
       if (e.id === entry.id) return false;
       const eClean = e.id.startsWith('man-') ? e.id.slice(4) : e.id;
       return candidateIdSet.has(e.id) || candidateIdSet.has(eClean) || candidateIdSet.has(`man-${eClean}`);
@@ -542,11 +564,12 @@ export function AccountingPage({
 
   const comparedDuplicateEntries = useMemo(() => {
     if (!duplicateCompareGroup) return [];
-    const byId = new Map(snapshot.journalEntries.map((e) => [e.id, e]));
+    const allJournalPool = snapshot.allYearJournalEntries ?? snapshot.journalEntries;
+    const byId = new Map(allJournalPool.map((e) => [e.id, e]));
     return duplicateCompareGroup.entryIds
       .map((id) => byId.get(id))
       .filter((e): e is PgcJournalEntry => Boolean(e));
-  }, [duplicateCompareGroup, snapshot.journalEntries]);
+  }, [duplicateCompareGroup, snapshot.allYearJournalEntries, snapshot.journalEntries]);
 
   useEffect(() => {
     if (duplicateCompareGroup && comparedDuplicateEntries.length === 0) {
@@ -1209,7 +1232,9 @@ export function AccountingPage({
                       const matchedClient = matchClientForAccount(
                         row.accountCode,
                         row.accountName,
-                        clients || []
+                        clients || [],
+                        undefined,
+                        customRules
                       );
                       return (
                         <tr
@@ -1452,7 +1477,9 @@ export function AccountingPage({
                     const matchedClient = matchClientForAccount(
                       currentLedgerAccount.accountCode,
                       currentLedgerAccount.accountName,
-                      clients || []
+                      clients || [],
+                      undefined,
+                      customRules
                     );
                     if (!matchedClient || !onOpenClientDashboard) return null;
                     return (
@@ -1678,14 +1705,28 @@ export function AccountingPage({
                     {duplicateCompareGroup.reason}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setDuplicateCompareGroup(null)}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-white border border-black/[0.08] px-3.5 py-2 text-[12.5px] font-medium text-[#1D1D1F] shadow-sm hover:bg-[#F5F5F7] transition-colors"
-                >
-                  <X className="h-3.5 w-3.5 text-[#6E6E73]" aria-hidden="true" />
-                  <span>Cerrar comparativa (ver todo el diario)</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {onDismissDuplicateAlert && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDismissDuplicateAlert('journal', duplicateCompareGroup.entryIds);
+                        setDuplicateCompareGroup(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-100/80 border border-amber-300/80 px-3.5 py-2 text-[12.5px] font-semibold text-amber-900 hover:bg-amber-200/80 transition-colors"
+                    >
+                      Omitir aviso
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDuplicateCompareGroup(null)}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-white border border-black/[0.08] px-3.5 py-2 text-[12.5px] font-medium text-[#1D1D1F] shadow-sm hover:bg-[#F5F5F7] transition-colors"
+                  >
+                    <X className="h-3.5 w-3.5 text-[#6E6E73]" aria-hidden="true" />
+                    <span>Cerrar comparativa (ver todo el diario)</span>
+                  </button>
+                </div>
               </div>
 
               {comparedDuplicateEntries.length === 1 && (
@@ -1879,8 +1920,18 @@ export function AccountingPage({
                 const isIssuedSource = entry.sourceType === 'emitida' || entry.sourceType === 'cobro';
                 const isReceivedSource = entry.sourceType === 'recibida' || entry.sourceType === 'pago';
                 const cleanEntryId = entry.id.startsWith('man-') ? entry.id.slice(4) : entry.id;
-                const duplicateReason =
+                const rawDuplicateReason =
                   duplicateFlags.journal[entry.id] || duplicateFlags.journal[cleanEntryId];
+                const duplicateDetail =
+                  duplicateFlags.journalDetails[entry.id] || duplicateFlags.journalDetails[cleanEntryId];
+                const clusterIds = duplicateDetail?.matchedEntryIds?.length
+                  ? duplicateDetail.matchedEntryIds
+                  : [entry.id];
+                const duplicateReason =
+                  rawDuplicateReason &&
+                  !isDuplicateClusterDismissed('journal', clusterIds, dismissedDuplicateKeys)
+                    ? rawDuplicateReason
+                    : undefined;
 
                 return (
                   <article
@@ -2065,7 +2116,8 @@ export function AccountingPage({
 
         const handleResolveAlertAction = (alert: AccountingAlert) => {
           if (alert.category === 'duplicate' && alert.entryId) {
-            const targetEntry = snapshot.journalEntries.find((e) => e.id === alert.entryId);
+            const allJournalPool = snapshot.allYearJournalEntries ?? snapshot.journalEntries;
+            const targetEntry = allJournalPool.find((e) => e.id === alert.entryId);
             if (targetEntry) {
               handleSubViewChange('diario');
               handleOpenDuplicateCompare(targetEntry, alert.description);
@@ -2116,6 +2168,15 @@ export function AccountingPage({
                   </p>
                 </div>
               </div>
+              {dismissedJournalCount > 0 && onRestoreDismissedDuplicates && (
+                <button
+                  type="button"
+                  onClick={() => onRestoreDismissedDuplicates('journal')}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-50 border border-amber-200 px-3 py-1.5 text-[12px] font-medium text-amber-800 hover:bg-amber-100 transition-colors"
+                >
+                  Ver {dismissedJournalCount} {dismissedJournalCount === 1 ? 'aviso omitido' : 'avisos omitidos'}
+                </button>
+              )}
             </div>
 
             {alerts.length === 0 ? (
@@ -2176,11 +2237,29 @@ export function AccountingPage({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-3 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                         {typeof alert.amount === 'number' && (
                           <span className="text-[14px] font-semibold tabular-nums text-[#1D1D1F]">
                             {formatCurrency(alert.amount)}
                           </span>
+                        )}
+                        {alert.category === 'duplicate' && onDismissDuplicateAlert && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onDismissDuplicateAlert(
+                                'journal',
+                                alert.matchedEntryIds?.length
+                                  ? alert.matchedEntryIds
+                                  : alert.entryId
+                                  ? [alert.entryId]
+                                  : []
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-xl bg-amber-100/80 border border-amber-300/80 px-3 py-2 text-[12px] font-semibold text-amber-900 hover:bg-amber-200/80 transition-colors whitespace-nowrap"
+                          >
+                            Omitir aviso
+                          </button>
                         )}
                         <button
                           type="button"

@@ -1,5 +1,8 @@
 import type { Contact, ContactKind } from '../types';
-import type { DuplicateFlagsResult } from './duplicateDetector';
+import {
+  isDuplicateClusterDismissed,
+  type DuplicateFlagsResult,
+} from './duplicateDetector';
 import { formatCurrency, round2 } from './finance';
 import { matchClientForAccount, matchSupplierForAccount } from './clientReports';
 import type { PgcAccountingSnapshot } from './pgcAccounting';
@@ -21,6 +24,7 @@ export interface AccountingAlert {
   detail?: string;
   amount?: number;
   entryId?: string;
+  matchedEntryIds?: string[];
   accountCode?: string;
   contactKind?: ContactKind;
 }
@@ -31,6 +35,7 @@ export interface BuildAccountingAlertsParams {
   clients?: Contact[];
   suppliers?: Contact[];
   customRules?: OrganizationCustomRules;
+  dismissedDuplicateKeys?: Set<string> | string[];
 }
 
 /**
@@ -45,6 +50,7 @@ export function buildAccountingAlerts(params: BuildAccountingAlertsParams): Acco
     clients: rawClients = [],
     suppliers: rawSuppliers = [],
     customRules,
+    dismissedDuplicateKeys,
   } = params || ({} as BuildAccountingAlertsParams);
 
   const clients = Array.isArray(rawClients) ? rawClients : [];
@@ -74,6 +80,11 @@ export function buildAccountingAlerts(params: BuildAccountingAlertsParams): Acco
     if (seenDupClusterKeys.has(clusterKey)) continue;
     seenDupClusterKeys.add(clusterKey);
 
+    const clusterIds = detail?.matchedEntryIds?.length ? detail.matchedEntryIds : [entry.id];
+    if (isDuplicateClusterDismissed('journal', clusterIds, dismissedDuplicateKeys)) {
+      continue;
+    }
+
     alerts.push({
       id: `alert-dup-${cleanId}`,
       severity: 'warning',
@@ -83,6 +94,7 @@ export function buildAccountingAlerts(params: BuildAccountingAlertsParams): Acco
       detail: `${entry.concept}${entry.documentNumber ? ` · Doc: ${entry.documentNumber}` : ''}`,
       amount: entry.totalDebe,
       entryId: entry.id,
+      matchedEntryIds: clusterIds,
     });
   }
 

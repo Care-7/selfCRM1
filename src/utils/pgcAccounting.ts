@@ -7,6 +7,7 @@ import type {
 } from '../types';
 import { round2, getIssuedInvoiceTotals } from './finance';
 import { getQuarterFromIsoDate, formatAeatDate, formatAeatAmount, escapeCsvCell } from '../services/aeatBooksExportService';
+import { matchesClient430TrailingDigits, type OrganizationCustomRules } from './tenantCustomizations';
 
 export const PGC_ACCOUNT_NAMES: Record<string, string> = {
   '100': 'Capital social',
@@ -350,6 +351,7 @@ export interface PgcAccountingSnapshot {
   period: PgcAccountingPeriod;
   activityFilter: ActivityFilter;
   journalEntries: PgcJournalEntry[];
+  allYearJournalEntries?: PgcJournalEntry[];
   trialBalance: PgcTrialBalance;
   profitAndLoss: PgcProfitAndLoss;
   balanceSheet: PgcBalanceSheet;
@@ -366,6 +368,7 @@ export interface GenerateAccountingParams {
   suppliers?: Contact[];
   manualEntries?: ManualJournalEntry[];
   groupByParent3?: boolean;
+  customRules?: OrganizationCustomRules;
 }
 
 export interface PgcLedgerMovement {
@@ -419,7 +422,8 @@ export function generatePgcJournalEntries(
   activityFilter: ActivityFilter = 'Todas las actividades',
   clients?: Contact[],
   suppliers?: Contact[],
-  manualEntries?: ManualJournalEntry[]
+  manualEntries?: ManualJournalEntry[],
+  customRules?: OrganizationCustomRules
 ): PgcJournalEntry[] {
   const rawEntries: Omit<PgcJournalEntry, 'entryNumber'>[] = [];
 
@@ -744,14 +748,26 @@ export function generatePgcJournalEntries(
       }
 
       const safeRawLines = Array.isArray(me.lines) ? me.lines : [];
+      const safeClients = Array.isArray(clients) ? clients : [];
       const lines: PgcJournalLine[] = safeRawLines.map((l) => {
         const rawCode = String(l?.accountCode ?? l?.account_code ?? '').trim();
         const code = rawCode ? normalizeToOfficialPgcAccount(rawCode) : '';
         const rawName = String(l?.accountName ?? l?.account_name ?? '').trim();
-        const resolvedName =
+        let resolvedName =
           code && code !== rawCode && PGC_ACCOUNT_NAMES[code]
             ? PGC_ACCOUNT_NAMES[code]
             : rawName || (code ? getPgcAccountName(code) : '');
+
+        if (customRules?.client430LeadingNumberMapping && code.startsWith('430') && code.length > 3 && safeClients.length > 0) {
+          const matchedClient =
+            safeClients.find(
+              (c) => String(c.accountCode ?? '').replace(/[\s.]/g, '').trim() === code
+            ) || safeClients.find((c) => matchesClient430TrailingDigits(code, c.name));
+          if (matchedClient) {
+            resolvedName = `${code} · ${matchedClient.name}`;
+          }
+        }
+
         return {
           accountCode: code,
           accountName: resolvedName,
@@ -1355,6 +1371,7 @@ export function generateAccountingSnapshot(params: GenerateAccountingParams): Pg
     suppliers,
     manualEntries = [],
     groupByParent3 = false,
+    customRules,
   } = params;
 
   const ytdQuarters = getYtdQuartersForPeriod(period);
@@ -1412,16 +1429,23 @@ export function generateAccountingSnapshot(params: GenerateAccountingParams): Pg
     return { issued, received, manual };
   };
 
-  // Period-specific entries for Diario, Sumas y Saldos, and PyG
-  const periodInputs = filterInputsByQuarters(period === 'ALL' ? null : [period]);
-  const journalEntries = generatePgcJournalEntries(
-    periodInputs.issued,
-    periodInputs.received,
+  // Generate full-year entries FIRST so entryNumber (1..N) is immutable across annual & quarterly views
+  const allYearInputs = filterInputsByQuarters(null);
+  const allYearJournalEntries = generatePgcJournalEntries(
+    allYearInputs.issued,
+    allYearInputs.received,
     activityFilter,
     clients,
     suppliers,
-    periodInputs.manual
+    allYearInputs.manual,
+    customRules
   );
+
+  // Period-specific slice preserving immutable annual entry numbers
+  const journalEntries =
+    period === 'ALL'
+      ? allYearJournalEntries
+      : allYearJournalEntries.filter((e) => getQuarterFromIsoDate(e.date) === period);
 
   // 1. Build Trial Balance (Sumas y Saldos) for selected period
   const detailedTrialRows = buildTrialBalanceRows(journalEntries, false);
@@ -1511,14 +1535,8 @@ export function generateAccountingSnapshot(params: GenerateAccountingParams): Pg
   if (period === 'ALL' || period === '1T') {
     ytdTrialRows = detailedTrialRows;
   } else {
-    const ytdInputs = filterInputsByQuarters(ytdQuarters);
-    const ytdEntries = generatePgcJournalEntries(
-      ytdInputs.issued,
-      ytdInputs.received,
-      activityFilter,
-      clients,
-      suppliers,
-      ytdInputs.manual
+    const ytdEntries = allYearJournalEntries.filter((e) =>
+      ytdQuarters.includes(getQuarterFromIsoDate(e.date))
     );
     ytdTrialRows = buildTrialBalanceRows(ytdEntries, false);
   }
@@ -1580,6 +1598,7 @@ export function generateAccountingSnapshot(params: GenerateAccountingParams): Pg
     period,
     activityFilter,
     journalEntries,
+    allYearJournalEntries,
     trialBalance,
     profitAndLoss,
     balanceSheet,

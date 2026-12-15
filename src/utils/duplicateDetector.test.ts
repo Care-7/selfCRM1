@@ -7,8 +7,11 @@ import {
   findCrossDuplicateJournalForIssued,
   findCrossDuplicateJournalForReceived,
   detectDuplicateFlags,
+  findDuplicateContacts,
+  buildDuplicatePairKey,
+  isDuplicateClusterDismissed,
 } from './duplicateDetector';
-import type { IssuedInvoice, ManualJournalEntry, ReceivedInvoice } from '../types';
+import type { Contact, IssuedInvoice, ManualJournalEntry, ReceivedInvoice } from '../types';
 
 test('findDuplicateJournalEntries detects duplicate by document number + matching amount (and avoids false positives)', () => {
   const existing = [
@@ -584,4 +587,64 @@ test('detectDuplicateFlags returns issuedDetails and receivedDetails with exact 
   assert.ok(flags.receivedDetails['rec-dup-1'].matchedIds.includes('rec-dup-1'));
   assert.ok(flags.receivedDetails['rec-dup-1'].matchedIds.includes('rec-dup-2'));
   assert.ok(flags.receivedDetails['rec-dup-2'].matchedIds.includes('rec-dup-1'));
+});
+
+test('findDuplicateContacts detects symmetric duplicates by NIF, normalized name, accountCode, and leading number, and supports dismissal', () => {
+  const contacts: Contact[] = [
+    {
+      id: 'c1',
+      kind: 'cliente',
+      name: '46 C Juan Mateo Ordoñez S.L.',
+      nif: 'B12345678',
+      accountCode: '4300046',
+      email: '',
+      address: '',
+      activity: 'General',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Activo',
+      historicalVolume: 0,
+    },
+    {
+      id: 'c2',
+      kind: 'cliente',
+      name: '46 C Juan Mateo Ordonez',
+      nif: 'B-12345678',
+      accountCode: '4300046',
+      email: 'juan@test.es',
+      address: '',
+      activity: 'General',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Activo',
+      historicalVolume: 0,
+    },
+    {
+      id: 'c3',
+      kind: 'cliente',
+      name: 'Cliente Único Distinto SA',
+      nif: 'A99999999',
+      accountCode: '4300999',
+      email: '',
+      address: '',
+      activity: 'General',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Activo',
+      historicalVolume: 0,
+    },
+  ];
+
+  const dupRes = findDuplicateContacts(contacts, { client430LeadingNumberMapping: true });
+  assert.ok(dupRes.contactMap['c1']);
+  assert.ok(dupRes.contactMap['c2']);
+  assert.equal(dupRes.contactMap['c3'], undefined);
+  assert.deepEqual(dupRes.contactDetails['c1'].matchedIds.sort(), ['c1', 'c2']);
+  assert.deepEqual(dupRes.contactDetails['c2'].matchedIds.sort(), ['c1', 'c2']);
+
+  const keyA = buildDuplicatePairKey('client', ['c2', 'c1']);
+  const keyB = buildDuplicatePairKey('client', ['c1', 'c2']);
+  assert.equal(keyA, keyB);
+  assert.equal(isDuplicateClusterDismissed('client', ['c1', 'c2'], [keyA]), true);
+  assert.equal(isDuplicateClusterDismissed('client', ['c1', 'c3'], [keyA]), false);
 });

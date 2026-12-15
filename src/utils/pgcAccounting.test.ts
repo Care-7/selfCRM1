@@ -1652,3 +1652,77 @@ test('Account 410 classifies solely in Pasivo Corriente (137,53 € for 44.088,6
 
 
 
+
+test('generateAccountingSnapshot keeps entryNumber immutable across ALL and quarterly (1T/2T) views and enriches 4300XXX client names', () => {
+  const clients: Contact[] = [
+    {
+      id: 'cli-46',
+      kind: 'cliente',
+      name: '46 C Juan Mateo Ordoñez',
+      nif: '12345678Z',
+      accountCode: '4300046',
+      email: '',
+      address: '',
+      activity: 'General',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Activo',
+      historicalVolume: 0,
+    },
+  ];
+  const manualEntries = [
+    {
+      id: 'e-q1',
+      organizationId: 'org-1',
+      date: '2026-01-15',
+      entryDate: '2026-01-15',
+      concept: 'Asiento 1T',
+      source: 'imported' as const,
+      lines: [
+        { accountCode: '572', accountName: 'Bancos', debit: 100, credit: 0 },
+        { accountCode: '705', accountName: 'Ingresos', debit: 0, credit: 100 },
+      ],
+    },
+    {
+      id: 'e-q2',
+      organizationId: 'org-1',
+      date: '2026-04-20',
+      entryDate: '2026-04-20',
+      concept: 'Asiento 2T cliente 46',
+      source: 'imported' as const,
+      lines: [
+        { accountCode: '4300046', accountName: 'Cuenta 4300046', debit: 300, credit: 0 },
+        { accountCode: '705', accountName: 'Ingresos', debit: 0, credit: 300 },
+      ],
+    },
+  ];
+
+  const allSnap = generateAccountingSnapshot({
+    issuedInvoices: [],
+    receivedInvoices: [],
+    manualEntries,
+    clients,
+    year: 2026,
+    period: 'ALL',
+    customRules: { client430LeadingNumberMapping: true },
+  });
+  const q2Snap = generateAccountingSnapshot({
+    issuedInvoices: [],
+    receivedInvoices: [],
+    manualEntries,
+    clients,
+    year: 2026,
+    period: '2T',
+    customRules: { client430LeadingNumberMapping: true },
+  });
+
+  assert.equal(allSnap.journalEntries.length, 2);
+  assert.equal(allSnap.journalEntries[0].entryNumber, 1);
+  assert.equal(allSnap.journalEntries[1].entryNumber, 2);
+
+  // In 2T, the entry keeps entryNumber === 2 (not reset to 1!)
+  assert.equal(q2Snap.journalEntries.length, 1);
+  assert.equal(q2Snap.journalEntries[0].entryNumber, 2);
+  assert.equal(q2Snap.allYearJournalEntries?.length, 2);
+  assert.equal(q2Snap.journalEntries[0].lines[0].accountName, '4300046 · 46 C Juan Mateo Ordoñez');
+});
