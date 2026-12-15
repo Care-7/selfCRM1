@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowUpDown,
   BarChart3,
   BookOpen,
   CheckCircle2,
@@ -193,6 +194,13 @@ interface AccountingPageProps {
     entries: CreateManualJournalEntryInput[],
     options?: JournalImportOptions
   ) => Promise<void>;
+  onSaveCustomAccountName?: (accountCode: string, accountName: string) => Promise<void> | void;
+  onReclassifyLedgerMovements?: (opts: {
+    fromCode: string;
+    toCode: string;
+    toName: string;
+    entryIds?: string[];
+  }) => Promise<void> | void;
   autoOpenHistoricalImportTab?: HistoricalImportTab | null;
   onConsumeAutoOpenHistoricalImport?: () => void;
 }
@@ -244,6 +252,8 @@ export function AccountingPage({
   onHistoricalImportIssued,
   onHistoricalImportReceived,
   onHistoricalImportManualEntries,
+  onSaveCustomAccountName,
+  onReclassifyLedgerMovements,
   autoOpenHistoricalImportTab,
   onConsumeAutoOpenHistoricalImport,
 }: AccountingPageProps) {
@@ -293,6 +303,23 @@ export function AccountingPage({
     focusEntryId: string;
     entryIds: string[];
     reason: string;
+  } | null>(null);
+  const [journalDateSort, setJournalDateSort] = useState<'asc' | 'desc'>('asc');
+  const [accountModalState, setAccountModalState] = useState<{
+    mode: 'create' | 'edit';
+    code: string;
+    name: string;
+    reclassifyToCode: string;
+    reclassifyToName: string;
+    selectedEntryIds: string[];
+    applyReclassify: boolean;
+  } | null>(null);
+  const [accountModalSaving, setAccountModalSaving] = useState(false);
+  const [editingMovementAccount, setEditingMovementAccount] = useState<{
+    entryId: string;
+    fromCode: string;
+    targetCode: string;
+    targetName: string;
   } | null>(null);
   const duplicateCompareRef = useRef<HTMLDivElement | null>(null);
 
@@ -391,22 +418,35 @@ export function AccountingPage({
 
   // Generate full General Ledger (Libro Mayor)
   const generalLedger = useMemo(() => {
-    return generateGeneralLedger(snapshot, { groupByParent3 });
-  }, [snapshot, groupByParent3]);
+    return generateGeneralLedger(snapshot, {
+      groupByParent3,
+      customAccountNames: customRules?.customAccountNames,
+    });
+  }, [snapshot, groupByParent3, customRules?.customAccountNames]);
 
-  const ledgerComboboxAccounts = useMemo(
-    () =>
-      generalLedger.accounts.map((acc) => ({
-        accountCode: acc.accountCode,
-        accountName: acc.accountName,
-        movementCount: acc.movements.length,
-      })),
-    [generalLedger.accounts]
-  );
+  const ledgerComboboxAccounts = useMemo(() => {
+    const existing = generalLedger.accounts.map((acc) => ({
+      accountCode: acc.accountCode,
+      accountName: acc.accountName,
+      movementCount: acc.movements.length,
+    }));
+    const seen = new Set(existing.map((a) => a.accountCode));
+    const customEntries = Object.entries(customRules?.customAccountNames || {});
+    for (const [code, name] of customEntries) {
+      if (!seen.has(code)) {
+        seen.add(code);
+        existing.push({ accountCode: code, accountName: name, movementCount: 0 });
+      }
+    }
+    return existing.sort((a, b) => a.accountCode.localeCompare(b.accountCode));
+  }, [generalLedger.accounts, customRules?.customAccountNames]);
 
   // Determine active account in Libro Mayor
   const currentAccountCode = useMemo(() => {
     if (selectedAccountCodeState && generalLedger.accountMap[selectedAccountCodeState]) {
+      return selectedAccountCodeState;
+    }
+    if (selectedAccountCodeState && customRules?.customAccountNames?.[selectedAccountCodeState]) {
       return selectedAccountCodeState;
     }
     if (ledgerAccountFilter) {
@@ -428,9 +468,25 @@ export function AccountingPage({
       if (match) return match.accountCode;
     }
     return generalLedger.accounts[0]?.accountCode || '';
-  }, [selectedAccountCodeState, ledgerAccountFilter, ledgerSearch, generalLedger]);
+  }, [selectedAccountCodeState, ledgerAccountFilter, ledgerSearch, generalLedger, customRules?.customAccountNames]);
 
-  const currentLedgerAccount = generalLedger.accountMap[currentAccountCode];
+  const currentLedgerAccount = useMemo(() => {
+    if (generalLedger.accountMap[currentAccountCode]) {
+      return generalLedger.accountMap[currentAccountCode];
+    }
+    if (currentAccountCode && customRules?.customAccountNames?.[currentAccountCode]) {
+      return {
+        accountCode: currentAccountCode,
+        accountName: customRules.customAccountNames[currentAccountCode],
+        movements: [],
+        totalDebit: 0,
+        totalCredit: 0,
+        closingBalance: 0,
+        closingBalanceType: 'C' as const,
+      };
+    }
+    return undefined;
+  }, [generalLedger.accountMap, currentAccountCode, customRules?.customAccountNames]);
 
   const filteredLedgerMovements = useMemo(() => {
     if (!currentLedgerAccount) return [];
@@ -508,7 +564,11 @@ export function AccountingPage({
     }));
   }, [alerts, t]);
 
-  const handleOpenDuplicateCompare = (entry: PgcJournalEntry, fallbackReason: string) => {
+  const handleOpenDuplicateCompare = (
+    entry: PgcJournalEntry,
+    fallbackReason: string,
+    shouldScroll = false
+  ) => {
     const cleanId = entry.id.startsWith('man-') ? entry.id.slice(4) : entry.id;
     const detail =
       duplicateFlags.journalDetails[entry.id] || duplicateFlags.journalDetails[cleanId];
@@ -555,9 +615,14 @@ export function AccountingPage({
       reason: detail?.reason || fallbackReason,
     });
 
-    if (typeof window !== 'undefined') {
+    if (shouldScroll && typeof window !== 'undefined') {
       window.setTimeout(() => {
-        duplicateCompareRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const el = document.getElementById(`journal-entry-${entry.id}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } else {
+          duplicateCompareRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
       }, 40);
     }
   };
@@ -577,11 +642,11 @@ export function AccountingPage({
     }
   }, [duplicateCompareGroup, comparedDuplicateEntries.length]);
 
-  // Filter journal entries for account combobox + text search
+  // Filter journal entries for account combobox + text search, then sort by date
   const filteredJournalEntries = useMemo(() => {
     const code = journalAccountFilter.trim().toLowerCase();
     const q = journalSearch.trim().toLowerCase();
-    return snapshot.journalEntries.filter((entry) => {
+    const filtered = snapshot.journalEntries.filter((entry) => {
       const safeLines = Array.isArray(entry.lines) ? entry.lines : [];
       if (code) {
         const hasAccount = safeLines.some(
@@ -603,7 +668,18 @@ export function AccountingPage({
         )
       );
     });
-  }, [snapshot.journalEntries, journalAccountFilter, journalSearch]);
+
+    return [...filtered].sort((a, b) => {
+      const dateCmp =
+        journalDateSort === 'asc'
+          ? (a.date || '').localeCompare(b.date || '')
+          : (b.date || '').localeCompare(a.date || '');
+      if (dateCmp !== 0) return dateCmp;
+      return journalDateSort === 'asc'
+        ? a.entryNumber - b.entryNumber
+        : b.entryNumber - a.entryNumber;
+    });
+  }, [snapshot.journalEntries, journalAccountFilter, journalSearch, journalDateSort]);
 
   const handleOpenEditManualEntry = (entryId: string) => {
     const resolved = resolveManualEntryForEdit(entryId, manualEntries, snapshot.journalEntries);
@@ -1351,8 +1427,28 @@ export function AccountingPage({
               </div>
             </div>
 
-            {/* Grouping toggle + CSV Export Buttons */}
+            {/* Grouping toggle + New Subaccount + CSV Export Buttons */}
             <div className="flex flex-wrap items-center gap-2">
+              {onSaveCustomAccountName && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAccountModalState({
+                      mode: 'create',
+                      code: currentAccountCode ? currentAccountCode.slice(0, 2) : '',
+                      name: '',
+                      reclassifyToCode: '',
+                      reclassifyToName: '',
+                      selectedEntryIds: [],
+                      applyReclassify: false,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2.5 text-[13px] font-medium text-[#0071E3] shadow-sm border border-[#0071E3]/25 hover:bg-[#EEF6FF] transition-colors"
+                >
+                  <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Nueva subcuenta</span>
+                </button>
+              )}
               <label className="inline-flex items-center gap-2 rounded-xl bg-white px-3 py-2.5 text-[12.5px] font-medium text-[#1D1D1F] shadow-sm border border-black/[0.08] cursor-pointer select-none hover:bg-[#F5F5F7] transition-colors">
                 <input
                   type="checkbox"
@@ -1466,9 +1562,51 @@ export function AccountingPage({
               <div className="rounded-2xl bg-white shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03] overflow-hidden">
                 <div className="px-5 py-4 border-b border-black/[0.05] flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-[15px] font-semibold text-[#1D1D1F]">
-                      Extracto Cronológico · {currentLedgerAccount.accountCode} - {currentLedgerAccount.accountName}
-                    </h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-[15px] font-semibold text-[#1D1D1F]">
+                        Extracto Cronológico · {currentLedgerAccount.accountCode} - {currentLedgerAccount.accountName}
+                      </h3>
+                      {(onSaveCustomAccountName || onReclassifyLedgerMovements) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAccountModalState({
+                              mode: 'edit',
+                              code: currentLedgerAccount.accountCode,
+                              name: currentLedgerAccount.accountName,
+                              reclassifyToCode: '',
+                              reclassifyToName: '',
+                              selectedEntryIds: [],
+                              applyReclassify: false,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#F5F5F7] px-2.5 py-1 text-[11.5px] font-medium text-[#1D1D1F] hover:bg-black/[0.08] transition-colors"
+                        >
+                          <Pencil className="h-3 w-3 text-[#0071E3]" aria-hidden="true" />
+                          <span>Editar cuenta</span>
+                        </button>
+                      )}
+                      {onSaveCustomAccountName && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAccountModalState({
+                              mode: 'create',
+                              code: currentLedgerAccount.accountCode.slice(0, 3),
+                              name: '',
+                              reclassifyToCode: '',
+                              reclassifyToName: '',
+                              selectedEntryIds: [],
+                              applyReclassify: false,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#EEF6FF] px-2.5 py-1 text-[11.5px] font-medium text-[#0071E3] hover:bg-[#E1EFFE] transition-colors"
+                        >
+                          <Plus className="h-3 w-3" aria-hidden="true" />
+                          <span>Crear subcuenta en {currentLedgerAccount.accountCode}</span>
+                        </button>
+                      )}
+                    </div>
                     <p className="text-[12px] text-[#6E6E73] mt-0.5">
                       Mostrando {filteredLedgerMovements.length} de {currentLedgerAccount.movements.length} movimientos
                     </p>
@@ -1561,39 +1699,58 @@ export function AccountingPage({
                                 </span>
                               </td>
                               <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                                {isManualMovement && onUpdateManualEntry ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenEditManualEntry(m.entryId)}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-[#F5F5F7] px-2 py-1 text-[11px] font-medium text-[#1D1D1F] hover:bg-black/[0.08] transition-colors"
-                                    title="Editar asiento contable"
-                                  >
-                                    <Pencil className="h-3 w-3 text-[#0071E3]" />
-                                    Editar
-                                  </button>
-                                ) : isIssuedSource && onEditIssuedInvoice && m.sourceRecordId ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenSourceDocument(m.sourceType, m.sourceRecordId)}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.08] px-2 py-1 text-[11px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.16] transition-colors"
-                                    title="Editar factura origen"
-                                  >
-                                    <ExternalLink className="h-3 w-3" />
-                                    Factura
-                                  </button>
-                                ) : isReceivedSource && onEditReceivedInvoice && m.sourceRecordId ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenSourceDocument(m.sourceType, m.sourceRecordId)}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.08] px-2 py-1 text-[11px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.16] transition-colors"
-                                    title="Editar gasto origen"
-                                  >
-                                    <ExternalLink className="h-3 w-3" />
-                                    Gasto
-                                  </button>
-                                ) : (
-                                  <span className="text-[11px] text-[#86868B]">—</span>
-                                )}
+                                <div className="inline-flex items-center gap-1">
+                                  {isManualMovement && onReclassifyLedgerMovements && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditingMovementAccount({
+                                          entryId: m.entryId,
+                                          fromCode: currentLedgerAccount.accountCode,
+                                          targetCode: currentLedgerAccount.accountCode,
+                                          targetName: currentLedgerAccount.accountName,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-lg bg-[#EEF6FF] px-2 py-1 text-[11px] font-medium text-[#0071E3] hover:bg-[#E1EFFE] transition-colors"
+                                      title="Cambiar cuenta/subcuenta de este movimiento"
+                                    >
+                                      <span>Cuenta</span>
+                                    </button>
+                                  )}
+                                  {isManualMovement && onUpdateManualEntry ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenEditManualEntry(m.entryId)}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-[#F5F5F7] px-2 py-1 text-[11px] font-medium text-[#1D1D1F] hover:bg-black/[0.08] transition-colors"
+                                      title="Editar asiento contable"
+                                    >
+                                      <Pencil className="h-3 w-3 text-[#0071E3]" />
+                                      Editar
+                                    </button>
+                                  ) : isIssuedSource && onEditIssuedInvoice && m.sourceRecordId ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenSourceDocument(m.sourceType, m.sourceRecordId)}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.08] px-2 py-1 text-[11px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.16] transition-colors"
+                                      title="Editar factura origen"
+                                    >
+                                      <ExternalLink className="h-3 w-3" />
+                                      Factura
+                                    </button>
+                                  ) : isReceivedSource && onEditReceivedInvoice && m.sourceRecordId ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenSourceDocument(m.sourceType, m.sourceRecordId)}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.08] px-2 py-1 text-[11px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.16] transition-colors"
+                                      title="Editar gasto origen"
+                                    >
+                                      <ExternalLink className="h-3 w-3" />
+                                      Gasto
+                                    </button>
+                                  ) : (
+                                    <span className="text-[11px] text-[#86868B]">—</span>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                           );
@@ -1665,10 +1822,23 @@ export function AccountingPage({
               </div>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <p className="text-[13px] text-[#6E6E73] tabular-nums hidden sm:inline">
                 {filteredJournalEntries.length} asientos generados
               </p>
+              <button
+                type="button"
+                onClick={() =>
+                  setJournalDateSort((prev) => (prev === 'asc' ? 'desc' : 'asc'))
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2.5 text-[13px] font-medium text-[#1D1D1F] shadow-sm border border-black/[0.08] hover:bg-[#F5F5F7] transition-colors"
+                title="Cambiar orden cronológico del Libro Diario"
+              >
+                <ArrowUpDown className="h-3.5 w-3.5 text-[#0071E3]" aria-hidden="true" />
+                <span>
+                  {journalDateSort === 'asc' ? 'Fecha ↑ (Antiguos)' : 'Fecha ↓ (Recientes)'}
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={() =>
@@ -1685,222 +1855,6 @@ export function AccountingPage({
               </button>
             </div>
           </div>
-
-          {/* Panel Comparativo Simultáneo de Posibles Duplicados Contables */}
-          {duplicateCompareGroup && comparedDuplicateEntries.length > 0 && (
-            <section
-              ref={duplicateCompareRef}
-              aria-label="Comparativa de posible duplicado contable"
-              className="rounded-2xl border-2 border-[#F59F00]/50 bg-[#FFFDF5] p-5 shadow-md space-y-4"
-            >
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between border-b border-[#F59F00]/25 pb-3.5">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <AlertCircle className="h-5 w-5 text-[#D97706] shrink-0" aria-hidden="true" />
-                    <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[#1D1D1F]">
-                      Comparativa de Posible Duplicado Contable
-                    </h2>
-                  </div>
-                  <p className="text-[13px] text-[#78350F] leading-relaxed">
-                    {duplicateCompareGroup.reason}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {onDismissDuplicateAlert && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onDismissDuplicateAlert('journal', duplicateCompareGroup.entryIds);
-                        setDuplicateCompareGroup(null);
-                      }}
-                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-100/80 border border-amber-300/80 px-3.5 py-2 text-[12.5px] font-semibold text-amber-900 hover:bg-amber-200/80 transition-colors"
-                    >
-                      Omitir aviso
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setDuplicateCompareGroup(null)}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-white border border-black/[0.08] px-3.5 py-2 text-[12.5px] font-medium text-[#1D1D1F] shadow-sm hover:bg-[#F5F5F7] transition-colors"
-                  >
-                    <X className="h-3.5 w-3.5 text-[#6E6E73]" aria-hidden="true" />
-                    <span>Cerrar comparativa (ver todo el diario)</span>
-                  </button>
-                </div>
-              </div>
-
-              {comparedDuplicateEntries.length === 1 && (
-                <p className="text-[12.5px] text-[#92400E] bg-[#FEF3C7]/70 rounded-xl px-3.5 py-2">
-                  El asiento coincidente pertenece a otro trimestre o filtro de actividad. Cambia el periodo a «Año Completo» para ver ambos asientos lado a lado.
-                </p>
-              )}
-
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {comparedDuplicateEntries.map((cmpEntry, cmpIdx) => {
-                  const cmpIsManual =
-                    cmpEntry.isManual ||
-                    cmpEntry.sourceType === 'manual' ||
-                    cmpEntry.sourceType === 'imported';
-                  const cmpIsIssued =
-                    cmpEntry.sourceType === 'emitida' || cmpEntry.sourceType === 'cobro';
-                  const cmpIsReceived =
-                    cmpEntry.sourceType === 'recibida' || cmpEntry.sourceType === 'pago';
-                  const originLabel =
-                    cmpEntry.sourceType === 'manual'
-                      ? 'Manual'
-                      : cmpEntry.sourceType === 'imported'
-                      ? 'Importado'
-                      : cmpEntry.sourceType === 'emitida' || cmpEntry.sourceType === 'cobro'
-                      ? 'Factura emitida'
-                      : 'Gasto';
-                  const originToneClass =
-                    cmpEntry.sourceType === 'manual'
-                      ? 'bg-[#0071E3]/10 text-[#0071E3]'
-                      : cmpEntry.sourceType === 'imported'
-                      ? 'bg-[#FFF8E6] text-[#B25E00]'
-                      : cmpIsIssued
-                      ? 'bg-[#E8F8EE] text-[#1D7A3F]'
-                      : 'bg-[#FFF4E5] text-[#B25E09]';
-                  const panelLetter = String.fromCharCode(65 + cmpIdx);
-
-                  return (
-                    <article
-                      key={`cmp-${cmpEntry.id}`}
-                      className={`rounded-2xl bg-white p-4 shadow-sm border flex flex-col justify-between space-y-3 ${
-                        cmpEntry.id === duplicateCompareGroup.focusEntryId
-                          ? 'border-[#0071E3]/40'
-                          : 'border-[#F59F00]/40'
-                      }`}
-                    >
-                      <div className="space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-black/[0.06]">
-                          <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
-                            <span className="inline-flex items-center rounded-md bg-black/[0.06] px-2 py-0.5 font-semibold text-[11px] text-[#1D1D1F]">
-                              Asiento {panelLetter}
-                            </span>
-                            <span className="font-mono font-semibold text-[#0071E3]">
-                              #{cmpEntry.entryNumber}
-                            </span>
-                            <span className="tabular-nums text-[#6E6E73]">
-                              {formatDateES(cmpEntry.date)}
-                            </span>
-                          </div>
-                          <span
-                            className={`inline-flex items-center rounded-md px-2 py-0.5 font-medium text-[11px] ${originToneClass}`}
-                          >
-                            {originLabel}
-                          </span>
-                        </div>
-
-                        <p className="text-[13.5px] font-semibold text-[#1D1D1F] leading-snug">
-                          {cmpEntry.concept}
-                          {cmpEntry.documentNumber && (
-                            <span className="ml-2 font-mono text-[11.5px] font-normal text-[#6E6E73]">
-                              Doc: {cmpEntry.documentNumber}
-                            </span>
-                          )}
-                        </p>
-
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-left border-collapse text-[12px]">
-                            <thead>
-                              <tr className="text-[10.5px] font-medium text-[#86868B] border-b border-black/[0.05]">
-                                <th className="py-1.5 pr-2 font-medium w-20">Cuenta</th>
-                                <th className="py-1.5 px-1.5 font-medium">Descripción</th>
-                                <th className="py-1.5 px-1.5 font-medium text-right w-24">Debe</th>
-                                <th className="py-1.5 pl-1.5 font-medium text-right w-24">Haber</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-black/[0.04]">
-                              {cmpEntry.lines.map((line, lIdx) => (
-                                <tr key={`cmp-line-${cmpEntry.id}-${lIdx}`}>
-                                  <td className="py-1.5 pr-2 font-mono text-[11.5px] text-[#0071E3] tabular-nums">
-                                    {line.accountCode}
-                                  </td>
-                                  <td className="py-1.5 px-1.5 text-[#1D1D1F]">
-                                    {line.accountName}
-                                  </td>
-                                  <td className="py-1.5 px-1.5 text-right tabular-nums text-[#1D1D1F]">
-                                    {line.debe > 0 ? formatCurrency(line.debe) : '—'}
-                                  </td>
-                                  <td className="py-1.5 pl-1.5 text-right tabular-nums text-[#1D1D1F]">
-                                    {line.haber > 0 ? formatCurrency(line.haber) : '—'}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                            <tfoot>
-                              <tr className="border-t border-black/[0.08] font-semibold text-[#1D1D1F]">
-                                <td colSpan={2} className="pt-2 text-[11.5px] text-[#6E6E73]">
-                                  Totales
-                                </td>
-                                <td className="pt-2 px-1.5 text-right tabular-nums">
-                                  {formatCurrency(cmpEntry.totalDebe)}
-                                </td>
-                                <td className="pt-2 pl-1.5 text-right tabular-nums">
-                                  {formatCurrency(cmpEntry.totalHaber)}
-                                </td>
-                              </tr>
-                            </tfoot>
-                          </table>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-black/[0.05]">
-                        {cmpIsManual && onUpdateManualEntry && (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditManualEntry(cmpEntry.id)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.08] transition-colors"
-                          >
-                            <Pencil className="h-3.5 w-3.5 text-[#0071E3]" />
-                            Editar asiento
-                          </button>
-                        )}
-                        {!cmpIsManual &&
-                          (cmpIsIssued || cmpIsReceived) &&
-                          cmpEntry.sourceRecordId && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleOpenSourceDocument(
-                                  cmpEntry.sourceType,
-                                  cmpEntry.sourceRecordId
-                                )
-                              }
-                              className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.08] px-2.5 py-1.5 text-[12px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.16] transition-colors"
-                            >
-                              <ExternalLink className="h-3.5 w-3.5" />
-                              Editar origen
-                            </button>
-                          )}
-                        {cmpIsManual && onDeleteManualEntry && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const confirmed = window.confirm(
-                                `¿Estás seguro de eliminar el asiento duplicado #${cmpEntry.entryNumber} (${cmpEntry.concept}) por importe de ${formatCurrency(cmpEntry.totalDebe)}?`
-                              );
-                              if (!confirmed) return;
-                              const cleanId = cmpEntry.id.startsWith('man-')
-                                ? cmpEntry.id.replace(/^man-/, '')
-                                : cmpEntry.id;
-                              await onDeleteManualEntry(cleanId);
-                              setDuplicateCompareGroup(null);
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[#FFF2F2] border border-[#FFB8B8] px-2.5 py-1.5 text-[12px] font-medium text-[#C92A2A] hover:bg-[#FFE3E3] transition-colors"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            Eliminar duplicado
-                          </button>
-                        )}
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            </section>
-          )}
 
           <div className="space-y-4">
             {filteredJournalEntries.length === 0 ? (
@@ -1934,8 +1888,8 @@ export function AccountingPage({
                     : undefined;
 
                 return (
+                  <div key={entry.id} id={`journal-entry-${entry.id}`} className="space-y-3">
                   <article
-                    key={entry.id}
                     className={`rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border ${
                       duplicateReason ? 'border-[#FFB8B8]' : 'border-black/[0.03]'
                     }`}
@@ -2101,6 +2055,202 @@ export function AccountingPage({
                       </table>
                     </div>
                   </article>
+                  {duplicateCompareGroup?.focusEntryId === entry.id &&
+                    comparedDuplicateEntries.length > 0 && (
+                      <section
+                        ref={duplicateCompareRef}
+                        aria-label="Comparativa de posible duplicado contable"
+                        className="rounded-2xl border-2 border-[#F59F00]/50 bg-[#FFFDF5] p-5 shadow-md space-y-4"
+                      >
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between border-b border-[#F59F00]/25 pb-3.5">
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <AlertCircle className="h-5 w-5 text-[#D97706] shrink-0" aria-hidden="true" />
+                              <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[#1D1D1F]">
+                                Comparativa de Posible Duplicado Contable
+                              </h2>
+                            </div>
+                            <p className="text-[13px] text-[#78350F] leading-relaxed">
+                              {duplicateCompareGroup.reason}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {onDismissDuplicateAlert && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onDismissDuplicateAlert('journal', duplicateCompareGroup.entryIds);
+                                  setDuplicateCompareGroup(null);
+                                }}
+                                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-100/80 border border-amber-300/80 px-3.5 py-2 text-[12.5px] font-semibold text-amber-900 hover:bg-amber-200/80 transition-colors"
+                              >
+                                Omitir aviso
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setDuplicateCompareGroup(null)}
+                              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-white border border-black/[0.08] px-3.5 py-2 text-[12.5px] font-medium text-[#1D1D1F] shadow-sm hover:bg-[#F5F5F7] transition-colors"
+                            >
+                              <X className="h-3.5 w-3.5 text-[#6E6E73]" aria-hidden="true" />
+                              <span>Cerrar comparativa</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                          {comparedDuplicateEntries.map((cmpEntry, cmpIdx) => {
+                            const cmpIsManual =
+                              cmpEntry.isManual ||
+                              cmpEntry.sourceType === 'manual' ||
+                              cmpEntry.sourceType === 'imported';
+                            const cmpIsIssued =
+                              cmpEntry.sourceType === 'emitida' || cmpEntry.sourceType === 'cobro';
+                            const cmpIsReceived =
+                              cmpEntry.sourceType === 'recibida' || cmpEntry.sourceType === 'pago';
+                            const originLabel =
+                              cmpEntry.sourceType === 'manual'
+                                ? 'Manual'
+                                : cmpEntry.sourceType === 'imported'
+                                ? 'Importado'
+                                : cmpEntry.sourceType === 'emitida' || cmpEntry.sourceType === 'cobro'
+                                ? 'Factura emitida'
+                                : 'Gasto';
+
+                            return (
+                              <article
+                                key={`cmp-${cmpEntry.id}`}
+                                className={`rounded-xl bg-white p-4 border shadow-xs flex flex-col justify-between gap-3 ${
+                                  cmpEntry.id === duplicateCompareGroup.focusEntryId
+                                    ? 'border-[#0071E3]/40 ring-1 ring-[#0071E3]/15'
+                                    : 'border-black/[0.08]'
+                                }`}
+                              >
+                                <div className="space-y-2.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.05] pb-2.5">
+                                    <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                                      <span className="inline-flex items-center rounded-md bg-[#F5F5F7] px-2 py-0.5 font-mono font-semibold text-[#1D1D1F]">
+                                        Asiento {String.fromCharCode(65 + cmpIdx)} · #{cmpEntry.entryNumber}
+                                      </span>
+                                      <span className="tabular-nums text-[#6E6E73]">
+                                        {formatDateES(cmpEntry.date)}
+                                      </span>
+                                    </div>
+                                    <span className="inline-flex items-center rounded-md bg-[#0071E3]/10 px-2 py-0.5 text-[11px] font-medium text-[#0071E3]">
+                                      {originLabel}
+                                    </span>
+                                  </div>
+
+                                  <div>
+                                    <p className="text-[13.5px] font-semibold text-[#1D1D1F]">
+                                      {cmpEntry.concept}
+                                    </p>
+                                    {cmpEntry.documentNumber && (
+                                      <p className="text-[11.5px] font-mono text-[#6E6E73] mt-0.5">
+                                        Doc: {cmpEntry.documentNumber}
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  <div className="overflow-x-auto">
+                                    <table className="w-full text-left border-collapse text-[12px]">
+                                      <thead>
+                                        <tr className="text-[10.5px] text-[#86868B] border-b border-black/[0.05]">
+                                          <th className="py-1 pr-2 font-medium">Cuenta</th>
+                                          <th className="py-1 px-2 font-medium">Descripción</th>
+                                          <th className="py-1 px-2 font-medium text-right">Debe</th>
+                                          <th className="py-1 pl-2 font-medium text-right">Haber</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-black/[0.03]">
+                                        {cmpEntry.lines.map((l, lIdx) => (
+                                          <tr key={`${cmpEntry.id}-cmp-${lIdx}`}>
+                                            <td className="py-1 pr-2 font-mono text-[#6E6E73]">{l.accountCode}</td>
+                                            <td className="py-1 px-2 text-[#1D1D1F] truncate max-w-[170px]">
+                                              {l.accountName}
+                                            </td>
+                                            <td className="py-1 px-2 text-right tabular-nums">
+                                              {l.debe > 0 ? formatCurrency(l.debe) : '—'}
+                                            </td>
+                                            <td className="py-1 pl-2 text-right tabular-nums">
+                                              {l.haber > 0 ? formatCurrency(l.haber) : '—'}
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                      <tfoot>
+                                        <tr className="border-t border-black/[0.06] font-semibold text-[#1D1D1F]">
+                                          <td colSpan={2} className="pt-1.5 text-[11px] text-[#6E6E73]">
+                                            Total
+                                          </td>
+                                          <td className="pt-1.5 px-2 text-right tabular-nums">
+                                            {formatCurrency(cmpEntry.totalDebe)}
+                                          </td>
+                                          <td className="pt-1.5 pl-2 text-right tabular-nums">
+                                            {formatCurrency(cmpEntry.totalHaber)}
+                                          </td>
+                                        </tr>
+                                      </tfoot>
+                                    </table>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-black/[0.05] pt-2.5">
+                                  {cmpIsManual && onUpdateManualEntry && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenEditManualEntry(cmpEntry.id)}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-[#F5F5F7] px-2.5 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.08] transition-colors"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5 text-[#0071E3]" />
+                                      Editar asiento
+                                    </button>
+                                  )}
+                                  {!cmpIsManual &&
+                                    (cmpIsIssued || cmpIsReceived) &&
+                                    cmpEntry.sourceRecordId && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleOpenSourceDocument(
+                                            cmpEntry.sourceType,
+                                            cmpEntry.sourceRecordId
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.08] px-2.5 py-1.5 text-[12px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.16] transition-colors"
+                                      >
+                                        <ExternalLink className="h-3.5 w-3.5" />
+                                        Editar origen
+                                      </button>
+                                    )}
+                                  {cmpIsManual && onDeleteManualEntry && (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const confirmed = window.confirm(
+                                          `¿Estás seguro de eliminar el asiento duplicado #${cmpEntry.entryNumber} (${cmpEntry.concept}) por importe de ${formatCurrency(cmpEntry.totalDebe)}?`
+                                        );
+                                        if (!confirmed) return;
+                                        const cleanId = cmpEntry.id.startsWith('man-')
+                                          ? cmpEntry.id.replace(/^man-/, '')
+                                          : cmpEntry.id;
+                                        await onDeleteManualEntry(cleanId);
+                                        setDuplicateCompareGroup(null);
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-[#FFF2F2] border border-[#FFB8B8] px-2.5 py-1.5 text-[12px] font-medium text-[#C92A2A] hover:bg-[#FFE3E3] transition-colors"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                      Eliminar duplicado
+                                    </button>
+                                  )}
+                                </div>
+                              </article>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    )}
+                  </div>
                 );
               })
             )}
@@ -2120,7 +2270,7 @@ export function AccountingPage({
             const targetEntry = allJournalPool.find((e) => e.id === alert.entryId);
             if (targetEntry) {
               handleSubViewChange('diario');
-              handleOpenDuplicateCompare(targetEntry, alert.description);
+              handleOpenDuplicateCompare(targetEntry, alert.description, true);
             }
             return;
           }
@@ -2380,6 +2530,251 @@ export function AccountingPage({
             }}
           />
         </ErrorBoundary>
+      )}
+
+      {/* Create / Edit Account & Reclassify Movements Modal (Libro Mayor) */}
+      {accountModalState && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label={
+            accountModalState.mode === 'create'
+              ? 'Nueva subcuenta contable'
+              : 'Editar cuenta contable'
+          }
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-black/[0.08] bg-white shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between border-b border-black/[0.06] bg-[#F5F5F7]/70 px-6 py-4">
+              <h2 className="text-[16px] font-semibold text-[#1D1D1F]">
+                {accountModalState.mode === 'create'
+                  ? 'Nueva cuenta / subcuenta PGC'
+                  : `Editar cuenta ${accountModalState.code}`}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setAccountModalState(null)}
+                className="rounded-lg p-1.5 text-[#6E6E73] hover:bg-black/[0.05]"
+                aria-label="Cerrar"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const cleanCode = accountModalState.code.replace(/[\s.]/g, '').trim();
+                const cleanName = accountModalState.name.trim();
+                if (!cleanCode || !cleanName) return;
+                setAccountModalSaving(true);
+                try {
+                  if (onSaveCustomAccountName) {
+                    await onSaveCustomAccountName(cleanCode, cleanName);
+                  }
+                  if (
+                    accountModalState.mode === 'edit' &&
+                    accountModalState.applyReclassify &&
+                    accountModalState.reclassifyToCode.trim() &&
+                    onReclassifyLedgerMovements
+                  ) {
+                    const targetCode = accountModalState.reclassifyToCode.replace(/[\s.]/g, '').trim();
+                    const targetName =
+                      accountModalState.reclassifyToName.trim() ||
+                      customRules?.customAccountNames?.[targetCode] ||
+                      targetCode;
+                    await onReclassifyLedgerMovements({
+                      fromCode: cleanCode,
+                      toCode: targetCode,
+                      toName: targetName,
+                      entryIds:
+                        accountModalState.selectedEntryIds.length > 0
+                          ? accountModalState.selectedEntryIds
+                          : undefined,
+                    });
+                    setSelectedAccountCodeState(targetCode);
+                    setLedgerAccountFilter(targetCode);
+                  } else {
+                    setSelectedAccountCodeState(cleanCode);
+                    setLedgerAccountFilter(cleanCode);
+                  }
+                  setAccountModalState(null);
+                } finally {
+                  setAccountModalSaving(false);
+                }
+              }}
+              className="space-y-4 p-6"
+            >
+              <div>
+                <label className="block text-[12px] font-semibold text-[#1D1D1F] mb-1">
+                  Código PGC (ej. 701, 7000001)
+                </label>
+                <input
+                  type="text"
+                  required
+                  disabled={accountModalState.mode === 'edit'}
+                  value={accountModalState.code}
+                  onChange={(e) =>
+                    setAccountModalState((prev) =>
+                      prev ? { ...prev, code: e.target.value } : null
+                    )
+                  }
+                  className="w-full rounded-xl border border-black/15 px-3.5 py-2 font-mono text-[13px] text-[#1D1D1F] disabled:bg-[#F5F5F7]"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-semibold text-[#1D1D1F] mb-1">
+                  Denominación oficial o personalizada
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={accountModalState.name}
+                  onChange={(e) =>
+                    setAccountModalState((prev) =>
+                      prev ? { ...prev, name: e.target.value } : null
+                    )
+                  }
+                  placeholder="Ej. Venta de productos terminados"
+                  className="w-full rounded-xl border border-black/15 px-3.5 py-2 text-[13px] text-[#1D1D1F]"
+                />
+              </div>
+
+              {accountModalState.mode === 'edit' && onReclassifyLedgerMovements && (
+                <div className="rounded-xl border border-black/[0.08] bg-[#F5F5F7]/60 p-4 space-y-3">
+                  <label className="inline-flex items-center gap-2 text-[12.5px] font-semibold text-[#1D1D1F] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={accountModalState.applyReclassify}
+                      onChange={(e) =>
+                        setAccountModalState((prev) =>
+                          prev ? { ...prev, applyReclassify: e.target.checked } : null
+                        )
+                      }
+                      className="rounded accent-[#0071E3]"
+                    />
+                    <span>Reclasificar / mover apuntes a otra cuenta o subcuenta</span>
+                  </label>
+
+                  {accountModalState.applyReclassify && (
+                    <div className="space-y-2.5 pt-1">
+                      <AccountSearchCombobox
+                        value={accountModalState.reclassifyToCode}
+                        onChange={(code, resolvedName) =>
+                          setAccountModalState((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  reclassifyToCode: code,
+                                  reclassifyToName: resolvedName || code,
+                                }
+                              : null
+                          )
+                        }
+                        accounts={ledgerComboboxAccounts}
+                        clients={clients}
+                        suppliers={suppliers}
+                        includeStandardPgc={true}
+                        placeholder="Cuenta destino (ej. 701)…"
+                        ariaLabel="Cuenta destino para reclasificación"
+                      />
+                      <p className="text-[11.5px] text-[#6E6E73]">
+                        Se moverán todos los apuntes manuales/importados de {accountModalState.code} hacia la cuenta destino indicada.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setAccountModalState(null)}
+                  className="rounded-xl border border-black/10 px-4 py-2 text-[13px] font-medium text-[#1D1D1F] hover:bg-[#F5F5F7]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={accountModalSaving}
+                  className="rounded-xl bg-[#0071E3] px-4 py-2 text-[13px] font-semibold text-white hover:bg-[#0077ED] disabled:opacity-60"
+                >
+                  {accountModalSaving ? 'Guardando…' : 'Guardar cambios'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Single Movement Account Edit Modal */}
+      {editingMovementAccount && onReclassifyLedgerMovements && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Cambiar cuenta del movimiento"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-black/[0.08] bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-[15px] font-semibold text-[#1D1D1F]">
+                Cambiar cuenta del movimiento
+              </h2>
+              <button
+                type="button"
+                onClick={() => setEditingMovementAccount(null)}
+                className="rounded-lg p-1 text-[#6E6E73] hover:bg-black/[0.05]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <AccountSearchCombobox
+              value={editingMovementAccount.targetCode}
+              onChange={(code, resolvedName) =>
+                setEditingMovementAccount((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        targetCode: code,
+                        targetName: resolvedName || code,
+                      }
+                    : null
+                )
+              }
+              accounts={ledgerComboboxAccounts}
+              clients={clients}
+              suppliers={suppliers}
+              includeStandardPgc={true}
+              placeholder="Selecciona nueva cuenta o subcuenta (ej. 701)…"
+              ariaLabel="Nueva cuenta contable del movimiento"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingMovementAccount(null)}
+                className="rounded-xl border border-black/10 px-3.5 py-2 text-[12.5px] font-medium text-[#1D1D1F]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const targetCode = editingMovementAccount.targetCode.replace(/[\s.]/g, '').trim();
+                  if (!targetCode) return;
+                  await onReclassifyLedgerMovements({
+                    fromCode: editingMovementAccount.fromCode,
+                    toCode: targetCode,
+                    toName: editingMovementAccount.targetName || targetCode,
+                    entryIds: [editingMovementAccount.entryId],
+                  });
+                  setEditingMovementAccount(null);
+                }}
+                className="rounded-xl bg-[#0071E3] px-4 py-2 text-[12.5px] font-semibold text-white hover:bg-[#0077ED]"
+              >
+                Aplicar cambio
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Executive Accounting PDF Report Modal */}

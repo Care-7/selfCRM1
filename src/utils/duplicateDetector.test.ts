@@ -10,6 +10,7 @@ import {
   findDuplicateContacts,
   buildDuplicatePairKey,
   isDuplicateClusterDismissed,
+  classifyJournalEntryNature,
 } from './duplicateDetector';
 import type { Contact, IssuedInvoice, ManualJournalEntry, ReceivedInvoice } from '../types';
 
@@ -647,4 +648,60 @@ test('findDuplicateContacts detects symmetric duplicates by NIF, normalized name
   assert.equal(keyA, keyB);
   assert.equal(isDuplicateClusterDismissed('client', ['c1', 'c2'], [keyA]), true);
   assert.equal(isDuplicateClusterDismissed('client', ['c1', 'c3'], [keyA]), false);
+});
+
+test('classifyJournalEntryNature and detectDuplicateFlags NEVER flag an invoice accrual and its cobro/pago settlement as duplicates', () => {
+  const issued: IssuedInvoice[] = [
+    {
+      id: 'inv-settle-1',
+      number: 'F-2026-010',
+      series: 'F',
+      documentType: 'normal',
+      clientId: 'cli-1',
+      clientName: 'Cliente Uno SL',
+      clientNif: 'B11111111',
+      activity: 'General',
+      issueDate: '2026-05-10',
+      dueDate: '2026-05-10',
+      lines: [{ id: 'l1', description: 'Servicios', quantity: 1, unitPrice: 1000 }],
+      ivaRate: 21,
+      irpfRate: 0,
+      taxBase: 1000,
+      vatTotal: 210,
+      totalAmount: 1210,
+      status: 'Cobrada',
+      paidAt: '2026-05-10',
+      veriFactuLocked: false,
+    },
+  ];
+
+  const settlementManualEntry: ManualJournalEntry = {
+    id: 'man-cobro-1',
+    date: '2026-05-10',
+    entryDate: '2026-05-10',
+    documentNumber: 'F-2026-010',
+    concept: 'Cobro factura F-2026-010',
+    source: 'manual',
+    lines: [
+      { accountCode: '5720001', accountName: 'Bancos', debit: 1210, credit: 0 },
+      { accountCode: '4300001', accountName: 'Cliente Uno SL', debit: 0, credit: 1210 },
+    ],
+  };
+
+  assert.equal(classifyJournalEntryNature({ sourceType: 'emitida', lines: [] }), 'accrual');
+  assert.equal(classifyJournalEntryNature({ sourceType: 'cobro', lines: [] }), 'settlement');
+  assert.equal(classifyJournalEntryNature(settlementManualEntry), 'settlement');
+
+  const flags = detectDuplicateFlags(issued, [], [settlementManualEntry]);
+  assert.equal(flags.issued['inv-settle-1'], undefined, 'Issued accrual must NOT be flagged against 572/430 settlement');
+  assert.equal(flags.journal['man-cobro-1'], undefined, 'Settlement entry must NOT be flagged against issued accrual');
+
+  // However, two identical settlement entries ARE flagged
+  const dupSettlement: ManualJournalEntry = {
+    ...settlementManualEntry,
+    id: 'man-cobro-2',
+  };
+  const settlementFlags = detectDuplicateFlags([], [], [settlementManualEntry, dupSettlement]);
+  assert.ok(settlementFlags.journal['man-cobro-1']);
+  assert.ok(settlementFlags.journal['man-cobro-2']);
 });

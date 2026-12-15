@@ -170,10 +170,21 @@ function MainApp() {
     return Array.from(codes);
   }, [manualEntries]);
 
-  const customRules = useMemo(
-    () => getOrganizationCustomRules(organization ?? null, clients, manualEntries),
-    [organization, clients, manualEntries]
-  );
+  const [demoCustomAccountNames, setDemoCustomAccountNames] = useState<Record<string, string>>({});
+
+  const customRules = useMemo(() => {
+    const base = getOrganizationCustomRules(organization ?? null, clients, manualEntries);
+    if (!isConfigured && Object.keys(demoCustomAccountNames).length > 0) {
+      return {
+        ...base,
+        customAccountNames: {
+          ...(base.customAccountNames || {}),
+          ...demoCustomAccountNames,
+        },
+      };
+    }
+    return base;
+  }, [organization, clients, manualEntries, isConfigured, demoCustomAccountNames]);
 
   const [dismissedDuplicateKeys, setDismissedDuplicateKeys] = useState<string[]>(() =>
     Array.from(readDismissedDuplicateKeys(organization?.id, organization?.custom_rules))
@@ -2013,6 +2024,107 @@ function MainApp() {
     }
   };
 
+  const handleSaveCustomAccountName = async (accountCode: string, accountName: string) => {
+    const cleanCode = accountCode.replace(/[\s.]/g, '').trim();
+    const cleanName = accountName.trim();
+    if (!cleanCode || !cleanName) return;
+
+    if (isConfigured && organization) {
+      const nextCustomAccountNames = {
+        ...(customRules.customAccountNames || {}),
+        [cleanCode]: cleanName,
+      };
+      const mergedCustomRules = {
+        ...(organization.custom_rules || {}),
+        customAccountNames: nextCustomAccountNames,
+      };
+      const { error } = await (supabase.from('organizations') as any)
+        .update({ custom_rules: mergedCustomRules })
+        .eq('id', organization.id);
+      if (error) {
+        console.error('Error guardando cuenta personalizada:', error);
+        showToast('Error al guardar la cuenta personalizada en Supabase.');
+        return;
+      }
+      await refreshTenant();
+    } else {
+      setDemoCustomAccountNames((prev) => ({
+        ...prev,
+        [cleanCode]: cleanName,
+      }));
+    }
+    showToast(`Cuenta ${cleanCode} · «${cleanName}» guardada correctamente.`);
+  };
+
+  const handleReclassifyLedgerMovements = async (opts: {
+    fromCode: string;
+    toCode: string;
+    toName: string;
+    entryIds?: string[];
+  }) => {
+    const fromClean = opts.fromCode.replace(/[\s.]/g, '').trim();
+    const toClean = opts.toCode.replace(/[\s.]/g, '').trim();
+    const toName = opts.toName.trim() || toClean;
+    if (!fromClean || !toClean || fromClean === toClean) return;
+
+    const targetEntryIdSet = opts.entryIds?.length
+      ? new Set(
+          opts.entryIds.map((id) => (id.startsWith('man-') ? id.slice(4) : id))
+        )
+      : null;
+
+    const changedIds = new Set<string>();
+    const updatedList = manualEntries.map((me) => {
+      const meCleanId = me.id.startsWith('man-') ? me.id.slice(4) : me.id;
+      if (targetEntryIdSet && !targetEntryIdSet.has(me.id) && !targetEntryIdSet.has(meCleanId)) {
+        return me;
+      }
+      let modified = false;
+      const nextLines = (me.lines || []).map((line) => {
+        const lineCode = normalizePgcAccountCode(line.accountCode || line.account_code);
+        if (lineCode === fromClean) {
+          modified = true;
+          return {
+            ...line,
+            accountCode: toClean,
+            account_code: toClean,
+            accountName: toName,
+            account_name: toName,
+          };
+        }
+        return line;
+      });
+      if (modified) {
+        changedIds.add(me.id);
+        return { ...me, lines: nextLines };
+      }
+      return me;
+    });
+
+    if (isConfigured && organization) {
+      for (const me of updatedList) {
+        if (!changedIds.has(me.id)) continue;
+        await updateManualJournalEntry(me.id, {
+          entry_date: me.date || me.entryDate || '',
+          concept: me.concept,
+          document_number: me.documentNumber || null,
+          activity_id: me.activityId || null,
+          lines: (me.lines || []).map((l) => ({
+            accountCode: l.accountCode || l.account_code || '',
+            accountName: l.accountName || l.account_name || '',
+            debit: Number(l.debe ?? l.debit ?? 0),
+            credit: Number(l.haber ?? l.credit ?? 0),
+          })),
+        });
+      }
+    }
+
+    setManualEntries(updatedList);
+    showToast(
+      `Reclasificados ${changedIds.size} asientos de ${fromClean} a ${toClean} (${toName}).`
+    );
+  };
+
   const handleAutoAssignPiloto430Codes = async (
     updates: Array<{ contact: Contact; accountCode: string }>
   ) => {
@@ -2615,6 +2727,8 @@ function MainApp() {
                 onHistoricalImportIssued={handleHistoricalImportIssued}
                 onHistoricalImportReceived={handleHistoricalImportReceived}
                 onHistoricalImportManualEntries={handleHistoricalImportManualEntries}
+                onSaveCustomAccountName={handleSaveCustomAccountName}
+                onReclassifyLedgerMovements={handleReclassifyLedgerMovements}
                 autoOpenHistoricalImportTab={pendingHistoricalImportTab}
                 onConsumeAutoOpenHistoricalImport={() => setPendingHistoricalImportTab(null)}
               />

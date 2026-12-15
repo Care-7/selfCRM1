@@ -1726,3 +1726,56 @@ test('generateAccountingSnapshot keeps entryNumber immutable across ALL and quar
   assert.equal(q2Snap.allYearJournalEntries?.length, 2);
   assert.equal(q2Snap.journalEntries[0].lines[0].accountName, '4300046 · 46 C Juan Mateo Ordoñez');
 });
+
+test('getPgcAccountName, generateAccountingSnapshot and generateGeneralLedger honor customAccountNames (e.g. 701) and preserve entryNumber across date sorting', () => {
+  const customAccountNames = {
+    '701': 'Venta de productos terminados',
+    '7000001': 'Cuotas ordinarias',
+  };
+
+  assert.equal(getPgcAccountName('701', customAccountNames), 'Venta de productos terminados');
+  assert.equal(getPgcAccountName('7000001', customAccountNames), 'Cuotas ordinarias');
+  assert.equal(getPgcAccountName('7010002', customAccountNames), 'Venta de productos terminados (7010002)');
+
+  const manualEntries: ManualJournalEntry[] = [
+    {
+      id: 'm-1',
+      date: '2026-01-10',
+      entryDate: '2026-01-10',
+      concept: 'Venta producto A',
+      source: 'manual',
+      lines: [
+        { accountCode: '572', accountName: 'Bancos', debit: 500, credit: 0 },
+        { accountCode: '701', accountName: 'Ingresos', debit: 0, credit: 500 },
+      ],
+    },
+    {
+      id: 'm-2',
+      date: '2026-03-15',
+      entryDate: '2026-03-15',
+      concept: 'Cuota ordinaria',
+      source: 'manual',
+      lines: [
+        { accountCode: '572', accountName: 'Bancos', debit: 200, credit: 0 },
+        { accountCode: '7000001', accountName: 'Ingresos', debit: 0, credit: 200 },
+      ],
+    },
+  ];
+
+  const snapshot = generateAccountingSnapshot({
+    issuedInvoices: [],
+    receivedInvoices: [],
+    manualEntries,
+    year: 2026,
+    customRules: { customAccountNames },
+  });
+
+  const ledger = generateGeneralLedger(snapshot, { customAccountNames });
+  assert.equal(ledger.accountMap['701']?.accountName, 'Venta de productos terminados');
+  assert.equal(ledger.accountMap['7000001']?.accountName, 'Cuotas ordinarias');
+
+  // Descending date sort preserves immutable annual entryNumber
+  const descSorted = [...snapshot.journalEntries].sort((a, b) => b.date.localeCompare(a.date));
+  assert.equal(descSorted[0].entryNumber, 2);
+  assert.equal(descSorted[1].entryNumber, 1);
+});

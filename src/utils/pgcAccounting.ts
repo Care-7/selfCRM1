@@ -125,9 +125,30 @@ export function normalizeToOfficialPgcAccount(rawCode: string): string {
   return clean.slice(0, 3);
 }
 
-export function getPgcAccountName(code: string): string {
+export function getPgcAccountName(
+  code: string,
+  customAccountNames?: Record<string, string>
+): string {
   const clean = String(code ?? '').trim();
   if (!clean) return 'Cuenta sin código';
+  if (customAccountNames?.[clean]) return customAccountNames[clean];
+
+  if (clean.length > 4) {
+    const prefix4 = clean.slice(0, 4);
+    if (customAccountNames?.[prefix4]) {
+      return `${customAccountNames[prefix4]} (${clean})`;
+    }
+    const prefix3 = clean.slice(0, 3);
+    if (customAccountNames?.[prefix3]) {
+      return `${customAccountNames[prefix3]} (${clean})`;
+    }
+  } else if (clean.length === 4) {
+    const prefix3 = clean.slice(0, 3);
+    if (customAccountNames?.[prefix3]) {
+      return `${customAccountNames[prefix3]} (${clean})`;
+    }
+  }
+
   if (PGC_ACCOUNT_NAMES[clean]) return PGC_ACCOUNT_NAMES[clean];
 
   if (clean.length > 4) {
@@ -409,6 +430,7 @@ export interface GenerateLedgerOptions {
   accountCode?: string;
   search?: string;
   groupByParent3?: boolean;
+  customAccountNames?: Record<string, string>;
 }
 
 /**
@@ -749,14 +771,21 @@ export function generatePgcJournalEntries(
 
       const safeRawLines = Array.isArray(me.lines) ? me.lines : [];
       const safeClients = Array.isArray(clients) ? clients : [];
+      const customNames = customRules?.customAccountNames;
       const lines: PgcJournalLine[] = safeRawLines.map((l) => {
         const rawCode = String(l?.accountCode ?? l?.account_code ?? '').trim();
-        const code = rawCode ? normalizeToOfficialPgcAccount(rawCode) : '';
+        const cleanRaw = rawCode.replace(/[\s.]/g, '');
+        const code = rawCode
+          ? customNames?.[cleanRaw]
+            ? cleanRaw
+            : normalizeToOfficialPgcAccount(rawCode)
+          : '';
         const rawName = String(l?.accountName ?? l?.account_name ?? '').trim();
         let resolvedName =
-          code && code !== rawCode && PGC_ACCOUNT_NAMES[code]
+          (code && customNames?.[code]) ||
+          (code && code !== rawCode && PGC_ACCOUNT_NAMES[code]
             ? PGC_ACCOUNT_NAMES[code]
-            : rawName || (code ? getPgcAccountName(code) : '');
+            : rawName || (code ? getPgcAccountName(code, customNames) : ''));
 
         if (customRules?.client430LeadingNumberMapping && code.startsWith('430') && code.length > 3 && safeClients.length > 0) {
           const matchedClient =
@@ -819,7 +848,8 @@ function getYtdQuartersForPeriod(period: PgcAccountingPeriod): Array<'1T' | '2T'
 
 function buildTrialBalanceRows(
   entries: PgcJournalEntry[],
-  groupByParent3 = false
+  groupByParent3 = false,
+  customAccountNames?: Record<string, string>
 ): PgcTrialBalanceRow[] {
   const accountMap = new Map<string, { sumDebit: number; sumCredit: number; richName?: string }>();
 
@@ -851,7 +881,11 @@ function buildTrialBalanceRows(
 
     return {
       accountCode: code,
-      accountName: groupByParent3 ? getPgcAccountName(code) : acc.richName || getPgcAccountName(code),
+      accountName:
+        customAccountNames?.[code] ||
+        (groupByParent3
+          ? getPgcAccountName(code, customAccountNames)
+          : acc.richName || getPgcAccountName(code, customAccountNames)),
       sumDebit: acc.sumDebit,
       sumCredit: acc.sumCredit,
       debitBalance,
@@ -1447,9 +1481,13 @@ export function generateAccountingSnapshot(params: GenerateAccountingParams): Pg
       ? allYearJournalEntries
       : allYearJournalEntries.filter((e) => getQuarterFromIsoDate(e.date) === period);
 
+  const customAccountNames = customRules?.customAccountNames;
+
   // 1. Build Trial Balance (Sumas y Saldos) for selected period
-  const detailedTrialRows = buildTrialBalanceRows(journalEntries, false);
-  const trialRows = groupByParent3 ? buildTrialBalanceRows(journalEntries, true) : detailedTrialRows;
+  const detailedTrialRows = buildTrialBalanceRows(journalEntries, false, customAccountNames);
+  const trialRows = groupByParent3
+    ? buildTrialBalanceRows(journalEntries, true, customAccountNames)
+    : detailedTrialRows;
 
   const totalDebit = round2(trialRows.reduce((s, r) => s + r.sumDebit, 0));
   const totalCredit = round2(trialRows.reduce((s, r) => s + r.sumCredit, 0));
@@ -1502,7 +1540,7 @@ export function generateAccountingSnapshot(params: GenerateAccountingParams): Pg
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([parent3, info]) => ({
         code: parent3,
-        name: getPgcAccountName(parent3),
+        name: getPgcAccountName(parent3, customAccountNames),
         amount: info.amount,
         ...(info.subAccounts.length > 0
           ? { subAccounts: info.subAccounts.sort((a, b) => a.code.localeCompare(b.code)) }
@@ -1681,6 +1719,7 @@ export function generateGeneralLedger(
 
   // Group lines by accountCode (or 3-digit parent PGC account when options.groupByParent3 is enabled)
   const groupByParent3 = Boolean(options?.groupByParent3);
+  const customAccountNames = options?.customAccountNames;
   const accountLinesMap = new Map<
     string,
     { accountName: string; lines: Array<{ entry: PgcJournalEntry; line: PgcJournalLine; index: number }> }
@@ -1694,7 +1733,11 @@ export function generateGeneralLedger(
       if (!code) return;
       if (!accountLinesMap.has(code)) {
         accountLinesMap.set(code, {
-          accountName: groupByParent3 ? getPgcAccountName(code) : line.accountName,
+          accountName:
+            customAccountNames?.[code] ||
+            (groupByParent3
+              ? getPgcAccountName(code, customAccountNames)
+              : line.accountName || getPgcAccountName(code, customAccountNames)),
           lines: [],
         });
       }

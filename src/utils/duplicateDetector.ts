@@ -96,16 +96,79 @@ function isSameExactAmount(a: number, b: number): boolean {
   return Math.abs(round2(a) - round2(b)) <= 0.01;
 }
 
+export type JournalEntryNature = 'accrual' | 'settlement' | 'other';
+
+/**
+ * Classifies a journal entry's PGC nature:
+ * - 'accrual': invoice issuance/expense accrual (emitida/recibida or touches 6x, 7x, 472, 477)
+ * - 'settlement': collection/payment via treasury (cobro/pago or touches 57x against 430/410/400/465/475/476 without 6x/7x)
+ * - 'other': opening, closing, equity, or other non-invoice movements
+ * Accrual and settlement entries are complementary phases of the same operation and must NEVER be flagged as duplicates.
+ */
+export function classifyJournalEntryNature(
+  entry:
+    | {
+        sourceType?: string | null;
+        source?: string | null;
+        lines?: Array<{ accountCode?: string | null; account_code?: string | null }>;
+      }
+    | null
+    | undefined
+): JournalEntryNature {
+  if (!entry) return 'other';
+  const st = String(entry.sourceType ?? entry.source ?? '').trim().toLowerCase();
+  if (st === 'emitida' || st === 'recibida') return 'accrual';
+  if (st === 'cobro' || st === 'pago') return 'settlement';
+
+  const lines = Array.isArray(entry.lines) ? entry.lines : [];
+  let hasAccrualAccount = false;
+  let hasTreasuryAccount = false;
+  let hasThirdPartyOrTaxSettlementAccount = false;
+
+  for (const line of lines) {
+    const code = String(line?.accountCode ?? line?.account_code ?? '')
+      .replace(/[\s.]/g, '')
+      .trim();
+    if (!code) continue;
+    if (
+      code.startsWith('6') ||
+      code.startsWith('7') ||
+      code.startsWith('472') ||
+      code.startsWith('477')
+    ) {
+      hasAccrualAccount = true;
+    } else if (code.startsWith('57')) {
+      hasTreasuryAccount = true;
+    } else if (
+      code.startsWith('430') ||
+      code.startsWith('410') ||
+      code.startsWith('400') ||
+      code.startsWith('465') ||
+      code.startsWith('475') ||
+      code.startsWith('476')
+    ) {
+      hasThirdPartyOrTaxSettlementAccount = true;
+    }
+  }
+
+  if (hasAccrualAccount) return 'accrual';
+  if (hasTreasuryAccount && hasThirdPartyOrTaxSettlementAccount) return 'settlement';
+  return 'other';
+}
+
 /**
  * Detects if a candidate journal entry duplicates an existing automatic or manual journal entry.
  * Strict zero-false-positive rules:
- * 1) Same non-empty documentNumber AND matching total amount (± 0.01 €).
- * 2) Same date + exact same concept (non-empty) + exact same amount (± 0.01 €) + common account.
+ * 1) Never pairs an 'accrual' entry (devengo) with a 'settlement' entry (cobro/pago).
+ * 2) Same non-empty documentNumber AND matching total amount (± 0.01 €).
+ * 3) Same date + exact same concept (non-empty) + exact same amount (± 0.01 €) + common account.
  */
 export function findDuplicateJournalEntries(
   arg1: {
     id?: string;
     currentEntryId?: string;
+    sourceType?: string;
+    source?: string;
     date: string;
     concept?: string;
     documentNumber?: string;
@@ -130,10 +193,23 @@ export function findDuplicateJournalEntries(
   const candidateAccounts = new Set(
     safeCandidateLines.map((l) => String(l?.accountCode ?? '').trim()).filter(Boolean)
   );
+  const candidateNature = classifyJournalEntryNature({
+    sourceType: candidate.sourceType,
+    source: candidate.source,
+    lines: safeCandidateLines,
+  });
 
   for (const existing of existingEntries) {
     if (!existing) continue;
     if (excludeId && existing.id === excludeId) continue;
+
+    const existingNature = classifyJournalEntryNature(existing as any);
+    if (
+      (candidateNature === 'accrual' && existingNature === 'settlement') ||
+      (candidateNature === 'settlement' && existingNature === 'accrual')
+    ) {
+      continue;
+    }
 
     const existingDate = String((existing as any).date || (existing as any).entryDate || '').slice(0, 10);
     const existingDoc = normalizeNumber((existing as any).documentNumber || '');
@@ -506,6 +582,7 @@ export function findCrossDuplicateJournalForIssued(
   const matches: CrossJournalDuplicateMatch[] = [];
 
   for (const entry of manualEntries) {
+    if (classifyJournalEntryNature(entry) === 'settlement') continue;
     const entryDate = getManualEntryDate(entry);
     const entryDoc = normalizeDocToken(entry.documentNumber);
     const entryConceptRaw = String(entry.concept ?? '').trim();
@@ -576,6 +653,7 @@ export function findCrossDuplicateJournalForReceived(
   const matches: CrossJournalDuplicateMatch[] = [];
 
   for (const entry of manualEntries) {
+    if (classifyJournalEntryNature(entry) === 'settlement') continue;
     const entryDate = getManualEntryDate(entry);
     const entryDoc = normalizeDocToken(entry.documentNumber);
     const entryConceptRaw = String(entry.concept ?? '').trim();

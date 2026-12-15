@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Search,
@@ -233,11 +233,6 @@ export function InvoicesPage({
       ids: orderedIds,
       reason,
     });
-    if (typeof window !== 'undefined') {
-      window.setTimeout(() => {
-        duplicateCompareRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 40);
-    }
   };
 
   const handleOpenReceivedDuplicateCompare = (rec: ReceivedInvoice) => {
@@ -251,11 +246,6 @@ export function InvoicesPage({
       ids: orderedIds,
       reason,
     });
-    if (typeof window !== 'undefined') {
-      window.setTimeout(() => {
-        duplicateCompareRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 40);
-    }
   };
 
   const comparedIssuedInvoices = useMemo(() => {
@@ -779,366 +769,6 @@ export function InvoicesPage({
         </div>
       )}
 
-      {/* Side-by-Side Duplicate Comparison Panel */}
-      {invoiceDuplicateCompare &&
-        ((invoiceDuplicateCompare.kind === 'issued' && comparedIssuedInvoices.length > 0) ||
-          (invoiceDuplicateCompare.kind === 'received' && comparedReceivedInvoices.length > 0)) && (
-          <section
-            ref={duplicateCompareRef}
-            aria-label="Comparación en paralelo de documentos duplicados"
-            className="rounded-2xl border-2 border-[#F59E0B]/60 bg-[#FFFDF5] p-5 shadow-[0_6px_24px_rgba(245,158,11,0.10)] space-y-4"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#FEF3C7] text-[#B45309]">
-                  <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-                </span>
-                <div className="min-w-0">
-                  <h2 className="text-[15px] font-semibold text-[#92400E]">
-                    Comparativa en paralelo ·{' '}
-                    {invoiceDuplicateCompare.kind === 'issued'
-                      ? `${comparedIssuedInvoices.length} ${comparedIssuedInvoices.length === 1 ? 'factura emitida' : 'facturas emitidas'}`
-                      : `${comparedReceivedInvoices.length} ${comparedReceivedInvoices.length === 1 ? 'gasto recibido' : 'gastos recibidos'}`}
-                  </h2>
-                  <p className="text-[12.5px] text-[#78350F] mt-0.5 leading-relaxed">
-                    {invoiceDuplicateCompare.reason}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {onDismissDuplicateAlert && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onDismissDuplicateAlert(
-                        invoiceDuplicateCompare.kind === 'issued' ? 'issued' : 'received',
-                        invoiceDuplicateCompare.ids
-                      );
-                      setInvoiceDuplicateCompare(null);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-xl bg-amber-100/80 border border-amber-300/80 px-3 py-1.5 text-[12px] font-semibold text-amber-900 hover:bg-amber-200/80 transition-colors"
-                  >
-                    Omitir aviso
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setInvoiceDuplicateCompare(null)}
-                  className="inline-flex items-center gap-1 rounded-xl bg-white border border-black/[0.08] px-3 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.04] transition-colors shrink-0"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Cerrar comparativa</span>
-                </button>
-              </div>
-            </div>
-
-            {invoiceDuplicateCompare.kind === 'issued' ? (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {comparedIssuedInvoices.map((inv, idx) => {
-                  const totals = getIssuedInvoiceTotals(inv);
-                  const isFocus = inv.id === invoiceDuplicateCompare.focusId;
-                  const cardLabel = `Factura ${String.fromCharCode(65 + idx)}`;
-                  return (
-                    <div
-                      key={inv.id}
-                      className={`rounded-2xl bg-white p-4 border shadow-[0_1px_3px_rgba(0,0,0,0.04)] flex flex-col justify-between gap-4 ${
-                        isFocus ? 'border-[#F59E0B] ring-1 ring-[#F59E0B]/30' : 'border-black/[0.07]'
-                      }`}
-                    >
-                      <div className="space-y-3">
-                        <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-black/[0.05]">
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="inline-flex items-center rounded-md bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-semibold text-[#92400E]">
-                                {cardLabel}
-                              </span>
-                              <span className="font-mono text-[14px] font-semibold text-[#1D1D1F]">
-                                {inv.number}
-                              </span>
-                              {isFocus && (
-                                <span className="text-[11px] font-medium text-[#6E6E73]">
-                                  (Seleccionada)
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[12px] text-[#6E6E73] mt-1 tabular-nums">
-                              Emisión: <strong className="text-[#1D1D1F]">{formatDateES(inv.issueDate)}</strong>
-                              {inv.dueDate ? ` · Vencimiento: ${formatDateES(inv.dueDate)}` : ''}
-                            </p>
-                          </div>
-                          <StatusBadge
-                            label={inv.status}
-                            tone={
-                              inv.status === 'Cobrada'
-                                ? 'success'
-                                : inv.status === 'Pendiente'
-                                ? 'warning'
-                                : 'neutral'
-                            }
-                          />
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2 text-[12.5px]">
-                          <div>
-                            <span className="block text-[11px] text-[#86868B]">Cliente</span>
-                            <span className="font-medium text-[#1D1D1F]">{inv.clientName || '—'}</span>
-                          </div>
-                          <div>
-                            <span className="block text-[11px] text-[#86868B]">NIF / CIF</span>
-                            <span className="font-mono text-[#1D1D1F]">{inv.clientNif || '—'}</span>
-                          </div>
-                          <div>
-                            <span className="block text-[11px] text-[#86868B]">Actividad</span>
-                            <span className="text-[#1D1D1F]">{inv.activity || '—'}</span>
-                          </div>
-                          <div>
-                            <span className="block text-[11px] text-[#86868B]">Método de pago</span>
-                            <span className="text-[#1D1D1F]">{inv.paymentMethod || 'Sin especificar'}</span>
-                          </div>
-                        </div>
-
-                        {/* Lines / Concepts */}
-                        <div className="rounded-xl bg-[#F5F5F7]/80 p-3 space-y-1.5 border border-black/[0.04]">
-                          <p className="text-[11px] font-semibold uppercase tracking-wide text-[#6E6E73]">
-                            Conceptos ({inv.lines?.length || 0})
-                          </p>
-                          {inv.lines && inv.lines.length > 0 ? (
-                            <ul className="space-y-1 text-[12px] text-[#1D1D1F]">
-                              {inv.lines.slice(0, 4).map((line, lIdx) => (
-                                <li
-                                  key={line.id || lIdx}
-                                  className="flex items-center justify-between gap-2"
-                                >
-                                  <span className="truncate">
-                                    {line.quantity} × {line.description || line.concept || 'Concepto'}
-                                  </span>
-                                  <span className="tabular-nums font-medium shrink-0">
-                                    {formatCurrency(
-                                      line.taxBase != null
-                                        ? line.taxBase
-                                        : Number(line.quantity || 0) * Number(line.unitPrice || 0)
-                                    )}
-                                  </span>
-                                </li>
-                              ))}
-                              {inv.lines.length > 4 && (
-                                <li className="text-[11px] text-[#6E6E73]">
-                                  +{inv.lines.length - 4} líneas adicionales
-                                </li>
-                              )}
-                            </ul>
-                          ) : (
-                            <p className="text-[12px] text-[#6E6E73] italic">
-                              {inv.notes || 'Sin desglose de líneas'}
-                            </p>
-                          )}
-                        </div>
-
-                        {/* Fiscal Totals */}
-                        <div className="grid grid-cols-4 gap-2 rounded-xl bg-[#FBFBFD] px-3 py-2.5 border border-black/[0.04] text-[12px] tabular-nums">
-                          <div>
-                            <span className="block text-[10.5px] text-[#86868B]">Base</span>
-                            <span className="font-medium text-[#1D1D1F]">
-                              {formatCurrency(totals.baseImponible)}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="block text-[10.5px] text-[#86868B]">IVA ({inv.ivaRate}%)</span>
-                            <span className="font-medium text-[#1D1D1F]">
-                              {formatCurrency(totals.ivaAmount)}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="block text-[10.5px] text-[#86868B]">IRPF ({inv.irpfRate}%)</span>
-                            <span className="font-medium text-[#1D1D1F]">
-                              {totals.irpfAmount !== 0 ? `-${formatCurrency(Math.abs(totals.irpfAmount))}` : '0,00 €'}
-                            </span>
-                          </div>
-                          <div className="text-right">
-                            <span className="block text-[10.5px] text-[#86868B]">Total</span>
-                            <span className="font-semibold text-[#1D1D1F]">
-                              {formatCurrency(totals.total)}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-black/[0.05]">
-                        <button
-                          type="button"
-                          onClick={() => onSelectIssuedInvoice(inv)}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5F5F7] px-3 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.07] transition-colors"
-                        >
-                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Editar</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handlePreviewInvoicePdf(inv)}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0071E3]/[0.09] px-3 py-1.5 text-[12px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.18] transition-colors"
-                        >
-                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Previsualizar PDF</span>
-                        </button>
-                        {onDeleteIssuedInvoice && (
-                          <button
-                            type="button"
-                            disabled={deletingInvoiceId === inv.id}
-                            onClick={() => handleQuickDeleteIssued(inv)}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFF2F2] border border-[#FFB8B8] px-3 py-1.5 text-[12px] font-semibold text-[#C92A2A] hover:bg-[#FFE3E3] transition-colors disabled:opacity-50"
-                          >
-                            {deletingInvoiceId === inv.id ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                            ) : (
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            )}
-                            <span>Eliminar duplicado</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {comparedReceivedInvoices.map((rec, idx) => {
-                  const totals = getReceivedInvoiceTotals(rec);
-                  const isFocus = rec.id === invoiceDuplicateCompare.focusId;
-                  const cardLabel = `Gasto ${String.fromCharCode(65 + idx)}`;
-                  return (
-                    <div
-                      key={rec.id}
-                      className={`rounded-2xl bg-white p-4 border shadow-[0_1px_3px_rgba(0,0,0,0.04)] flex flex-col justify-between gap-4 ${
-                        isFocus ? 'border-[#F59E0B] ring-1 ring-[#F59E0B]/30' : 'border-black/[0.07]'
-                      }`}
-                    >
-                      <div className="space-y-3">
-                        <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-black/[0.05]">
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="inline-flex items-center rounded-md bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-semibold text-[#92400E]">
-                                {cardLabel}
-                              </span>
-                              <span className="font-mono text-[14px] font-semibold text-[#1D1D1F]">
-                                {rec.number}
-                              </span>
-                              {isFocus && (
-                                <span className="text-[11px] font-medium text-[#6E6E73]">
-                                  (Seleccionado)
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[12px] text-[#6E6E73] mt-1 tabular-nums">
-                              Emisión: <strong className="text-[#1D1D1F]">{formatDateES(rec.issueDate)}</strong>
-                              {rec.accountingDate && rec.accountingDate !== rec.issueDate
-                                ? ` · Contable: ${formatDateES(rec.accountingDate)}`
-                                : ''}
-                            </p>
-                          </div>
-                          <StatusBadge
-                            label={rec.paymentStatus === 'paid' ? 'Pagado' : rec.status}
-                            tone={
-                              rec.paymentStatus === 'paid' || rec.status === 'Contabilizada'
-                                ? 'success'
-                                : 'warning'
-                            }
-                          />
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2 text-[12.5px]">
-                          <div>
-                            <span className="block text-[11px] text-[#86868B]">Proveedor</span>
-                            <span className="font-medium text-[#1D1D1F]">{rec.supplierName || '—'}</span>
-                          </div>
-                          <div>
-                            <span className="block text-[11px] text-[#86868B]">NIF / CIF</span>
-                            <span className="font-mono text-[#1D1D1F]">{rec.supplierNif || '—'}</span>
-                          </div>
-                          <div>
-                            <span className="block text-[11px] text-[#86868B]">Cuenta PGC</span>
-                            <span className="font-mono text-[#1D1D1F]">
-                              {rec.pgcAccountCode} · {rec.pgcAccountName}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="block text-[11px] text-[#86868B]">Método de pago</span>
-                            <span className="text-[#1D1D1F]">{rec.paymentMethod || 'Sin especificar'}</span>
-                          </div>
-                        </div>
-
-                        <div className="rounded-xl bg-[#F5F5F7]/80 p-3 border border-black/[0.04]">
-                          <span className="block text-[11px] font-semibold uppercase tracking-wide text-[#6E6E73] mb-1">
-                            Concepto
-                          </span>
-                          <p className="text-[12.5px] text-[#1D1D1F]">{rec.concept || 'Sin concepto'}</p>
-                        </div>
-
-                        <div className="grid grid-cols-4 gap-2 rounded-xl bg-[#FBFBFD] px-3 py-2.5 border border-black/[0.04] text-[12px] tabular-nums">
-                          <div>
-                            <span className="block text-[10.5px] text-[#86868B]">Base</span>
-                            <span className="font-medium text-[#1D1D1F]">
-                              {formatCurrency(totals.baseImponible)}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="block text-[10.5px] text-[#86868B]">IVA ({rec.ivaRate}%)</span>
-                            <span className="font-medium text-[#1D1D1F]">
-                              {formatCurrency(totals.ivaAmount)}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="block text-[10.5px] text-[#86868B]">
-                              IRPF ({rec.irpfRetainedRate ?? 0}%)
-                            </span>
-                            <span className="font-medium text-[#1D1D1F]">
-                              {totals.irpfAmount > 0 ? `-${formatCurrency(totals.irpfAmount)}` : '0,00 €'}
-                            </span>
-                          </div>
-                          <div className="text-right">
-                            <span className="block text-[10.5px] text-[#86868B]">Total</span>
-                            <span className="font-semibold text-[#1D1D1F]">
-                              {formatCurrency(totals.total)}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-black/[0.05]">
-                        {onSelectReceivedInvoice && (
-                          <button
-                            type="button"
-                            onClick={() => onSelectReceivedInvoice(rec)}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#F5F5F7] px-3 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.07] transition-colors"
-                          >
-                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Editar</span>
-                          </button>
-                        )}
-                        {onDeleteReceivedInvoice && (
-                          <button
-                            type="button"
-                            disabled={deletingReceivedId === rec.id}
-                            onClick={() => handleQuickDeleteReceived(rec)}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFF2F2] border border-[#FFB8B8] px-3 py-1.5 text-[12px] font-semibold text-[#C92A2A] hover:bg-[#FFE3E3] transition-colors disabled:opacity-50"
-                          >
-                            {deletingReceivedId === rec.id ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                            ) : (
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            )}
-                            <span>Eliminar duplicado</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        )}
-
       {/* Table Surface */}
       <div className="overflow-hidden rounded-2xl bg-white shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
         {activeTab === 'emitidas' ? (
@@ -1234,8 +864,8 @@ export function InvoicesPage({
                     const isValued = inv.isValued !== false;
 
                     return (
+                      <Fragment key={inv.id}>
                       <tr
-                        key={inv.id}
                         className="group transition-colors hover:bg-[#F5F5F7]/70"
                       >
                         {/* Number */}
@@ -1508,6 +1138,134 @@ export function InvoicesPage({
                           </button>
                         </td>
                       </tr>
+                      {invoiceDuplicateCompare?.kind === 'issued' &&
+                        invoiceDuplicateCompare.focusId === inv.id &&
+                        comparedIssuedInvoices.length > 0 && (
+                          <tr className="bg-[#FFFDF5]">
+                            <td colSpan={8} className="p-4">
+                              <section
+                                ref={duplicateCompareRef}
+                                aria-label="Comparación en paralelo de documentos duplicados"
+                                className="rounded-2xl border-2 border-[#F59E0B]/60 bg-[#FFFDF5] p-4 shadow-sm space-y-4"
+                              >
+                                <div className="flex flex-wrap items-start justify-between gap-3">
+                                  <div className="flex items-start gap-2.5 min-w-0">
+                                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#FEF3C7] text-[#B45309]">
+                                      <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                                    </span>
+                                    <div className="min-w-0">
+                                      <h2 className="text-[14.5px] font-semibold text-[#92400E]">
+                                        Comparativa en paralelo · {comparedIssuedInvoices.length}{' '}
+                                        {comparedIssuedInvoices.length === 1 ? 'factura emitida' : 'facturas emitidas'}
+                                      </h2>
+                                      <p className="text-[12.5px] text-[#78350F] mt-0.5 leading-relaxed">
+                                        {invoiceDuplicateCompare.reason}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    {onDismissDuplicateAlert && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          onDismissDuplicateAlert('issued', invoiceDuplicateCompare.ids);
+                                          setInvoiceDuplicateCompare(null);
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded-xl bg-amber-100/80 border border-amber-300/80 px-3 py-1.5 text-[12px] font-semibold text-amber-900 hover:bg-amber-200/80 transition-colors"
+                                      >
+                                        Omitir aviso
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setInvoiceDuplicateCompare(null)}
+                                      className="inline-flex items-center gap-1 rounded-xl bg-white border border-black/[0.08] px-3 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.04] transition-colors"
+                                    >
+                                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                      <span>Cerrar comparativa</span>
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                  {comparedIssuedInvoices.map((cmpInv, idx) => {
+                                    const cmpTotals = getIssuedInvoiceTotals(cmpInv);
+                                    const isFocus = cmpInv.id === invoiceDuplicateCompare.focusId;
+                                    return (
+                                      <div
+                                        key={cmpInv.id}
+                                        className={`rounded-2xl bg-white p-4 border shadow-xs flex flex-col justify-between gap-3 ${
+                                          isFocus ? 'border-[#F59E0B] ring-1 ring-[#F59E0B]/30' : 'border-black/[0.07]'
+                                        }`}
+                                      >
+                                        <div className="space-y-2.5">
+                                          <div className="flex items-start justify-between gap-2 pb-2 border-b border-black/[0.05]">
+                                            <div>
+                                              <div className="flex items-center gap-2">
+                                                <span className="inline-flex items-center rounded-md bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-semibold text-[#92400E]">
+                                                  Factura {String.fromCharCode(65 + idx)}
+                                                </span>
+                                                <span className="font-mono text-[13.5px] font-semibold text-[#1D1D1F]">
+                                                  {cmpInv.number}
+                                                </span>
+                                              </div>
+                                              <p className="text-[12px] text-[#6E6E73] mt-1 tabular-nums">
+                                                Emisión: <strong className="text-[#1D1D1F]">{formatDateES(cmpInv.issueDate)}</strong>
+                                              </p>
+                                            </div>
+                                            <StatusBadge
+                                              label={cmpInv.status}
+                                              tone={cmpInv.status === 'Cobrada' ? 'success' : cmpInv.status === 'Pendiente' ? 'warning' : 'neutral'}
+                                            />
+                                          </div>
+                                          <div className="grid grid-cols-2 gap-2 text-[12px]">
+                                            <div>
+                                              <span className="block text-[10.5px] text-[#86868B]">Cliente</span>
+                                              <span className="font-medium text-[#1D1D1F]">{cmpInv.clientName || '—'}</span>
+                                            </div>
+                                            <div>
+                                              <span className="block text-[10.5px] text-[#86868B]">Total</span>
+                                              <span className="font-semibold tabular-nums text-[#1D1D1F]">{formatCurrency(cmpTotals.total)}</span>
+                                            </div>
+                                          </div>
+                                        </div>
+                                        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-black/[0.05]">
+                                          <button
+                                            type="button"
+                                            onClick={() => onSelectIssuedInvoice(cmpInv)}
+                                            className="inline-flex items-center gap-1 rounded-xl bg-[#F5F5F7] px-2.5 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.07]"
+                                          >
+                                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                                            <span>Editar</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handlePreviewInvoicePdf(cmpInv)}
+                                            className="inline-flex items-center gap-1 rounded-xl bg-[#0071E3]/[0.09] px-2.5 py-1.5 text-[12px] font-medium text-[#0071E3] hover:bg-[#0071E3]/[0.18]"
+                                          >
+                                            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                                            <span>PDF</span>
+                                          </button>
+                                          {onDeleteIssuedInvoice && (
+                                            <button
+                                              type="button"
+                                              disabled={deletingInvoiceId === cmpInv.id}
+                                              onClick={() => handleQuickDeleteIssued(cmpInv)}
+                                              className="inline-flex items-center gap-1 rounded-xl bg-[#FFF2F2] border border-[#FFB8B8] px-2.5 py-1.5 text-[12px] font-semibold text-[#C92A2A] hover:bg-[#FFE3E3] disabled:opacity-50"
+                                            >
+                                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                              <span>Eliminar duplicado</span>
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </section>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </tbody>
@@ -1605,8 +1363,8 @@ export function InvoicesPage({
                 {filteredReceived.map((rec) => {
                   const totals = getReceivedInvoiceTotals(rec);
                   return (
+                    <Fragment key={rec.id}>
                     <tr
-                      key={rec.id}
                       onClick={() => onSelectReceivedInvoice?.(rec)}
                       className={`transition-colors hover:bg-[#F5F5F7]/70 ${
                         onSelectReceivedInvoice ? 'cursor-pointer' : ''
@@ -1687,6 +1445,128 @@ export function InvoicesPage({
                         </button>
                       </td>
                     </tr>
+                    {invoiceDuplicateCompare?.kind === 'received' &&
+                      invoiceDuplicateCompare.focusId === rec.id &&
+                      comparedReceivedInvoices.length > 0 && (
+                        <tr className="bg-[#FFFDF5]">
+                          <td colSpan={7} className="p-4">
+                            <section
+                              ref={duplicateCompareRef}
+                              aria-label="Comparación en paralelo de gastos duplicados"
+                              className="rounded-2xl border-2 border-[#F59E0B]/60 bg-[#FFFDF5] p-4 shadow-sm space-y-4"
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-3">
+                                <div className="flex items-start gap-2.5 min-w-0">
+                                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#FEF3C7] text-[#B45309]">
+                                    <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                                  </span>
+                                  <div className="min-w-0">
+                                    <h2 className="text-[14.5px] font-semibold text-[#92400E]">
+                                      Comparativa en paralelo · {comparedReceivedInvoices.length}{' '}
+                                      {comparedReceivedInvoices.length === 1 ? 'gasto recibido' : 'gastos recibidos'}
+                                    </h2>
+                                    <p className="text-[12.5px] text-[#78350F] mt-0.5 leading-relaxed">
+                                      {invoiceDuplicateCompare.reason}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  {onDismissDuplicateAlert && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onDismissDuplicateAlert('received', invoiceDuplicateCompare.ids);
+                                        setInvoiceDuplicateCompare(null);
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-xl bg-amber-100/80 border border-amber-300/80 px-3 py-1.5 text-[12px] font-semibold text-amber-900 hover:bg-amber-200/80 transition-colors"
+                                    >
+                                      Omitir aviso
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setInvoiceDuplicateCompare(null)}
+                                    className="inline-flex items-center gap-1 rounded-xl bg-white border border-black/[0.08] px-3 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.04] transition-colors"
+                                  >
+                                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Cerrar comparativa</span>
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                {comparedReceivedInvoices.map((cmpRec, idx) => {
+                                  const cmpTotals = getReceivedInvoiceTotals(cmpRec);
+                                  const isFocus = cmpRec.id === invoiceDuplicateCompare.focusId;
+                                  return (
+                                    <div
+                                      key={cmpRec.id}
+                                      className={`rounded-2xl bg-white p-4 border shadow-xs flex flex-col justify-between gap-3 ${
+                                        isFocus ? 'border-[#F59E0B] ring-1 ring-[#F59E0B]/30' : 'border-black/[0.07]'
+                                      }`}
+                                    >
+                                      <div className="space-y-2.5">
+                                        <div className="flex items-start justify-between gap-2 pb-2 border-b border-black/[0.05]">
+                                          <div>
+                                            <div className="flex items-center gap-2">
+                                              <span className="inline-flex items-center rounded-md bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-semibold text-[#92400E]">
+                                                Gasto {String.fromCharCode(65 + idx)}
+                                              </span>
+                                              <span className="font-mono text-[13.5px] font-semibold text-[#1D1D1F]">
+                                                {cmpRec.number}
+                                              </span>
+                                            </div>
+                                            <p className="text-[12px] text-[#6E6E73] mt-1 tabular-nums">
+                                              Emisión: <strong className="text-[#1D1D1F]">{formatDateES(cmpRec.issueDate)}</strong>
+                                            </p>
+                                          </div>
+                                          <StatusBadge
+                                            label={cmpRec.paymentStatus === 'paid' ? 'Pagado' : cmpRec.status}
+                                            tone={cmpRec.paymentStatus === 'paid' || cmpRec.status === 'Contabilizada' ? 'success' : 'warning'}
+                                          />
+                                        </div>
+                                        <div className="grid grid-cols-2 gap-2 text-[12px]">
+                                          <div>
+                                            <span className="block text-[10.5px] text-[#86868B]">Proveedor</span>
+                                            <span className="font-medium text-[#1D1D1F]">{cmpRec.supplierName || '—'}</span>
+                                          </div>
+                                          <div>
+                                            <span className="block text-[10.5px] text-[#86868B]">Total</span>
+                                            <span className="font-semibold tabular-nums text-[#1D1D1F]">{formatCurrency(cmpTotals.total)}</span>
+                                          </div>
+                                        </div>
+                                      </div>
+                                      <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-black/[0.05]">
+                                        {onSelectReceivedInvoice && (
+                                          <button
+                                            type="button"
+                                            onClick={() => onSelectReceivedInvoice(cmpRec)}
+                                            className="inline-flex items-center gap-1 rounded-xl bg-[#F5F5F7] px-2.5 py-1.5 text-[12px] font-medium text-[#1D1D1F] hover:bg-black/[0.07]"
+                                          >
+                                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                                            <span>Editar</span>
+                                          </button>
+                                        )}
+                                        {onDeleteReceivedInvoice && (
+                                          <button
+                                            type="button"
+                                            disabled={deletingReceivedId === cmpRec.id}
+                                            onClick={() => handleQuickDeleteReceived(cmpRec)}
+                                            className="inline-flex items-center gap-1 rounded-xl bg-[#FFF2F2] border border-[#FFB8B8] px-2.5 py-1.5 text-[12px] font-semibold text-[#C92A2A] hover:bg-[#FFE3E3] disabled:opacity-50"
+                                          >
+                                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                            <span>Eliminar duplicado</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </section>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
                   );
                 })}
               </tbody>

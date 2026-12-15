@@ -7,6 +7,7 @@
 export interface OrganizationCustomRules {
   client430LeadingNumberMapping?: boolean;
   dismissedDuplicates?: string[];
+  customAccountNames?: Record<string, string>;
 }
 
 export interface OrganizationRuleSource {
@@ -77,9 +78,22 @@ export function getOrganizationCustomRules(
   const dismissedDuplicates = Array.isArray(rules?.dismissedDuplicates)
     ? rules!.dismissedDuplicates.filter((k): k is string => typeof k === 'string')
     : undefined;
+  let customAccountNames: Record<string, string> | undefined;
+  if (rules?.customAccountNames && typeof rules.customAccountNames === 'object' && !Array.isArray(rules.customAccountNames)) {
+    const cleaned: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rules.customAccountNames as Record<string, unknown>)) {
+      const code = String(k ?? '').replace(/[\s.]/g, '').trim();
+      const name = typeof v === 'string' ? v.trim() : '';
+      if (code && name) cleaned[code] = name;
+    }
+    if (Object.keys(cleaned).length > 0) {
+      customAccountNames = cleaned;
+    }
+  }
   return {
     client430LeadingNumberMapping: isClient430LeadingNumberEnabled(org, clients, manualEntries),
     ...(dismissedDuplicates ? { dismissedDuplicates } : {}),
+    ...(customAccountNames ? { customAccountNames } : {}),
   };
 }
 
