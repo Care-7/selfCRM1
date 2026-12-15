@@ -380,3 +380,31 @@ export async function replaceImportedJournalEntriesForYear(
   return bulkImportManualJournalEntries(organizationId, entries);
 }
 
+/**
+ * Deletes ONLY `source = 'imported'` journal entries for a specific calendar year,
+ * leaving `source = 'manual'` entries and other fiscal years untouched.
+ */
+export async function deleteImportedJournalEntriesForYear(
+  organizationId: string,
+  year: number
+): Promise<void> {
+  if (!isValidUuid(organizationId)) {
+    throw new Error('Identificador de organización no válido para eliminar asientos importados.');
+  }
+  if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+    throw new Error(`Ejercicio contable no válido (${year}). Debe estar comprendido entre 2000 y 2100.`);
+  }
+
+  const { error } = await (supabase
+    .from('manual_journal_entries') as any)
+    .delete()
+    .eq('organization_id', organizationId)
+    .eq('source', 'imported')
+    .gte('entry_date', `${year}-01-01`)
+    .lte('entry_date', `${year}-12-31`);
+
+  if (error) {
+    throw new Error(mapDatabaseError(error, 'asiento contable'));
+  }
+}
+

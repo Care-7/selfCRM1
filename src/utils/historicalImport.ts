@@ -75,7 +75,7 @@ export function parseSpanishNumber(val: string | number | undefined | null): num
 /**
  * Normalizes dates from various formats (YYYYMMDD, DD/MM/YYYY, DD/MM/YYYY HH:mm:ss, YYYY-MM-DD, ISO timestamps) into YYYY-MM-DD
  */
-export function parseHistoricalDate(val: string | undefined | null, fallback = '2026-01-01'): string {
+export function parseHistoricalDate(val: string | undefined | null, fallback = ''): string {
   if (!val) return fallback;
   const datePart = String(val).trim().split(/[\sT]+/)[0];
   if (!datePart) return fallback;
@@ -537,7 +537,7 @@ export function parseContaSolJournalCsv(
   rows.forEach((row, idx) => {
     const asiapu = (row[colIndex.asiapu] || `ENTRY-${idx + 1}`).trim();
     const fecapuRaw = colIndex.fecapu >= 0 ? row[colIndex.fecapu] : '';
-    const date = parseHistoricalDate(fecapuRaw, '2025-01-01');
+    const date = parseHistoricalDate(fecapuRaw, '');
     const ordapuRaw = colIndex.ordapu >= 0 ? row[colIndex.ordapu] : '';
     const parsedOrdapu = ordapuRaw !== '' && ordapuRaw != null ? parseInt(String(ordapuRaw).trim(), 10) : NaN;
     const ordapu = Number.isFinite(parsedOrdapu) ? parsedOrdapu : Number.MAX_SAFE_INTEGER;
@@ -589,6 +589,14 @@ export function parseContaSolJournalCsv(
     rawLines.sort((a, b) => a.ordapu - b.ordapu || a.lineIdx - b.lineIdx);
 
     const [entryNum, date] = groupKey.split('_');
+    if (!date) {
+      invalidEntries.push({
+        entryNumber: entryNum,
+        reason: 'Fecha inválida o vacía en FECAPU.',
+        linesCount: rawLines.length,
+      });
+      return;
+    }
     const firstConcept = rawLines[0]?.concept?.trim();
     const fallbackDescriptiveConcept = rawLines
       .map((l) => l.concept.trim())

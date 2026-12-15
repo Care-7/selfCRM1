@@ -340,3 +340,18 @@ test('normalizeToOfficialPgcAccount normalizes general accounts (5700000->570, 5
 
 
 
+
+test('parseHistoricalDate returns empty string by default on invalid/empty dates and parseContaSolJournalCsv rejects entries without valid FECAPU', () => {
+  assert.equal(parseHistoricalDate(''), '');
+  assert.equal(parseHistoricalDate(undefined), '');
+  assert.equal(parseHistoricalDate('fecha-invalida'), '');
+
+  const csv = `ASIAPU;FECAPU;CUEAPU;CONAPU;DOCAPU;D-HAPU;IMEAPU
+99;fecha-invalida;5720000;Asiento sin fecha;;D;100,00
+99;fecha-invalida;7050000;Asiento sin fecha;;H;100,00`;
+
+  const result = parseContaSolJournalCsv(csv);
+  assert.equal(result.summary.validEntries, 0);
+  assert.equal(result.summary.invalidEntries, 1);
+  assert.ok(result.invalidEntries[0].reason.includes('Fecha inválida o vacía en FECAPU'));
+});

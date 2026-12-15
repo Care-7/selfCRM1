@@ -193,6 +193,7 @@ interface AccountingPageProps {
     entries: CreateManualJournalEntryInput[],
     options?: JournalImportOptions
   ) => Promise<void>;
+  onDeleteImportedYearEntries?: (year: number) => Promise<void> | void;
   autoOpenHistoricalImportTab?: HistoricalImportTab | null;
   onConsumeAutoOpenHistoricalImport?: () => void;
 }
@@ -244,6 +245,7 @@ export function AccountingPage({
   onHistoricalImportIssued,
   onHistoricalImportReceived,
   onHistoricalImportManualEntries,
+  onDeleteImportedYearEntries,
   autoOpenHistoricalImportTab,
   onConsumeAutoOpenHistoricalImport,
 }: AccountingPageProps) {
@@ -604,6 +606,13 @@ export function AccountingPage({
       );
     });
   }, [snapshot.journalEntries, journalAccountFilter, journalSearch]);
+
+  const [isDeletingImportedYear, setIsDeletingImportedYear] = useState(false);
+
+  const importedYearEntriesCount = useMemo(() => {
+    const pool = snapshot.allYearJournalEntries ?? snapshot.journalEntries;
+    return pool.filter((e) => e.sourceType === 'imported').length;
+  }, [snapshot.allYearJournalEntries, snapshot.journalEntries]);
 
   const handleOpenEditManualEntry = (entryId: string) => {
     const resolved = resolveManualEntryForEdit(entryId, manualEntries, snapshot.journalEntries);
@@ -1665,10 +1674,36 @@ export function AccountingPage({
               </div>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <p className="text-[13px] text-[#6E6E73] tabular-nums hidden sm:inline">
                 {filteredJournalEntries.length} asientos generados
               </p>
+              {importedYearEntriesCount > 0 && onDeleteImportedYearEntries && (
+                <button
+                  type="button"
+                  disabled={isDeletingImportedYear}
+                  onClick={async () => {
+                    const confirmed = window.confirm(
+                      `¿Eliminar los ${importedYearEntriesCount} asientos importados de ${selectedYear}? No afectará a tus asientos manuales ni a otros ejercicios.`
+                    );
+                    if (!confirmed) return;
+                    setIsDeletingImportedYear(true);
+                    try {
+                      await onDeleteImportedYearEntries(selectedYear);
+                    } finally {
+                      setIsDeletingImportedYear(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFF2F2] border border-[#FFB8B8] px-3.5 py-2.5 text-[12.5px] font-medium text-[#C92A2A] hover:bg-[#FFE3E3] transition-colors disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {isDeletingImportedYear
+                      ? 'Eliminando…'
+                      : `Eliminar importación ${selectedYear} (${importedYearEntriesCount} asientos)`}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() =>
