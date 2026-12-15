@@ -263,16 +263,18 @@ export async function updateInvoicePaymentStatus(
 
 /**
  * Pure compliance guard determining whether an issued document can be deleted directly.
- * Blocks direct deletion ONLY when VeriFactu is enabled AND the document is a normal or rectificativa
- * invoice that already carries a chained cryptographic hash (RD 1007/2023).
+ * Irreversibly blocks direct deletion whenever the document is a non-migrated normal or rectificativa
+ * invoice that already carries a chained cryptographic hash (RD 1007/2023), even if VeriFactu
+ * is later toggled off.
  */
 export function canDeleteIssuedInvoice(
   invoice: {
     documentType?: string;
     veriFactuHash?: string | null;
     verifactuHash?: string | null;
+    isMigrated?: boolean;
   },
-  veriFactuEnabled: boolean
+  _veriFactuEnabled: boolean
 ): { allowed: boolean; reason?: string } {
   const docType = invoice.documentType ?? 'normal';
   const isFiscalInvoice = docType === 'normal' || docType === 'rectificativa';
@@ -281,11 +283,11 @@ export function canDeleteIssuedInvoice(
       (invoice.verifactuHash && String(invoice.verifactuHash).trim())
   );
 
-  if (veriFactuEnabled && isFiscalInvoice && hasChainedHash) {
+  if (isFiscalInvoice && hasChainedHash && !invoice.isMigrated) {
     return {
       allowed: false,
       reason:
-        'Normativa VeriFactu (RD 1007/2023): No es posible eliminar directamente una factura emitida con huella encadenada. Debes emitir una Factura Rectificativa para anularla o corregirla.',
+        'Normativa VeriFactu (RD 1007/2023): No es posible eliminar directamente una factura emitida ya sellada con huella SHA-256 encadenada. Debes emitir una Factura Rectificativa para anularla o corregirla.',
     };
   }
 

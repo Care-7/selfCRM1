@@ -4,6 +4,11 @@ import type { InvoicesTab } from '../pages/InvoicesPage';
 
 export const NAV_STORAGE_KEY = 'selfsme_navigation_state_v1';
 
+export function getNavigationStorageKey(organizationId?: string | null): string {
+  const cleanOrg = typeof organizationId === 'string' ? organizationId.trim() : '';
+  return cleanOrg ? `${NAV_STORAGE_KEY}_${cleanOrg}` : NAV_STORAGE_KEY;
+}
+
 export interface PersistedNavigationState {
   activeSection: NavSection;
   accountingSubView: AccountingSubView;
@@ -192,6 +197,7 @@ function setSafeWindowHash(nextHash: string, updateHash?: (hash: string) => void
 export interface ReadNavigationOptions {
   hash?: string;
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
+  organizationId?: string | null;
 }
 
 /**
@@ -204,11 +210,12 @@ export function readPersistedNavigationState(
 ): PersistedNavigationState {
   const result: PersistedNavigationState = { ...DEFAULT_NAVIGATION_STATE };
 
-  // 1. Read from sessionStorage
+  // 1. Read from sessionStorage (scoped by organizationId when provided)
   const storage = getSafeSessionStorage(options?.storage);
+  const storageKey = getNavigationStorageKey(options?.organizationId);
   if (storage) {
     try {
-      const raw = storage.getItem(NAV_STORAGE_KEY);
+      const raw = storage.getItem(storageKey);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<Record<keyof PersistedNavigationState, unknown>>;
         if (parsed && typeof parsed === 'object') {
@@ -287,6 +294,7 @@ export function readPersistedNavigationState(
 export interface WriteNavigationOptions {
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
   updateHash?: (hash: string) => void;
+  organizationId?: string | null;
 }
 
 /**
@@ -314,9 +322,10 @@ export function writePersistedNavigationState(
   };
 
   const storage = getSafeSessionStorage(options?.storage);
+  const storageKey = getNavigationStorageKey(options?.organizationId);
   if (storage) {
     try {
-      storage.setItem(NAV_STORAGE_KEY, JSON.stringify(sanitized));
+      storage.setItem(storageKey, JSON.stringify(sanitized));
     } catch {
       // Ignore quota / private browsing errors
     }
@@ -332,9 +341,10 @@ export function writePersistedNavigationState(
  */
 export function clearPersistedNavigationState(options?: WriteNavigationOptions): void {
   const storage = getSafeSessionStorage(options?.storage);
+  const storageKey = getNavigationStorageKey(options?.organizationId);
   if (storage) {
     try {
-      storage.removeItem(NAV_STORAGE_KEY);
+      storage.removeItem(storageKey);
     } catch {
       // Ignore storage errors
     }

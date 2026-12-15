@@ -123,6 +123,10 @@ import {
   replaceImportedJournalEntriesForYear,
 } from './services/manualJournalService';
 import {
+  updateOrganizationCustomRules,
+  updateOrganizationProfile,
+} from './services/organizationsService';
+import {
   filterNewContaSolEntries,
   detectPrimaryYearFromEntries,
 } from './utils/historicalImport';
@@ -318,22 +322,26 @@ function MainApp() {
     searchFilter: initialNav.accountingSearchFilter,
   });
 
-  // Persist navigation state to URL hash + sessionStorage whenever section/subtabs/filters change
+  // Persist navigation state to URL hash + sessionStorage (scoped by organizationId)
   useEffect(() => {
     if (isConfigured && !session) return;
-    writePersistedNavigationState({
-      activeSection,
-      accountingSubView: accountingNav.subView,
-      accountingAccountFilter: accountingNav.accountFilter,
-      accountingSearchFilter: accountingNav.searchFilter,
-      invoicesTab,
-      selectedClientDashboardId,
-      activityFilter,
-      periodFilter,
-    });
+    writePersistedNavigationState(
+      {
+        activeSection,
+        accountingSubView: accountingNav.subView,
+        accountingAccountFilter: accountingNav.accountFilter,
+        accountingSearchFilter: accountingNav.searchFilter,
+        invoicesTab,
+        selectedClientDashboardId,
+        activityFilter,
+        periodFilter,
+      },
+      { organizationId: organization?.id }
+    );
   }, [
     isConfigured,
     session,
+    organization?.id,
     activeSection,
     accountingNav.subView,
     accountingNav.accountFilter,
@@ -2030,23 +2038,19 @@ function MainApp() {
     if (!cleanCode || !cleanName) return;
 
     if (isConfigured && organization) {
-      const nextCustomAccountNames = {
-        ...(customRules.customAccountNames || {}),
-        [cleanCode]: cleanName,
-      };
-      const mergedCustomRules = {
-        ...(organization.custom_rules || {}),
-        customAccountNames: nextCustomAccountNames,
-      };
-      const { error } = await (supabase.from('organizations') as any)
-        .update({ custom_rules: mergedCustomRules })
-        .eq('id', organization.id);
-      if (error) {
+      try {
+        await updateOrganizationCustomRules(organization.id, organization.custom_rules, {
+          customAccountNames: {
+            ...(customRules.customAccountNames || {}),
+            [cleanCode]: cleanName,
+          },
+        });
+        await refreshTenant();
+      } catch (error) {
         console.error('Error guardando cuenta personalizada:', error);
         showToast('Error al guardar la cuenta personalizada en Supabase.');
         return;
       }
-      await refreshTenant();
     } else {
       setDemoCustomAccountNames((prev) => ({
         ...prev,
@@ -2168,13 +2172,9 @@ function MainApp() {
     setDismissedDuplicateKeys(nextList);
     if (isConfigured && organization?.id) {
       try {
-        const mergedCustomRules = {
-          ...(organization.custom_rules || {}),
+        await updateOrganizationCustomRules(organization.id, organization.custom_rules, {
           dismissedDuplicates: nextList,
-        };
-        await (supabase.from('organizations') as any)
-          .update({ custom_rules: mergedCustomRules })
-          .eq('id', organization.id);
+        });
       } catch (err) {
         console.warn('No se pudo persistir aviso omitido en Supabase:', err);
       }
@@ -2190,13 +2190,9 @@ function MainApp() {
     setDismissedDuplicateKeys(savedList);
     if (isConfigured && organization?.id) {
       try {
-        const mergedCustomRules = {
-          ...(organization.custom_rules || {}),
+        await updateOrganizationCustomRules(organization.id, organization.custom_rules, {
           dismissedDuplicates: savedList,
-        };
-        await (supabase.from('organizations') as any)
-          .update({ custom_rules: mergedCustomRules })
-          .eq('id', organization.id);
+        });
       } catch (err) {
         console.warn('No se pudieron restaurar los avisos omitidos en Supabase:', err);
       }
@@ -2407,21 +2403,14 @@ function MainApp() {
           ...(organization.custom_rules || {}),
           ...(nextCustomRules || {}),
         };
-        const { error } = await (supabase.from('organizations') as any)
-          .update({
-            name: next.fullName.trim() || organization.name,
-            tax_id: next.nif.trim().toUpperCase() || null,
-            address: next.address.trim() || null,
-            legal_form: next.regime === 'empresa' ? 'sl' : 'autonomo',
-            verifactu_enabled: Boolean(next.veriFactuEnabled),
-            ...(nextCustomRules ? { custom_rules: mergedCustomRules } : {}),
-          })
-          .eq('id', organization.id);
-        if (error) {
-          console.error('Error al actualizar organización:', error);
-          showToast('Error al guardar ajustes en Supabase.');
-          return;
-        }
+        await updateOrganizationProfile(organization.id, {
+          name: next.fullName.trim() || organization.name,
+          tax_id: next.nif.trim().toUpperCase() || null,
+          address: next.address.trim() || null,
+          legal_form: next.regime === 'empresa' ? 'sl' : 'autonomo',
+          verifactu_enabled: Boolean(next.veriFactuEnabled),
+          ...(nextCustomRules ? { custom_rules: mergedCustomRules } : {}),
+        });
         await refreshTenant();
       } catch (err) {
         console.error('Error guardando ajustes fiscales:', err);
@@ -2466,7 +2455,7 @@ function MainApp() {
     setActivityFilter('Todas las actividades');
     setPeriodFilter('quarter');
     await signOut();
-    clearPersistedNavigationState();
+    clearPersistedNavigationState({ organizationId: organization?.id });
   };
 
   const effectiveUserProfile: UserProfile = {

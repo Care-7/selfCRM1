@@ -244,9 +244,9 @@ test('canDeleteIssuedInvoice enforces VeriFactu RD 1007/2023 block when active &
   assert.equal(blocked.allowed, false);
   assert.ok(blocked.reason?.includes('Rectificativa'));
 
-  // VeriFactu OFF (paused) + normal with hash -> ALLOWED
-  const allowedWhenPaused = canDeleteIssuedInvoice(hashedNormal, false);
-  assert.equal(allowedWhenPaused.allowed, true);
+  // VeriFactu OFF (paused) + normal with hash -> STILL BLOCKED (irreversible cryptographic immutability)
+  const blockedWhenPaused = canDeleteIssuedInvoice(hashedNormal, false);
+  assert.equal(blockedWhenPaused.allowed, false);
 
   // VeriFactu ON + normal draft without hash -> ALLOWED
   const allowedDraft = canDeleteIssuedInvoice(unhashedNormal, true);

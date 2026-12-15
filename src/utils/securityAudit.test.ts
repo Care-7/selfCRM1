@@ -13,6 +13,13 @@ import { deleteClient } from '../services/clientsService';
 import { deleteSupplier } from '../services/suppliersService';
 import { mapDatabaseError } from '../services/databaseErrors';
 import { deleteManualJournalEntry } from '../services/manualJournalService';
+import { canDeleteIssuedInvoice } from '../services/issuedInvoicesService';
+import {
+  getNavigationStorageKey,
+  readPersistedNavigationState,
+  writePersistedNavigationState,
+  clearPersistedNavigationState,
+} from './navigationPersistence';
 import { parseContaSolJournalCsv } from './historicalImport';
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
@@ -320,4 +327,90 @@ test('parseContaSolJournalCsv detects duplicate entries against existingEntries 
   assert.equal(parsed.duplicateWarnings.length, 1);
   assert.equal(parsed.duplicateWarnings[0].entryNumber, '1');
   assert.match(parsed.duplicateWarnings[0].reason, /DOC-100/);
+});
+
+test('navigationPersistence isolates state per organizationId and prevents cross-tenant bleed', () => {
+  const store = new Map<string, string>();
+  const mockStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => {
+      store.set(k, v);
+    },
+    removeItem: (k) => {
+      store.delete(k);
+    },
+  };
+
+  assert.equal(getNavigationStorageKey('org-a'), 'selfsme_navigation_state_v1_org-a');
+  assert.equal(getNavigationStorageKey('org-b'), 'selfsme_navigation_state_v1_org-b');
+
+  writePersistedNavigationState(
+    {
+      activeSection: 'contabilidad',
+      accountingSubView: 'diario',
+      invoicesTab: 'emitidas',
+      selectedClientDashboardId: null,
+      activityFilter: 'Todas las actividades',
+      periodFilter: 'quarter',
+    },
+    { storage: mockStorage, organizationId: 'org-a', updateHash: () => {} }
+  );
+
+  // Org B must start fresh at 'inicio' instead of inheriting Org A's 'contabilidad'
+  const orgBState = readPersistedNavigationState({
+    storage: mockStorage,
+    organizationId: 'org-b',
+    hash: '',
+  });
+  assert.equal(orgBState.activeSection, 'inicio');
+
+  // Clearing Org A must not affect Org B
+  writePersistedNavigationState(
+    {
+      activeSection: 'facturas',
+      accountingSubView: 'balance',
+      invoicesTab: 'recibidas',
+      selectedClientDashboardId: null,
+      activityFilter: 'Todas las actividades',
+      periodFilter: 'year',
+    },
+    { storage: mockStorage, organizationId: 'org-b', updateHash: () => {} }
+  );
+  clearPersistedNavigationState({ storage: mockStorage, organizationId: 'org-a', updateHash: () => {} });
+
+  const orgAAfterClear = readPersistedNavigationState({
+    storage: mockStorage,
+    organizationId: 'org-a',
+    hash: '',
+  });
+  const orgBAfterClear = readPersistedNavigationState({
+    storage: mockStorage,
+    organizationId: 'org-b',
+    hash: '',
+  });
+  assert.equal(orgAAfterClear.activeSection, 'inicio');
+  assert.equal(orgBAfterClear.activeSection, 'facturas');
+  assert.equal(orgBAfterClear.invoicesTab, 'recibidas');
+});
+
+test('canDeleteIssuedInvoice irreversibly blocks deletion of stamped VeriFactu invoices even when veriFactuEnabled is false', () => {
+  const stampedInvoice = {
+    documentType: 'normal',
+    veriFactuHash: 'A1B2C3D4E5F600112233445566778899AABBCCDDEEFF00112233445566778899',
+    isMigrated: false,
+  };
+
+  const guardWhenOff = canDeleteIssuedInvoice(stampedInvoice, false);
+  assert.equal(guardWhenOff.allowed, false);
+  assert.ok(guardWhenOff.reason?.includes('SHA-256'));
+
+  // Migrated historical invoices or unhashed invoices remain deletable when not stamped
+  assert.equal(
+    canDeleteIssuedInvoice({ ...stampedInvoice, isMigrated: true }, false).allowed,
+    true
+  );
+  assert.equal(
+    canDeleteIssuedInvoice({ documentType: 'normal', veriFactuHash: null, isMigrated: false }, false).allowed,
+    true
+  );
 });

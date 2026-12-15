@@ -363,21 +363,26 @@ export async function replaceImportedJournalEntriesForYear(
     }
   }
 
-  // Delete ONLY source = 'imported' rows within [year-01-01, year-12-31] for this organization
-  const { error: deleteError } = await (supabase
-    .from('manual_journal_entries') as any)
-    .delete()
-    .eq('organization_id', organizationId)
-    .eq('source', 'imported')
-    .gte('entry_date', `${year}-01-01`)
-    .lte('entry_date', `${year}-12-31`);
+  // Atomic transactional replacement via PostgreSQL RPC (DELETE + INSERT in a single transaction)
+  const rpcPayload = entries.map((e) => ({
+    activity_id: isValidUuid(e.activity_id) ? e.activity_id : null,
+    entry_date: e.entry_date,
+    document_number: e.document_number?.trim() || null,
+    concept: e.concept.trim(),
+    lines: e.lines,
+  }));
 
-  if (deleteError) {
-    throw new Error(mapDatabaseError(deleteError, 'asiento contable'));
+  const { data, error } = await (supabase.rpc as any)('replace_imported_journal_entries_rpc', {
+    p_organization_id: organizationId,
+    p_year: year,
+    p_entries: rpcPayload,
+  });
+
+  if (error) {
+    throw new Error(mapDatabaseError(error, 'asiento contable'));
   }
 
-  // Insert replacement entries in chunks of 100
-  return bulkImportManualJournalEntries(organizationId, entries);
+  return Array.isArray(data) ? data.map((row: ManualJournalEntryRow) => mapRowToManualJournalEntry(row)) : [];
 }
 
 /**
