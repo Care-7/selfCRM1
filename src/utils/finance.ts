@@ -842,11 +842,15 @@ export function calculateMonthSplitDashboard(params: {
     monthKey,
   } = params;
 
+  const safeIssued = Array.isArray(issuedInvoices) ? issuedInvoices : [];
+  const safeReceived = Array.isArray(receivedInvoices) ? receivedInvoices : [];
+  const safeManual = Array.isArray(manualEntries) ? manualEntries : [];
+
   const upcomingDueItems: MonthDueItem[] = [];
   let pendingReceivableTotal = 0;
   let pendingPayableTotal = 0;
 
-  for (const inv of issuedInvoices) {
+  for (const inv of safeIssued) {
     if (!inv || inv.status !== 'Pendiente') continue;
     if (inv.documentType && inv.documentType !== 'normal' && inv.documentType !== 'rectificativa') {
       continue;
@@ -866,7 +870,7 @@ export function calculateMonthSplitDashboard(params: {
     });
   }
 
-  for (const rec of receivedInvoices) {
+  for (const rec of safeReceived) {
     if (!rec || rec.paymentStatus === 'paid') continue;
     if (!matchesActivity(rec.activity, activityFilter)) continue;
     const due = (rec.dueDate || rec.issueDate || '').slice(0, 10);
@@ -901,7 +905,7 @@ export function calculateMonthSplitDashboard(params: {
     return 3;
   };
 
-  for (const inv of issuedInvoices) {
+  for (const inv of safeIssued) {
     if (!inv || inv.status === 'Borrador') continue;
     if (inv.documentType && inv.documentType !== 'normal' && inv.documentType !== 'rectificativa') {
       continue;
@@ -913,7 +917,7 @@ export function calculateMonthSplitDashboard(params: {
     buckets[getWeekIdx(d)].ingresos = round2(buckets[getWeekIdx(d)].ingresos + base);
   }
 
-  for (const rec of receivedInvoices) {
+  for (const rec of safeReceived) {
     if (!rec || !matchesActivity(rec.activity, activityFilter)) continue;
     const d = (rec.issueDate || '').slice(0, 10);
     if (!d.startsWith(monthKey)) continue;
@@ -922,9 +926,8 @@ export function calculateMonthSplitDashboard(params: {
     buckets[getWeekIdx(d)].gastos = round2(buckets[getWeekIdx(d)].gastos + amt);
   }
 
-  const safeManual = Array.isArray(manualEntries) ? manualEntries : [];
   const nativeKeys =
-    safeManual.length > 0 ? buildNativeDocAmountKeySet(issuedInvoices, receivedInvoices) : new Set<string>();
+    safeManual.length > 0 ? buildNativeDocAmountKeySet(safeIssued, safeReceived) : new Set<string>();
 
   for (const me of safeManual) {
     if (!me || !matchesManualEntryActivity(me, activityFilter)) continue;
@@ -1005,6 +1008,10 @@ export function calculateQuarterDashboard(params: {
     quarter,
   } = params;
 
+  const safeIssued = Array.isArray(issuedInvoices) ? issuedInvoices : [];
+  const safeReceived = Array.isArray(receivedInvoices) ? receivedInvoices : [];
+  const safeManual = Array.isArray(manualEntries) ? manualEntries : [];
+
   const quarterStartMonthIdx =
     quarter === '1T' ? 0 : quarter === '2T' ? 3 : quarter === '3T' ? 6 : 9;
 
@@ -1027,7 +1034,7 @@ export function calculateQuarterDashboard(params: {
     barMap.set(mk.monthKey, { ingresos: 0, gastos: 0, pagos: 0 });
   }
 
-  for (const inv of issuedInvoices) {
+  for (const inv of safeIssued) {
     if (!inv || inv.status === 'Borrador') continue;
     if (inv.documentType && inv.documentType !== 'normal' && inv.documentType !== 'rectificativa') {
       continue;
@@ -1040,34 +1047,39 @@ export function calculateQuarterDashboard(params: {
     if (inv.status === 'Cobrada') {
       collectedTotal = round2(collectedTotal + totals.total);
     }
-    const bar = barMap.get(mk)!;
-    bar.ingresos = round2(bar.ingresos + totals.baseImponible);
+    const bar = barMap.get(mk);
+    if (bar) {
+      bar.ingresos = round2(bar.ingresos + totals.baseImponible);
+    }
   }
 
-  for (const rec of receivedInvoices) {
+  for (const rec of safeReceived) {
     if (!rec || !matchesActivity(rec.activity, activityFilter)) continue;
     const mk = (rec.issueDate || '').slice(0, 7);
     const totals = getReceivedInvoiceTotals(rec);
     if (monthKeySet.has(mk)) {
       expensesTotal = round2(expensesTotal + totals.total);
-      const bar = barMap.get(mk)!;
-      const baseExp =
-        rec.deductibleExpenseAmount != null ? Number(rec.deductibleExpenseAmount) : rec.baseAmount;
-      bar.gastos = round2(bar.gastos + baseExp);
+      const bar = barMap.get(mk);
+      if (bar) {
+        const baseExp =
+          rec.deductibleExpenseAmount != null ? Number(rec.deductibleExpenseAmount) : rec.baseAmount;
+        bar.gastos = round2(bar.gastos + baseExp);
+      }
     }
     if (rec.paymentStatus === 'paid') {
       const payMk = (rec.paidAt || rec.issueDate || '').slice(0, 7);
       if (monthKeySet.has(payMk)) {
         paidTotal = round2(paidTotal + totals.total);
-        const payBar = barMap.get(payMk)!;
-        payBar.pagos = round2(payBar.pagos + totals.total);
+        const payBar = barMap.get(payMk);
+        if (payBar) {
+          payBar.pagos = round2(payBar.pagos + totals.total);
+        }
       }
     }
   }
 
-  const safeManual = Array.isArray(manualEntries) ? manualEntries : [];
   const nativeKeys =
-    safeManual.length > 0 ? buildNativeDocAmountKeySet(issuedInvoices, receivedInvoices) : new Set<string>();
+    safeManual.length > 0 ? buildNativeDocAmountKeySet(safeIssued, safeReceived) : new Set<string>();
 
   for (const me of safeManual) {
     if (!me || !matchesManualEntryActivity(me, activityFilter)) continue;
@@ -1076,7 +1088,8 @@ export function calculateQuarterDashboard(params: {
     if (isOpeningOrClosingEntryConcept(me.concept)) continue;
     if (isManualEntryDuplicatingNativeDoc(me, nativeKeys)) continue;
 
-    const bar = barMap.get(mk)!;
+    const bar = barMap.get(mk);
+    if (!bar) continue;
     for (const l of Array.isArray(me.lines) ? me.lines : []) {
       const code = cleanAccountDigits(l?.accountCode ?? l?.account_code);
       if (!code) continue;
@@ -1143,30 +1156,34 @@ export function calculateAnnual12MonthSeries(
   manualEntries: ManualJournalEntry[] = [],
   activityFilter: ActivityFilter = 'Todas las actividades'
 ): MonthlyMetric[] {
+  const safeIssued = Array.isArray(issuedInvoices) ? issuedInvoices : [];
+  const safeReceived = Array.isArray(receivedInvoices) ? receivedInvoices : [];
   const safeManual = Array.isArray(manualEntries) ? manualEntries : [];
   const nativeKeys =
-    safeManual.length > 0 ? buildNativeDocAmountKeySet(issuedInvoices, receivedInvoices) : new Set<string>();
+    safeManual.length > 0 ? buildNativeDocAmountKeySet(safeIssued, safeReceived) : new Set<string>();
 
   return SPANISH_SHORT_MONTHS.map((label, idx) => {
     const monthKey = `${year}-${String(idx + 1).padStart(2, '0')}`;
 
-    let ingresos = issuedInvoices
+    let ingresos = safeIssued
       .filter(
         (inv) =>
+          inv &&
           (inv.documentType === undefined ||
             inv.documentType === 'normal' ||
             inv.documentType === 'rectificativa') &&
           inv.status !== 'Borrador' &&
           matchesActivity(inv.activity, activityFilter) &&
-          inv.issueDate.startsWith(monthKey)
+          String(inv.issueDate || '').startsWith(monthKey)
       )
       .reduce((sum, inv) => sum + getIssuedInvoiceTotals(inv).baseImponible, 0);
 
-    let gastos = receivedInvoices
+    let gastos = safeReceived
       .filter(
         (rec) =>
+          rec &&
           matchesActivity(rec.activity, activityFilter) &&
-          rec.issueDate.startsWith(monthKey)
+          String(rec.issueDate || '').startsWith(monthKey)
       )
       .reduce(
         (sum, rec) =>

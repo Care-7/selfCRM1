@@ -9,6 +9,7 @@ interface ErrorBoundaryProps {
   resetKey?: string | number | boolean | null;
   onClose?: () => void;
   compact?: boolean;
+  showResetCache?: boolean;
 }
 
 interface ErrorBoundaryState {
@@ -56,6 +57,22 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     }
   };
 
+  handleResetCacheAndReload = () => {
+    try {
+      window.localStorage.removeItem('selfsme_language');
+      window.sessionStorage.removeItem('selfsme_navigation_state_v1');
+      if (window.location.hash) {
+        window.location.hash = '#/inicio';
+      }
+    } catch {
+      // Ignore storage access errors in restricted contexts
+    }
+    this.setState({ hasError: false, errorMessage: '' });
+    if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+      window.location.reload();
+    }
+  };
+
   render() {
     if (!this.state.hasError) {
       return this.props.children;
@@ -66,6 +83,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       description = 'Ha ocurrido un error inesperado al mostrar estos datos. Puedes reintentar o cerrar sin perder tu trabajo.',
       onClose,
       compact = false,
+      showResetCache = false,
     } = this.props;
 
     if (compact) {
@@ -144,7 +162,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             {this.state.errorMessage}
           </p>
         )}
-        <div className="flex items-center justify-center gap-2.5 pt-2">
+        <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
           <button
             type="button"
             onClick={this.handleRetry}
@@ -153,6 +171,15 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             <RefreshCw className="h-4 w-4" aria-hidden="true" />
             <span>Reintentar</span>
           </button>
+          {showResetCache && (
+            <button
+              type="button"
+              onClick={this.handleResetCacheAndReload}
+              className="rounded-xl bg-[#F5F5F7] px-4 py-2.5 text-[13px] font-medium text-[#1D1D1F] hover:bg-black/[0.08]"
+            >
+              Limpiar caché y recargar
+            </button>
+          )}
           {onClose && (
             <button
               type="button"

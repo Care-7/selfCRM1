@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderToStaticMarkup, renderToString } from 'react-dom/server';
 import type { Contact, IssuedInvoice, ManualJournalEntry, ReceivedInvoice } from '../types';
+import App from '../App';
+import { DashboardPage } from '../pages/DashboardPage';
+import { LanguageProvider, normalizeAppLanguage } from '../context/LanguageContext';
+import { TenantProvider } from '../context/TenantContext';
+import { TRANSLATIONS } from '../i18n/translations';
 import {
   AccountingPage,
   resolveManualEntryForEdit,
@@ -1094,6 +1099,91 @@ test('InvoiceEditorModal: searching a client in ContactSearchCombobox and select
         (globalThis as any)[key] = prevGlobals[key];
       }
     }
+  }
+});
+
+test('App and DashboardPage boot and render cleanly via renderToString across month, quarter, and year views (empty & populated)', () => {
+  // 1. i18n structural parity & sanitization
+  assert.deepEqual(
+    Object.keys(TRANSLATIONS.es).sort(),
+    Object.keys(TRANSLATIONS.en).sort(),
+    'ES and EN translation dictionaries must have 100% key parity'
+  );
+  assert.equal(normalizeAppLanguage('en'), 'en');
+  assert.equal(normalizeAppLanguage('en-US'), 'en');
+  assert.equal(normalizeAppLanguage('fr-invalid'), 'es');
+  assert.equal(normalizeAppLanguage(null), 'es');
+
+  // 2. Full App boot inside LanguageProvider + ErrorBoundary
+  const appHtml = renderToString(
+    React.createElement(
+      LanguageProvider,
+      null,
+      React.createElement(ErrorBoundary, {
+        title: 'Error al cargar la aplicación',
+        showResetCache: true,
+        children: React.createElement(App),
+      })
+    )
+  );
+  assert.ok(appHtml.includes('SelfSME'), 'Full App must render SelfSME shell without crashing');
+  assert.ok(appHtml.includes('Resumen financiero'), 'App must render Dashboard by default');
+
+  // 3. DashboardPage across all 3 periods (month, quarter, year) with empty and populated datasets
+  for (const period of ['month', 'quarter', 'year'] as const) {
+    const emptyHtml = renderToString(
+      React.createElement(
+        LanguageProvider,
+        null,
+        React.createElement(
+          TenantProvider,
+          null,
+          React.createElement(DashboardPage, {
+            issuedInvoices: [],
+            receivedInvoices: [],
+            manualEntries: [],
+            activityFilter: 'Todas las actividades',
+            period,
+            onChangePeriod: () => {},
+            taxRegime: 'autonomo',
+            onNavigate: () => {},
+            onSelectInvoice: () => {},
+            onNewInvoice: () => {},
+          })
+        )
+      )
+    );
+    assert.ok(
+      emptyHtml.includes('Resumen financiero'),
+      `DashboardPage empty state (${period}) must render cleanly`
+    );
+
+    const populatedHtml = renderToString(
+      React.createElement(
+        LanguageProvider,
+        null,
+        React.createElement(
+          TenantProvider,
+          null,
+          React.createElement(DashboardPage, {
+            issuedInvoices: MOCK_ISSUED,
+            receivedInvoices: MOCK_RECEIVED,
+            manualEntries: MOCK_MANUAL,
+            activityFilter: 'Todas las actividades',
+            period,
+            onChangePeriod: () => {},
+            taxRegime: 'autonomo',
+            onNavigate: () => {},
+            onSelectInvoice: () => {},
+            onNewInvoice: () => {},
+          })
+        )
+      )
+    );
+    assert.ok(
+      populatedHtml.includes('Resumen financiero'),
+      `DashboardPage populated state (${period}) must render cleanly`
+    );
   }
 });
 

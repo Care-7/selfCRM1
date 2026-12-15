@@ -3,15 +3,23 @@ import { TRANSLATIONS, type AppLanguage, type TranslationKey } from '../i18n/tra
 
 const LANGUAGE_STORAGE_KEY = 'selfsme_language';
 
+export function normalizeAppLanguage(raw: unknown): AppLanguage {
+  if (typeof raw !== 'string') return 'es';
+  const clean = raw.trim().toLowerCase();
+  if (clean === 'en' || clean.startsWith('en-') || clean.startsWith('en_')) {
+    return 'en';
+  }
+  return 'es';
+}
+
 function readStoredLanguage(): AppLanguage {
   if (typeof window === 'undefined') return 'es';
   try {
     const raw = window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
-    if (raw === 'en' || raw === 'es') return raw;
+    return normalizeAppLanguage(raw);
   } catch {
-    // Ignore storage errors in private mode / tests
+    return 'es';
   }
-  return 'es';
 }
 
 interface LanguageContextValue {
@@ -32,18 +40,20 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<AppLanguage>(() => readStoredLanguage());
 
   const setLang = (next: AppLanguage) => {
-    setLangState(next);
+    const safeNext = normalizeAppLanguage(next);
+    setLangState(safeNext);
     if (typeof window !== 'undefined') {
       try {
-        window.localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
+        window.localStorage.setItem(LANGUAGE_STORAGE_KEY, safeNext);
       } catch {
-        // Ignore storage errors
+        // Ignore storage errors in private mode
       }
     }
   };
 
   const t = (key: TranslationKey): string => {
-    return TRANSLATIONS[lang]?.[key] || TRANSLATIONS.es[key] || key;
+    const dict = TRANSLATIONS[lang] || TRANSLATIONS.es;
+    return dict[key] || TRANSLATIONS.es[key] || key;
   };
 
   return (
@@ -54,5 +64,6 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
 }
 
 export function useLanguage(): LanguageContextValue {
-  return useContext(LanguageContext);
+  const ctx = useContext(LanguageContext);
+  return ctx || DEFAULT_VALUE;
 }

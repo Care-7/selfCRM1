@@ -133,6 +133,19 @@ export function DashboardPage({
     }
   };
 
+  const safeIssued = useMemo(
+    () => (Array.isArray(issuedInvoices) ? issuedInvoices : []),
+    [issuedInvoices]
+  );
+  const safeReceived = useMemo(
+    () => (Array.isArray(receivedInvoices) ? receivedInvoices : []),
+    [receivedInvoices]
+  );
+  const safeManual = useMemo(
+    () => (Array.isArray(manualEntries) ? manualEntries : []),
+    [manualEntries]
+  );
+
   // Detect available years with activity (invoices, expenses, or manual/imported accounting entries)
   const availableYears = useMemo(() => {
     const years = new Set<number>();
@@ -143,14 +156,14 @@ export function DashboardPage({
         years.add(y);
       }
     };
-    for (const inv of issuedInvoices || []) addYear(inv?.issueDate);
-    for (const rec of receivedInvoices || []) addYear(rec?.accountingDate || rec?.issueDate);
-    for (const me of manualEntries || []) addYear(me?.date || me?.entryDate);
+    for (const inv of safeIssued) addYear(inv?.issueDate);
+    for (const rec of safeReceived) addYear(rec?.accountingDate || rec?.issueDate);
+    for (const me of safeManual) addYear(me?.date || me?.entryDate);
     if (years.size === 0) {
       years.add(new Date().getFullYear());
     }
     return Array.from(years).sort((a, b) => b - a);
-  }, [issuedInvoices, receivedInvoices, manualEntries]);
+  }, [safeIssued, safeReceived, safeManual]);
 
   const [selectedYear, setSelectedYear] = useState<number>(() => availableYears[0] ?? new Date().getFullYear());
   const [hasManualYearSelection, setHasManualYearSelection] = useState(false);
@@ -163,15 +176,15 @@ export function DashboardPage({
 
   const baseReferenceDate = useMemo(() => {
     const yearPrefix = `${selectedYear}-`;
-    const yearIssued = (issuedInvoices || []).filter((i) => i?.issueDate?.startsWith(yearPrefix));
-    const yearReceived = (receivedInvoices || []).filter((r) => r?.issueDate?.startsWith(yearPrefix));
-    const yearManual = (manualEntries || []).filter((m) =>
+    const yearIssued = safeIssued.filter((i) => i?.issueDate?.startsWith(yearPrefix));
+    const yearReceived = safeReceived.filter((r) => r?.issueDate?.startsWith(yearPrefix));
+    const yearManual = safeManual.filter((m) =>
       String(m?.date || m?.entryDate || '').startsWith(yearPrefix)
     );
     const todayIso = new Date().toISOString().slice(0, 10);
     const todayForYear = todayIso.startsWith(yearPrefix) ? todayIso : `${selectedYear}-12-31`;
     return resolveDashboardReferenceDate(yearIssued, yearReceived, todayForYear, yearManual);
-  }, [issuedInvoices, receivedInvoices, manualEntries, selectedYear]);
+  }, [safeIssued, safeReceived, safeManual, selectedYear]);
 
   const activeMonthNumber = useMemo(() => {
     if (selectedMonthOffset !== null) return selectedMonthOffset;
@@ -211,38 +224,38 @@ export function DashboardPage({
   const monthSplitData = useMemo(
     () =>
       calculateMonthSplitDashboard({
-        issuedInvoices,
-        receivedInvoices,
-        manualEntries,
+        issuedInvoices: safeIssued,
+        receivedInvoices: safeReceived,
+        manualEntries: safeManual,
         activityFilter,
         monthKey: activeMonthKey,
       }),
-    [issuedInvoices, receivedInvoices, manualEntries, activityFilter, activeMonthKey]
+    [safeIssued, safeReceived, safeManual, activityFilter, activeMonthKey]
   );
 
   const quarterData = useMemo(
     () =>
       calculateQuarterDashboard({
-        issuedInvoices,
-        receivedInvoices,
-        manualEntries,
+        issuedInvoices: safeIssued,
+        receivedInvoices: safeReceived,
+        manualEntries: safeManual,
         activityFilter,
         year: selectedYear,
         quarter: activeQuarterCode,
       }),
-    [issuedInvoices, receivedInvoices, manualEntries, activityFilter, selectedYear, activeQuarterCode]
+    [safeIssued, safeReceived, safeManual, activityFilter, selectedYear, activeQuarterCode]
   );
 
   const annual12MonthSeries = useMemo(
     () =>
       calculateAnnual12MonthSeries(
-        issuedInvoices,
-        receivedInvoices,
+        safeIssued,
+        safeReceived,
         selectedYear,
-        manualEntries,
+        safeManual,
         activityFilter
       ),
-    [issuedInvoices, receivedInvoices, selectedYear, manualEntries, activityFilter]
+    [safeIssued, safeReceived, selectedYear, safeManual, activityFilter]
   );
 
   const periodSubtitle = useMemo(() => {
@@ -263,31 +276,31 @@ export function DashboardPage({
   const kpis = useMemo(
     () =>
       calculateDashboardKPIs(
-        issuedInvoices,
-        receivedInvoices,
+        safeIssued,
+        safeReceived,
         activityFilter,
         period,
         referenceDate,
-        manualEntries
+        safeManual
       ),
-    [issuedInvoices, receivedInvoices, activityFilter, period, referenceDate, manualEntries]
+    [safeIssued, safeReceived, activityFilter, period, referenceDate, safeManual]
   );
 
   const taxSummary = useMemo(
     () =>
       calculateTaxSummary(
-        issuedInvoices,
-        receivedInvoices,
+        safeIssued,
+        safeReceived,
         activityFilter,
         taxRegime,
         getQuarterOptionFromIsoDate(referenceDate)
       ),
-    [issuedInvoices, receivedInvoices, activityFilter, taxRegime, referenceDate]
+    [safeIssued, safeReceived, activityFilter, taxRegime, referenceDate]
   );
 
   const recentInvoices = useMemo(() => {
     const mult = sortDir === 'asc' ? 1 : -1;
-    return [...issuedInvoices]
+    return [...safeIssued]
       .filter((inv) => matchesActivity(inv.activity, activityFilter))
       .sort((a, b) => {
         switch (sortField) {

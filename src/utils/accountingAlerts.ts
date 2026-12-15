@@ -42,10 +42,15 @@ export function buildAccountingAlerts(params: BuildAccountingAlertsParams): Acco
   const {
     snapshot,
     duplicateFlags,
-    clients = [],
-    suppliers = [],
+    clients: rawClients = [],
+    suppliers: rawSuppliers = [],
     customRules,
-  } = params;
+  } = params || ({} as BuildAccountingAlertsParams);
+
+  const clients = Array.isArray(rawClients) ? rawClients : [];
+  const suppliers = Array.isArray(rawSuppliers) ? rawSuppliers : [];
+  const journalDupMap = duplicateFlags?.journal || {};
+  const journalDetailMap = duplicateFlags?.journalDetails || {};
 
   const alerts: AccountingAlert[] = [];
   const entries = Array.isArray(snapshot?.journalEntries) ? snapshot.journalEntries : [];
@@ -53,13 +58,12 @@ export function buildAccountingAlerts(params: BuildAccountingAlertsParams): Acco
   // 1. Duplicate journal entries (deduplicated per duplicate cluster so each pair generates 1 alert)
   const seenDupClusterKeys = new Set<string>();
   for (const entry of entries) {
+    if (!entry || !entry.id) continue;
     const cleanId = entry.id.startsWith('man-') ? entry.id.slice(4) : entry.id;
-    const reason =
-      duplicateFlags.journal[entry.id] || duplicateFlags.journal[cleanId];
+    const reason = journalDupMap[entry.id] || journalDupMap[cleanId];
     if (!reason) continue;
 
-    const detail =
-      duplicateFlags.journalDetails[entry.id] || duplicateFlags.journalDetails[cleanId];
+    const detail = journalDetailMap[entry.id] || journalDetailMap[cleanId];
     const clusterKey = detail?.matchedEntryIds?.length
       ? [...detail.matchedEntryIds]
           .map((id) => (id.startsWith('man-') ? id.slice(4) : id))

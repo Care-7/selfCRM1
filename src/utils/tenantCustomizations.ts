@@ -27,11 +27,12 @@ function normalizeOrgName(name?: string | null): string {
  * Strictly opt-in via `custom_rules.client430LeadingNumberMapping === true` or pilot tenant match.
  */
 export function isClient430LeadingNumberEnabled(org?: OrganizationRuleSource | null): boolean {
-  if (!org) return false;
-  if (org.custom_rules && org.custom_rules.client430LeadingNumberMapping === true) {
+  if (!org || typeof org !== 'object') return false;
+  const rules = org.custom_rules && typeof org.custom_rules === 'object' ? org.custom_rules : null;
+  if (rules && rules.client430LeadingNumberMapping === true) {
     return true;
   }
-  if (org.custom_rules && org.custom_rules.client430LeadingNumberMapping === false) {
+  if (rules && rules.client430LeadingNumberMapping === false) {
     return false;
   }
   const normName = normalizeOrgName(org.name);
