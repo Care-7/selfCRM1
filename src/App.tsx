@@ -141,7 +141,7 @@ import {
 } from './utils/navigationPersistence';
 
 function MainApp() {
-  const { lang, setLang } = useLanguage();
+  const { lang, setLang, t } = useLanguage();
   const {
     isConfigured,
     session,
@@ -2429,7 +2429,7 @@ function MainApp() {
     return (
       <div className="min-h-screen bg-[#F5F5F7] flex flex-col items-center justify-center">
         <Loader2 className="h-8 w-8 animate-spin text-[#0071E3] mb-3" />
-        <p className="text-[13px] text-[#6E6E73] font-medium">Cargando espacio de trabajo...</p>
+        <p className="text-[13px] text-[#6E6E73] font-medium">{t('app_loading')}</p>
       </div>
     );
   }
@@ -2528,7 +2528,7 @@ function MainApp() {
             onClick={() => setInvoiceModal({ open: true, invoice: null })}
             className="rounded-xl bg-[#0071E3] px-3 py-1.5 text-[12px] font-medium text-white"
           >
-            + Factura
+            {t('app_mobile_new_invoice')}
           </button>
         </div>
       </header>

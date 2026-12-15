@@ -13,6 +13,9 @@ import {
   AlertTriangle,
   GitMerge,
   X,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpDown,
 } from 'lucide-react';
 import type {
   ActivityFilter,
@@ -47,6 +50,61 @@ import { StatusBadge } from '../components/StatusBadge';
 import { ClientsReportPdfModal } from '../components/ReportExportModals';
 import { ContactMergeModal, type ContactMergePayload } from '../components/ContactMergeModal';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { useLanguage } from '../context/LanguageContext';
+import { translateStatus } from '../i18n/translations';
+
+export type ContactSortField =
+  | 'name'
+  | 'nif'
+  | 'accountCode'
+  | 'activity'
+  | 'volume'
+  | 'pending'
+  | 'status';
+
+export function sortContactsList(
+  list: Contact[],
+  summaryMap: Map<string, Contact360Summary>,
+  sortField: ContactSortField,
+  sortDir: 'asc' | 'desc',
+  lang: 'es' | 'en' = 'es'
+): Contact[] {
+  const mult = sortDir === 'asc' ? 1 : -1;
+  const cmpStr = (a?: string | null, b?: string | null) =>
+    mult *
+    String(a ?? '').localeCompare(String(b ?? ''), lang, {
+      numeric: true,
+      sensitivity: 'base',
+    });
+
+  return [...list].sort((a, b) => {
+    switch (sortField) {
+      case 'nif':
+        return cmpStr(a.nif, b.nif);
+      case 'accountCode':
+        return cmpStr(a.accountCode, b.accountCode);
+      case 'activity':
+        return cmpStr(a.activity, b.activity);
+      case 'volume':
+        return (
+          mult *
+          ((summaryMap.get(a.id)?.totalBilledOrPurchased ?? 0) -
+            (summaryMap.get(b.id)?.totalBilledOrPurchased ?? 0))
+        );
+      case 'pending':
+        return (
+          mult *
+          ((summaryMap.get(a.id)?.pendingBalance ?? 0) -
+            (summaryMap.get(b.id)?.pendingBalance ?? 0))
+        );
+      case 'status':
+        return cmpStr(a.status, b.status);
+      case 'name':
+      default:
+        return cmpStr(a.name, b.name);
+    }
+  });
+}
 
 interface ContactsPageProps {
   kind: ContactKind;
@@ -95,8 +153,11 @@ export function ContactsPage({
   onSyncMissingContacts,
   onAutoAssignPiloto430Codes,
 }: ContactsPageProps) {
+  const { t, lang } = useLanguage();
   const [searchQuery, setSearchQuery] = useState('');
   const [localActivity, setLocalActivity] = useState<ActivityFilter>('Todas las actividades');
+  const [sortField, setSortField] = useState<ContactSortField>('name');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [isClientsPdfModalOpen, setIsClientsPdfModalOpen] = useState(false);
   const [isSyncingContacts, setIsSyncingContacts] = useState(false);
   const [isAssigning430, setIsAssigning430] = useState(false);
@@ -113,6 +174,8 @@ export function ContactsPage({
 
   const isClient = kind === 'cliente';
   const dupEntityType: DuplicateEntityType = isClient ? 'client' : 'supplier';
+  const title = isClient ? t('contacts_clients_title') : t('contacts_suppliers_title');
+  const singular = isClient ? t('contacts_client_singular') : t('contacts_supplier_singular');
 
   const duplicateResult = useMemo(
     () => findDuplicateContacts(contacts, customRules),
@@ -147,9 +210,6 @@ export function ContactsPage({
       .map((id) => byId.get(id))
       .filter((c): c is Contact => Boolean(c));
   }, [contactDuplicateCompare, contacts]);
-  const title = isClient ? 'Clientes' : 'Proveedores';
-  const singular = isClient ? 'Cliente' : 'Proveedor';
-
   const effectiveActivity: ActivityFilter =
     globalActivityFilter !== 'Todas las actividades' ? globalActivityFilter : localActivity;
 
@@ -239,6 +299,36 @@ export function ContactsPage({
       }, 0),
     [filteredContacts, contactSummaryMap]
   );
+
+  const sortedContacts = useMemo(
+    () => sortContactsList(filteredContacts, contactSummaryMap, sortField, sortDir, lang),
+    [filteredContacts, contactSummaryMap, sortField, sortDir, lang]
+  );
+
+  const handleToggleSort = (field: ContactSortField) => {
+    if (sortField === field) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDir(field === 'volume' || field === 'pending' ? 'desc' : 'asc');
+    }
+  };
+
+  const renderSortIcon = (field: ContactSortField) => {
+    if (sortField !== field) {
+      return <ArrowUpDown className="h-3 w-3 text-[#86868B]/70" aria-hidden="true" />;
+    }
+    return sortDir === 'asc' ? (
+      <ArrowUp className="h-3 w-3 text-[#0071E3]" aria-hidden="true" />
+    ) : (
+      <ArrowDown className="h-3 w-3 text-[#0071E3]" aria-hidden="true" />
+    );
+  };
+
+  const getAriaSort = (field: ContactSortField): 'ascending' | 'descending' | 'none' => {
+    if (sortField !== field) return 'none';
+    return sortDir === 'asc' ? 'ascending' : 'descending';
+  };
 
   const handleSyncMissing = async () => {
     if (!onSyncMissingContacts || missingAccountingContacts.length === 0) return;
@@ -557,20 +647,91 @@ export function ContactsPage({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-black/[0.05] text-[12px] font-medium text-[#6E6E73]">
-                  <th className="py-3.5 pl-6 pr-4 font-medium">Nombre / Razón social</th>
-                  <th className="py-3.5 px-4 font-medium">NIF / Subcuenta</th>
-                  <th className="py-3.5 px-4 font-medium">Actividad</th>
-                  <th className="py-3.5 px-4 font-medium text-right">
-                    {isClient ? 'Facturado / Saldo' : 'Compras / Saldo'}
+                  <th className="py-3.5 pl-6 pr-4 font-medium" aria-sort={getAriaSort('name')}>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort('name')}
+                      className="inline-flex items-center gap-1.5 hover:text-[#1D1D1F] transition-colors"
+                    >
+                      <span>{t('contacts_col_name')}</span>
+                      {renderSortIcon('name')}
+                    </button>
                   </th>
-                  <th className="py-3.5 px-4 font-medium">Estado</th>
+                  <th
+                    className="py-3.5 px-4 font-medium"
+                    aria-sort={sortField === 'nif' || sortField === 'accountCode' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  >
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSort('nif')}
+                        className={`inline-flex items-center gap-1 hover:text-[#1D1D1F] transition-colors ${sortField === 'nif' ? 'text-[#0071E3] font-semibold' : ''}`}
+                      >
+                        <span>{t('contacts_col_nif')}</span>
+                        {renderSortIcon('nif')}
+                      </button>
+                      <span className="text-[#D2D2D7]">/</span>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSort('accountCode')}
+                        className={`inline-flex items-center gap-1 hover:text-[#1D1D1F] transition-colors ${sortField === 'accountCode' ? 'text-[#0071E3] font-semibold' : ''}`}
+                      >
+                        <span>{t('contacts_col_subaccount')}</span>
+                        {renderSortIcon('accountCode')}
+                      </button>
+                    </div>
+                  </th>
+                  <th className="py-3.5 px-4 font-medium" aria-sort={getAriaSort('activity')}>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort('activity')}
+                      className="inline-flex items-center gap-1.5 hover:text-[#1D1D1F] transition-colors"
+                    >
+                      <span>{t('contacts_col_activity')}</span>
+                      {renderSortIcon('activity')}
+                    </button>
+                  </th>
+                  <th
+                    className="py-3.5 px-4 font-medium text-right"
+                    aria-sort={sortField === 'volume' || sortField === 'pending' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  >
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSort('volume')}
+                        className={`inline-flex items-center gap-1 hover:text-[#1D1D1F] transition-colors ${sortField === 'volume' ? 'text-[#0071E3] font-semibold' : ''}`}
+                      >
+                        <span>{isClient ? t('contacts_col_billed') : t('contacts_col_purchases')}</span>
+                        {renderSortIcon('volume')}
+                      </button>
+                      <span className="text-[#D2D2D7]">/</span>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSort('pending')}
+                        className={`inline-flex items-center gap-1 hover:text-[#1D1D1F] transition-colors ${sortField === 'pending' ? 'text-[#0071E3] font-semibold' : ''}`}
+                      >
+                        <span>{t('contacts_col_balance')}</span>
+                        {renderSortIcon('pending')}
+                      </button>
+                    </div>
+                  </th>
+                  <th className="py-3.5 px-4 font-medium" aria-sort={getAriaSort('status')}>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort('status')}
+                      className="inline-flex items-center gap-1.5 hover:text-[#1D1D1F] transition-colors"
+                    >
+                      <span>{t('contacts_col_status')}</span>
+                      {renderSortIcon('status')}
+                    </button>
+                  </th>
                   <th className="py-3.5 pl-2 pr-6 font-medium text-right">
                     <span className="sr-only">Detalle</span>
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/[0.04] text-[14px]">
-                {filteredContacts.map((contact) => {
+                {sortedContacts.map((contact) => {
                   const summary = contactSummaryMap.get(contact.id);
                   const totalVolume = summary?.totalBilledOrPurchased ?? 0;
                   const pendingBalance = summary?.pendingBalance ?? 0;
@@ -675,7 +836,7 @@ export function ContactsPage({
                       </td>
                       <td className="py-4 px-4 whitespace-nowrap">
                         <StatusBadge
-                          label={contact.status}
+                          label={translateStatus(contact.status, lang)}
                           tone={contact.status === 'Activo' ? 'success' : 'neutral'}
                         />
                       </td>
@@ -693,7 +854,7 @@ export function ContactsPage({
                               className="inline-flex items-center gap-1 rounded-lg bg-[#0071E3]/[0.09] px-2.5 py-1.5 text-[12px] font-medium text-[#0071E3] transition-colors hover:bg-[#0071E3]/[0.16]"
                             >
                               <LayoutDashboard className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Ficha 360º</span>
+                              <span>{t('contacts_action_360')}</span>
                             </button>
                           )}
                           {onOpenLedger && (

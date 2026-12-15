@@ -52,6 +52,8 @@ import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { StatusBadge, VeriFactuBadge } from '../components/StatusBadge';
 import { InvoicesReportPdfModal } from '../components/ReportExportModals';
+import { useLanguage } from '../context/LanguageContext';
+import { translateStatus } from '../i18n/translations';
 
 export type InvoicesTab = 'emitidas' | 'recibidas';
 export type DocTypeFilter = 'all' | 'normal' | 'proforma' | 'albaran' | 'rectificativa';
@@ -121,6 +123,24 @@ export function InvoicesPage({
   onDeleteReceivedInvoice,
   onOpenClientDashboard,
 }: InvoicesPageProps) {
+  const { t, lang } = useLanguage();
+  const tabOptions = useMemo(
+    () => [
+      { value: 'emitidas' as InvoicesTab, label: t('inv_tab_issued') },
+      { value: 'recibidas' as InvoicesTab, label: t('inv_tab_received') },
+    ],
+    [t]
+  );
+  const docTypeFilterOptions = useMemo(
+    () => [
+      { value: 'all' as DocTypeFilter, label: t('inv_filter_all') },
+      { value: 'normal' as DocTypeFilter, label: t('inv_filter_invoices') },
+      { value: 'proforma' as DocTypeFilter, label: t('inv_filter_proformas') },
+      { value: 'albaran' as DocTypeFilter, label: t('inv_filter_albaranes') },
+      { value: 'rectificativa' as DocTypeFilter, label: t('inv_filter_rectificativas') },
+    ],
+    [t]
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'Todas' | IssuedInvoiceStatus>('Todas');
   const [docTypeFilter, setDocTypeFilter] = useState<DocTypeFilter>('all');
@@ -492,16 +512,18 @@ export function InvoicesPage({
   return (
     <div className="space-y-6">
       {/* Header + Segmented Control + Single Primary Action */}
+      {/* Sticky Header + Filter Row + Totals Summary */}
+      <div className="sticky top-14 lg:top-0 z-20 bg-[#F5F5F7]/95 backdrop-blur-md -mx-4 px-4 sm:-mx-8 sm:px-8 lg:-mx-10 lg:px-10 pt-2 pb-3.5 border-b border-black/[0.06] space-y-4">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
             <p className="text-[13px] font-medium text-[#6E6E73]">
-              {activityFilter} · {veriFactuEnabled ? 'Registro conforme a VeriFactu' : 'Edición libre activada'}
+              {activityFilter} · {veriFactuEnabled ? t('inv_verifactu_on') : t('inv_verifactu_off')}
             </p>
             {!veriFactuEnabled ? (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-black/[0.05] px-2.5 py-0.5 text-[11px] font-medium text-[#6E6E73]">
                 <Pencil className="h-3 w-3 shrink-0" />
-                <span>VeriFactu en pausa (On-Hold)</span>
+                <span>{t('inv_verifactu_paused')}</span>
               </span>
             ) : chainStatus && chainStatus.verifiedCount > 0 ? (
               chainStatus.isValid ? (
@@ -518,19 +540,19 @@ export function InvoicesPage({
             ) : null}
           </div>
           <h1 className="mt-1 text-[28px] font-semibold tracking-[-0.03em] text-[#1D1D1F] leading-tight">
-            Facturas y Documentos
+            {t('inv_title')}
           </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
           <SegmentedControl
-            options={TAB_OPTIONS}
+            options={tabOptions}
             value={activeTab}
             onChange={(next) => {
               onChangeTab(next);
               setSearchQuery('');
             }}
-            ariaLabel="Tipo de facturas"
+            ariaLabel={t('inv_title')}
           />
 
           <button
@@ -539,7 +561,7 @@ export function InvoicesPage({
             className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-white border border-black/[0.08] px-3.5 py-2 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:bg-[#F5F5F7]"
           >
             <FileText className="h-4 w-4 text-[#0071E3]" aria-hidden="true" />
-            <span>Informe PDF</span>
+            <span>{t('action_pdf_report')}</span>
           </button>
 
           {activeTab === 'emitidas' ? (
@@ -549,7 +571,7 @@ export function InvoicesPage({
               className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-xl bg-[#0071E3] px-4 py-2 text-[14px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.22)] transition-colors hover:bg-[#0077ED] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]/40"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
-              Nuevo Documento
+              {t('inv_new_document')}
             </button>
           ) : (
             <button
@@ -558,7 +580,7 @@ export function InvoicesPage({
               className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-xl bg-[#0071E3] px-4 py-2 text-[14px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.22)] transition-colors hover:bg-[#0077ED] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]/40"
             >
               <UploadCloud className="h-4 w-4" aria-hidden="true" />
-              Subir factura (Lectura IA)
+              {t('inv_upload_ai')}
             </button>
           )}
         </div>
@@ -579,8 +601,8 @@ export function InvoicesPage({
               aria-label="Buscar documentos"
               placeholder={
                 activeTab === 'emitidas'
-                  ? 'Buscar por número, cliente o NIF…'
-                  : 'Buscar por proveedor, número o concepto…'
+                  ? t('inv_search_issued')
+                  : t('inv_search_received')
               }
               className="w-full rounded-xl bg-white py-2 pl-10 pr-4 text-[13px] text-[#1D1D1F] placeholder:text-[#86868B] shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04] focus:border-[#0071E3] focus:outline-none focus:ring-2 focus:ring-[#0071E3]/15"
             />
@@ -588,7 +610,7 @@ export function InvoicesPage({
 
           <div className="flex flex-wrap items-center gap-2">
             <label className="inline-flex items-center gap-1.5 rounded-xl bg-white px-2.5 py-1.5 text-[12px] text-[#6E6E73] shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04]">
-              <span>Desde</span>
+              <span>{t('inv_date_from')}</span>
               <input
                 type="date"
                 value={dateFrom}
@@ -601,7 +623,7 @@ export function InvoicesPage({
               />
             </label>
             <label className="inline-flex items-center gap-1.5 rounded-xl bg-white px-2.5 py-1.5 text-[12px] text-[#6E6E73] shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04]">
-              <span>Hasta</span>
+              <span>{t('inv_date_to')}</span>
               <input
                 type="date"
                 value={dateTo}
@@ -624,7 +646,7 @@ export function InvoicesPage({
                 className="inline-flex items-center gap-1 rounded-xl bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#6E6E73] hover:text-[#1D1D1F] border border-black/[0.06] shadow-xs transition-colors"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
-                Limpiar fechas
+                {t('inv_clear_dates')}
               </button>
             )}
             {externalDateFilter && (
@@ -661,25 +683,25 @@ export function InvoicesPage({
             <>
               {/* iOS-style Document Type segmented control */}
               <SegmentedControl<DocTypeFilter>
-                options={DOC_TYPE_FILTER_OPTIONS}
+                options={docTypeFilterOptions}
                 value={docTypeFilter}
                 onChange={setDocTypeFilter}
-                ariaLabel="Filtrar por tipo de documento emitido"
+                ariaLabel={t('inv_title')}
                 size="sm"
               />
 
               <select
-                aria-label="Filtrar por estado"
+                aria-label={t('inv_col_status')}
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value as 'Todas' | IssuedInvoiceStatus)}
                 className="rounded-xl bg-white px-3 py-2 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04] focus:border-[#0071E3] focus:outline-none"
               >
-                <option value="Todas">Todos los estados</option>
-                <option value="Cobrada">Cobrada</option>
-                <option value="Pendiente">Pendiente</option>
-                <option value="Borrador">Borrador</option>
-                <option value="Facturado">Facturado</option>
-                <option value="Convertida">Convertida</option>
+                <option value="Todas">{t('inv_all_statuses')}</option>
+                <option value="Cobrada">{translateStatus('Cobrada', lang)}</option>
+                <option value="Pendiente">{translateStatus('Pendiente', lang)}</option>
+                <option value="Borrador">{translateStatus('Borrador', lang)}</option>
+                <option value="Facturado">{translateStatus('Facturado', lang)}</option>
+                <option value="Convertida">{translateStatus('Convertida', lang)}</option>
               </select>
             </>
           )}
@@ -717,14 +739,14 @@ export function InvoicesPage({
           {activeTab === 'emitidas' ? (
             <>
               <span>
-                Total facturado:{' '}
+                {t('inv_total_billed')}{' '}
                 <strong className="font-semibold text-[#1D1D1F]">
                   {formatCurrency(issuedSummary.totalBilled)}
                 </strong>
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                Pendiente cobro:{' '}
+                {t('inv_pending_collection')}{' '}
                 <strong className="font-semibold text-[#B25E09]">
                   {formatCurrency(issuedSummary.pendingAmount)}
                 </strong>
@@ -733,14 +755,14 @@ export function InvoicesPage({
           ) : (
             <>
               <span>
-                Base deducible:{' '}
+                {t('inv_deductible_base')}{' '}
                 <strong className="font-semibold text-[#1D1D1F]">
                   {formatCurrency(receivedSummary.totalBase)}
                 </strong>
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                IVA soportado:{' '}
+                {t('inv_input_vat')}{' '}
                 <strong className="font-semibold text-[#1D1D1F]">
                   {formatCurrency(receivedSummary.totalIva)}
                 </strong>
@@ -748,6 +770,7 @@ export function InvoicesPage({
             </>
           )}
         </div>
+      </div>
       </div>
 
       {deleteError && (
@@ -959,30 +982,30 @@ export function InvoicesPage({
                         <td className="py-4 px-4 whitespace-nowrap">
                           {docType === 'normal' ? (
                             inv.status === 'Borrador' ? (
-                              <StatusBadge label="Borrador" tone="neutral" icon="draft" />
+                              <StatusBadge label={translateStatus('Borrador', lang)} tone="neutral" icon="draft" />
                             ) : inv.status === 'Cobrada' ? (
-                              <StatusBadge label="Cobrada" tone="success" icon="check" />
+                              <StatusBadge label={translateStatus('Cobrada', lang)} tone="success" icon="check" />
                             ) : (
                               <span className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-[#E8F8EE] text-[#1D7A3F] px-2.5 py-1 text-[12px] font-medium leading-none">
                                 <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                <span>Emitida</span>
+                                <span>{translateStatus('Emitida', lang)}</span>
                               </span>
                             )
                           ) : docType === 'rectificativa' ? (
                             <span className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-[#FFF0F0] text-[#D32F2F] px-2.5 py-1 text-[12px] font-medium leading-none">
                               <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                              <span>Rectificativa</span>
+                              <span>{translateStatus('Rectificativa', lang)}</span>
                             </span>
                           ) : docType === 'proforma' ? (
                             inv.status === 'Convertida' ? (
                               <span className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-black/[0.05] text-[#6E6E73] px-2.5 py-1 text-[12px] font-medium leading-none">
                                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                <span>Proforma · Convertida</span>
+                                <span>Proforma · {translateStatus('Convertida', lang)}</span>
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-[#0071E3]/[0.08] text-[#0071E3] px-2.5 py-1 text-[12px] font-medium leading-none">
                                 <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                <span>Proforma · Sin validez fiscal</span>
+                                <span>Proforma · {lang === 'en' ? 'Non-fiscal' : 'Sin validez fiscal'}</span>
                               </span>
                             )
                           ) : (
@@ -990,12 +1013,12 @@ export function InvoicesPage({
                             inv.status === 'Facturado' ? (
                               <span className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-black/[0.05] text-[#6E6E73] px-2.5 py-1 text-[12px] font-medium leading-none">
                                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                <span>Albarán · Facturado</span>
+                                <span>{translateStatus('Albarán', lang)} · {translateStatus('Facturado', lang)}</span>
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-[#FFF4E5] text-[#B25E09] px-2.5 py-1 text-[12px] font-medium leading-none">
                                 <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                <span>Albarán · Pendiente</span>
+                                <span>{translateStatus('Albarán', lang)} · {translateStatus('Pendiente', lang)}</span>
                               </span>
                             )
                           )}

@@ -1,5 +1,35 @@
 export type AppLanguage = 'es' | 'en';
 
+const STATUS_TRANSLATIONS_EN: Record<string, string> = {
+  pendiente: 'Pending',
+  cobrada: 'Paid',
+  pagada: 'Paid',
+  pagado: 'Paid',
+  contabilizada: 'Posted',
+  borrador: 'Draft',
+  convertida: 'Converted',
+  facturado: 'Invoiced',
+  activo: 'Active',
+  inactivo: 'Inactive',
+  saldado: 'Settled',
+  emitida: 'Issued',
+  rectificativa: 'Credit Note',
+  proforma: 'Proforma',
+  albarán: 'Delivery Note',
+  albaran: 'Delivery Note',
+  manual: 'Manual',
+  importado: 'Imported',
+};
+
+/**
+ * Translates UI status badges and labels cleanly while leaving unknown/user strings untouched.
+ */
+export function translateStatus(status: string, lang: AppLanguage): string {
+  if (lang !== 'en') return status;
+  const key = String(status ?? '').trim().toLowerCase();
+  return STATUS_TRANSLATIONS_EN[key] || status;
+}
+
 export const TRANSLATIONS = {
   es: {
     // Navigation & Sidebar
@@ -15,6 +45,8 @@ export const TRANSLATIONS = {
     nav_actividad_activa: 'Actividad activa',
     nav_todas_actividades: 'Todas las actividades',
     nav_idioma: 'Idioma',
+    app_loading: 'Cargando espacio de trabajo...',
+    app_mobile_new_invoice: '+ Factura',
 
     // Period & Common Actions
     period_month: 'Mes',
@@ -25,8 +57,14 @@ export const TRANSLATIONS = {
     action_new_expense: '+ Gasto',
     action_pdf_report: 'Informe PDF',
     action_import_csv: 'Importar Histórico (CSV)',
+    action_import_short: 'Importar',
     action_save_settings: 'Guardar ajustes',
+    action_save: 'Guardar',
     action_cancel: 'Cancelar',
+    action_close: 'Cerrar',
+    action_edit: 'Editar',
+    action_delete: 'Eliminar',
+    action_export_csv: 'Exportar CSV',
 
     // Dashboard
     dash_title: 'Resumen financiero',
@@ -38,6 +76,9 @@ export const TRANSLATIONS = {
     dash_kpi_expenses_sub: 'Base imponible 100% deducible',
     dash_kpi_margin: 'Margen operativo del',
     dash_kpi_treasury: 'Tesorería (570+572):',
+    dash_recent_title: 'Actividad reciente',
+    dash_recent_view_all: 'Ver todas',
+    dash_recent_empty: 'No hay facturas emitidas recientes en este periodo.',
 
     // Dashboard Month Split View
     dash_month_due_title: 'Vencimientos del Mes (Pendiente de cobro y pago)',
@@ -67,8 +108,72 @@ export const TRANSLATIONS = {
     dash_income: 'Ingresos',
     dash_expenses: 'Gastos',
 
-    // Accounting Subviews
+    // Invoices & Documents
+    inv_title: 'Facturas y Documentos',
+    inv_tab_issued: 'Emitidas',
+    inv_tab_received: 'Recibidas (Gastos)',
+    inv_verifactu_on: 'Registro conforme a VeriFactu',
+    inv_verifactu_off: 'Edición libre activada',
+    inv_verifactu_paused: 'VeriFactu en pausa (On-Hold)',
+    inv_new_document: 'Nuevo Documento',
+    inv_upload_ai: 'Subir factura (Lectura IA)',
+    inv_search_issued: 'Buscar por número, cliente o NIF…',
+    inv_search_received: 'Buscar por proveedor, número o concepto…',
+    inv_date_from: 'Desde',
+    inv_date_to: 'Hasta',
+    inv_clear_dates: 'Limpiar fechas',
+    inv_filter_all: 'Todos',
+    inv_filter_invoices: 'Facturas',
+    inv_filter_proformas: 'Proformas',
+    inv_filter_albaranes: 'Albaranes',
+    inv_filter_rectificativas: 'Rectificativas',
+    inv_all_statuses: 'Todos los estados',
+    inv_total_billed: 'Total facturado:',
+    inv_pending_collection: 'Pendiente cobro:',
+    inv_deductible_base: 'Base deducible:',
+    inv_input_vat: 'IVA soportado:',
+    inv_col_number: 'Número',
+    inv_col_date: 'Fecha',
+    inv_col_client: 'Cliente',
+    inv_col_supplier: 'Proveedor',
+    inv_col_concept: 'Concepto',
+    inv_col_base: 'Base',
+    inv_col_total: 'Total',
+    inv_col_status: 'Estado',
+    inv_col_verifactu: 'VeriFactu',
+    inv_empty_issued: 'No hay documentos emitidos que coincidan',
+    inv_empty_received: 'No hay gastos recibidos registrados',
+    inv_dismiss_alert: 'Omitir aviso',
+    inv_close_compare: 'Cerrar comparativa',
+    inv_delete_duplicate: 'Eliminar duplicado',
+
+    // Contacts (Clients & Suppliers)
+    contacts_clients_title: 'Clientes',
+    contacts_suppliers_title: 'Proveedores',
+    contacts_client_singular: 'Cliente',
+    contacts_supplier_singular: 'Proveedor',
+    contacts_new_client: 'Nuevo Cliente',
+    contacts_new_supplier: 'Nuevo Proveedor',
+    contacts_search_placeholder: 'Buscar por nombre, NIF, subcuenta o email…',
+    contacts_col_name: 'Nombre / Razón social',
+    contacts_col_nif: 'NIF',
+    contacts_col_subaccount: 'Subcuenta',
+    contacts_col_activity: 'Actividad',
+    contacts_col_billed: 'Facturado',
+    contacts_col_purchases: 'Compras',
+    contacts_col_balance: 'Saldo',
+    contacts_col_status: 'Estado',
+    contacts_action_360: 'Ficha 360º',
+    contacts_action_merge: 'Fusionar',
+    contacts_pending_collection: 'Pend. cobro:',
+    contacts_pending_payment: 'Pend. pago:',
+    contacts_settled: 'Saldado',
+    contacts_possible_duplicate: 'Posible duplicado',
+
+    // Accounting Subviews & Controls
+    acc_subtitle: 'Plan General Contable',
     acc_title: 'Contabilidad',
+    acc_period_all: 'Año Completo',
     acc_tab_balance: 'Balance de Situación',
     acc_tab_pyg: 'Pérdidas y Ganancias',
     acc_tab_trial: 'Sumas y Saldos',
@@ -76,6 +181,25 @@ export const TRANSLATIONS = {
     acc_tab_diario: 'Libro Diario',
     acc_tab_avisos: 'Avisos',
     acc_tab_ratios: 'Ratios',
+    acc_group_3digits: 'Agrupar por cuenta PGC (3 dígitos)',
+    acc_new_subaccount: 'Nueva subcuenta',
+    acc_edit_account: 'Editar cuenta',
+    acc_export_account_csv: 'Exportar Cuenta (CSV)',
+    acc_export_all_ledger: 'Exportar Todo el Mayor',
+    acc_export_journal_csv: 'Exportar Libro Diario (CSV)',
+    acc_sort_date_asc: 'Fecha ↑ (Antiguos)',
+    acc_sort_date_desc: 'Fecha ↓ (Recientes)',
+    acc_entries_generated: 'asientos generados',
+    acc_no_entries: 'No hay asientos contables registrados',
+    acc_total_debit: 'Total Sumas Debe',
+    acc_total_credit: 'Total Sumas Haber',
+    acc_closing_balance: 'Saldo Vivo / Final',
+
+    // Taxes
+    tax_title: 'Impuestos y Modelos AEAT',
+    tax_subtitle: 'Cálculo fiscal automático en tiempo real a partir de facturas emitidas y gastos deducibles',
+    tax_book_issued: 'Libro Facturas Emitidas (AEAT)',
+    tax_book_received: 'Libro Facturas Recibidas (AEAT)',
 
     // Settings
     settings_title: 'Ajustes y Configuración',
@@ -98,6 +222,8 @@ export const TRANSLATIONS = {
     nav_actividad_activa: 'Active activity',
     nav_todas_actividades: 'All activities',
     nav_idioma: 'Language',
+    app_loading: 'Loading workspace...',
+    app_mobile_new_invoice: '+ Invoice',
 
     // Period & Common Actions
     period_month: 'Month',
@@ -108,8 +234,14 @@ export const TRANSLATIONS = {
     action_new_expense: '+ Expense',
     action_pdf_report: 'PDF Report',
     action_import_csv: 'Import History (CSV)',
+    action_import_short: 'Import',
     action_save_settings: 'Save settings',
+    action_save: 'Save',
     action_cancel: 'Cancel',
+    action_close: 'Close',
+    action_edit: 'Edit',
+    action_delete: 'Delete',
+    action_export_csv: 'Export CSV',
 
     // Dashboard
     dash_title: 'Financial overview',
@@ -121,6 +253,9 @@ export const TRANSLATIONS = {
     dash_kpi_expenses_sub: '100% deductible tax base',
     dash_kpi_margin: 'Operating margin of',
     dash_kpi_treasury: 'Treasury (570+572):',
+    dash_recent_title: 'Recent activity',
+    dash_recent_view_all: 'View all',
+    dash_recent_empty: 'No recent issued invoices in this period.',
 
     // Dashboard Month Split View
     dash_month_due_title: 'Monthly Maturities (Pending Receivables & Payables)',
@@ -150,8 +285,72 @@ export const TRANSLATIONS = {
     dash_income: 'Income',
     dash_expenses: 'Expenses',
 
-    // Accounting Subviews
+    // Invoices & Documents
+    inv_title: 'Invoices & Documents',
+    inv_tab_issued: 'Issued',
+    inv_tab_received: 'Received (Expenses)',
+    inv_verifactu_on: 'VeriFactu compliant ledger',
+    inv_verifactu_off: 'Free editing enabled',
+    inv_verifactu_paused: 'VeriFactu paused (On-Hold)',
+    inv_new_document: 'New Document',
+    inv_upload_ai: 'Upload invoice (AI Scan)',
+    inv_search_issued: 'Search by number, client or Tax ID…',
+    inv_search_received: 'Search by supplier, number or concept…',
+    inv_date_from: 'From',
+    inv_date_to: 'To',
+    inv_clear_dates: 'Clear dates',
+    inv_filter_all: 'All',
+    inv_filter_invoices: 'Invoices',
+    inv_filter_proformas: 'Proformas',
+    inv_filter_albaranes: 'Delivery Notes',
+    inv_filter_rectificativas: 'Credit Notes',
+    inv_all_statuses: 'All statuses',
+    inv_total_billed: 'Total billed:',
+    inv_pending_collection: 'Pending collection:',
+    inv_deductible_base: 'Deductible base:',
+    inv_input_vat: 'Input VAT:',
+    inv_col_number: 'Number',
+    inv_col_date: 'Date',
+    inv_col_client: 'Client',
+    inv_col_supplier: 'Supplier',
+    inv_col_concept: 'Concept',
+    inv_col_base: 'Tax Base',
+    inv_col_total: 'Total',
+    inv_col_status: 'Status',
+    inv_col_verifactu: 'VeriFactu',
+    inv_empty_issued: 'No matching issued documents found',
+    inv_empty_received: 'No received expenses recorded',
+    inv_dismiss_alert: 'Dismiss alert',
+    inv_close_compare: 'Close comparison',
+    inv_delete_duplicate: 'Delete duplicate',
+
+    // Contacts (Clients & Suppliers)
+    contacts_clients_title: 'Clients',
+    contacts_suppliers_title: 'Suppliers',
+    contacts_client_singular: 'Client',
+    contacts_supplier_singular: 'Supplier',
+    contacts_new_client: 'New Client',
+    contacts_new_supplier: 'New Supplier',
+    contacts_search_placeholder: 'Search by name, Tax ID, subaccount or email…',
+    contacts_col_name: 'Name / Legal Name',
+    contacts_col_nif: 'Tax ID',
+    contacts_col_subaccount: 'Subaccount',
+    contacts_col_activity: 'Activity',
+    contacts_col_billed: 'Billed',
+    contacts_col_purchases: 'Purchases',
+    contacts_col_balance: 'Balance',
+    contacts_col_status: 'Status',
+    contacts_action_360: '360° View',
+    contacts_action_merge: 'Merge',
+    contacts_pending_collection: 'Receivable:',
+    contacts_pending_payment: 'Payable:',
+    contacts_settled: 'Settled',
+    contacts_possible_duplicate: 'Possible duplicate',
+
+    // Accounting Subviews & Controls
+    acc_subtitle: 'Spanish General Accounting Plan (PGC)',
     acc_title: 'Accounting',
+    acc_period_all: 'Full Year',
     acc_tab_balance: 'Balance Sheet',
     acc_tab_pyg: 'P&L',
     acc_tab_trial: 'Trial Balance',
@@ -159,6 +358,25 @@ export const TRANSLATIONS = {
     acc_tab_diario: 'Journal',
     acc_tab_avisos: 'Alerts',
     acc_tab_ratios: 'Ratios',
+    acc_group_3digits: 'Group by 3-digit PGC account',
+    acc_new_subaccount: 'New subaccount',
+    acc_edit_account: 'Edit account',
+    acc_export_account_csv: 'Export Account (CSV)',
+    acc_export_all_ledger: 'Export Full Ledger',
+    acc_export_journal_csv: 'Export Journal (CSV)',
+    acc_sort_date_asc: 'Date ↑ (Oldest)',
+    acc_sort_date_desc: 'Date ↓ (Newest)',
+    acc_entries_generated: 'entries generated',
+    acc_no_entries: 'No journal entries recorded',
+    acc_total_debit: 'Total Debit',
+    acc_total_credit: 'Total Credit',
+    acc_closing_balance: 'Closing Balance',
+
+    // Taxes
+    tax_title: 'Taxes & AEAT Filings',
+    tax_subtitle: 'Real-time automatic tax calculation from issued invoices and deductible expenses',
+    tax_book_issued: 'Issued Invoices Book (AEAT)',
+    tax_book_received: 'Received Invoices Book (AEAT)',
 
     // Settings
     settings_title: 'Settings & Preferences',

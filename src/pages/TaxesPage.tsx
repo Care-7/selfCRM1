@@ -18,6 +18,7 @@ import { calculateTaxSummary, formatCurrency, formatDecimalES } from '../utils/f
 import { REFERENCE_DATE } from '../data/mockData';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { StatusBadge } from '../components/StatusBadge';
+import { useLanguage } from '../context/LanguageContext';
 import { CashflowTaxForecastCard } from '../components/CashflowTaxForecastCard';
 import { AeatBooksExportCard } from '../components/AeatBooksExportCard';
 import {
@@ -67,6 +68,7 @@ export function TaxesPage({
   regime,
   onChangeRegime,
 }: TaxesPageProps) {
+  const { t, lang } = useLanguage();
   const [fiscalQuarter, setFiscalQuarter] = useState<FiscalQuarter>('4T');
   const [selectedModel, setSelectedModel] = useState<ModelDraftTab>('303');
 
@@ -180,10 +182,10 @@ export function TaxesPage({
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <p className="text-[13px] font-medium text-[#6E6E73]">
-            Ejercicio {selectedYear} · {fiscalQuarter} · {activityFilter}
+            {lang === 'en' ? 'Fiscal Year' : 'Ejercicio'} {selectedYear} · {lang === 'en' ? fiscalQuarter.replace('T', 'Q') : fiscalQuarter} · {activityFilter}
           </p>
           <h1 className="mt-1 text-[28px] font-semibold tracking-[-0.03em] text-[#1D1D1F] leading-tight">
-            Impuestos y Modelos AEAT
+            {t('tax_title')}
           </h1>
         </div>
 

@@ -223,6 +223,21 @@ const PERIOD_OPTIONS: { value: PgcAccountingPeriod; label: string }[] = [
   { value: '4T', label: '4T' },
 ];
 
+export function normalizeSearchQuery(raw?: string | number | null): string {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+function matchesSearchAmount(amount: number, q: string): boolean {
+  if (!amount || !q) return false;
+  const dot = amount.toFixed(2);
+  const comma = dot.replace('.', ',');
+  return dot.includes(q) || comma.includes(q) || String(amount).includes(q);
+}
+
 export function AccountingPage({
   issuedInvoices,
   receivedInvoices,
@@ -257,7 +272,7 @@ export function AccountingPage({
   autoOpenHistoricalImportTab,
   onConsumeAutoOpenHistoricalImport,
 }: AccountingPageProps) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   // Query param check if props not provided
   const queryTab =
     typeof window !== 'undefined'
@@ -441,7 +456,7 @@ export function AccountingPage({
     return existing.sort((a, b) => a.accountCode.localeCompare(b.accountCode));
   }, [generalLedger.accounts, customRules?.customAccountNames]);
 
-  // Determine active account in Libro Mayor
+  // Determine active account in Libro Mayor (decoupled from ledgerSearch so filtering movements never jumps accounts)
   const currentAccountCode = useMemo(() => {
     if (selectedAccountCodeState && generalLedger.accountMap[selectedAccountCodeState]) {
       return selectedAccountCodeState;
@@ -450,25 +465,25 @@ export function AccountingPage({
       return selectedAccountCodeState;
     }
     if (ledgerAccountFilter) {
+      const cleanFilter = ledgerAccountFilter.trim().toLowerCase();
       const direct = generalLedger.accounts.find(
-        (a) => a.accountCode.toLowerCase() === ledgerAccountFilter.toLowerCase()
+        (a) => a.accountCode.toLowerCase() === cleanFilter
       );
       if (direct) return direct.accountCode;
       const prefix = generalLedger.accounts.find(
-        (a) => a.accountCode.toLowerCase().startsWith(ledgerAccountFilter.toLowerCase())
+        (a) => a.accountCode.toLowerCase().startsWith(cleanFilter)
       );
       if (prefix) return prefix.accountCode;
-    }
-    if (ledgerSearch) {
-      const match = generalLedger.accounts.find(
-        (a) =>
-          a.accountCode.toLowerCase().includes(ledgerSearch.toLowerCase()) ||
-          a.accountName.toLowerCase().includes(ledgerSearch.toLowerCase())
-      );
-      if (match) return match.accountCode;
+      if (cleanFilter.length > 3) {
+        const parent3 = cleanFilter.slice(0, 3);
+        const parentMatch = generalLedger.accounts.find(
+          (a) => a.accountCode.toLowerCase() === parent3
+        );
+        if (parentMatch) return parentMatch.accountCode;
+      }
     }
     return generalLedger.accounts[0]?.accountCode || '';
-  }, [selectedAccountCodeState, ledgerAccountFilter, ledgerSearch, generalLedger, customRules?.customAccountNames]);
+  }, [selectedAccountCodeState, ledgerAccountFilter, generalLedger, customRules?.customAccountNames]);
 
   const currentLedgerAccount = useMemo(() => {
     if (generalLedger.accountMap[currentAccountCode]) {
@@ -490,26 +505,36 @@ export function AccountingPage({
 
   const filteredLedgerMovements = useMemo(() => {
     if (!currentLedgerAccount) return [];
-    const q = ledgerSearch.trim().toLowerCase();
+    const q = normalizeSearchQuery(ledgerSearch);
     if (!q) return currentLedgerAccount.movements;
+    const qNum = q.startsWith('#') ? q.slice(1) : q;
     return currentLedgerAccount.movements.filter(
       (m) =>
-        String(m.concept ?? '').toLowerCase().includes(q) ||
-        String(m.documentNumber ?? '').toLowerCase().includes(q) ||
-        String(m.entryNumber ?? '').includes(q)
+        normalizeSearchQuery(m.concept).includes(q) ||
+        normalizeSearchQuery(m.documentNumber).includes(q) ||
+        normalizeSearchQuery(m.entryNumber) === qNum ||
+        `#${m.entryNumber}`.includes(q) ||
+        normalizeSearchQuery(formatDateES(m.date)).includes(q) ||
+        normalizeSearchQuery(m.date).includes(q) ||
+        matchesSearchAmount(m.debe, q) ||
+        matchesSearchAmount(m.haber, q)
     );
   }, [currentLedgerAccount, ledgerSearch]);
 
-  // Filtered Trial Balance rows by AccountSearchCombobox
+  // Filtered Trial Balance rows by AccountSearchCombobox (supports bidirectional 3-digit <-> 7-digit matching)
   const filteredTrialBalanceRows = useMemo(() => {
-    const code = trialAccountFilter.trim().toLowerCase();
+    const code = normalizeSearchQuery(trialAccountFilter);
     if (!code) return snapshot.trialBalance.rows;
-    return snapshot.trialBalance.rows.filter(
-      (r) =>
-        String(r.accountCode ?? '').toLowerCase() === code ||
-        String(r.accountCode ?? '').toLowerCase().startsWith(code) ||
-        String(r.accountName ?? '').toLowerCase().includes(code)
-    );
+    return snapshot.trialBalance.rows.filter((r) => {
+      const accCode = normalizeSearchQuery(r.accountCode);
+      const accName = normalizeSearchQuery(r.accountName);
+      return (
+        accCode === code ||
+        accCode.startsWith(code) ||
+        (accCode.length >= 3 && code.startsWith(accCode)) ||
+        accName.includes(code)
+      );
+    });
   }, [snapshot.trialBalance.rows, trialAccountFilter]);
 
   // Cross-duplicate detection across invoices, expenses, and manual entries
@@ -642,29 +667,40 @@ export function AccountingPage({
     }
   }, [duplicateCompareGroup, comparedDuplicateEntries.length]);
 
-  // Filter journal entries for account combobox + text search, then sort by date
+  // Filter journal entries for account combobox + text search (NFD accent-insensitive, entryNumber, date & amount), then sort by date
   const filteredJournalEntries = useMemo(() => {
-    const code = journalAccountFilter.trim().toLowerCase();
-    const q = journalSearch.trim().toLowerCase();
+    const code = normalizeSearchQuery(journalAccountFilter);
+    const q = normalizeSearchQuery(journalSearch);
+    const qNum = q.startsWith('#') ? q.slice(1) : q;
     const filtered = snapshot.journalEntries.filter((entry) => {
       const safeLines = Array.isArray(entry.lines) ? entry.lines : [];
       if (code) {
-        const hasAccount = safeLines.some(
-          (l) =>
-            String(l.accountCode ?? '').toLowerCase() === code ||
-            String(l.accountCode ?? '').toLowerCase().startsWith(code) ||
-            String(l.accountName ?? '').toLowerCase().includes(code)
-        );
+        const hasAccount = safeLines.some((l) => {
+          const accCode = normalizeSearchQuery(l.accountCode);
+          const accName = normalizeSearchQuery(l.accountName);
+          return (
+            accCode === code ||
+            accCode.startsWith(code) ||
+            (accCode.length >= 3 && code.startsWith(accCode)) ||
+            accName.includes(code)
+          );
+        });
         if (!hasAccount) return false;
       }
       if (!q) return true;
       return (
-        String(entry.concept ?? '').toLowerCase().includes(q) ||
-        String(entry.documentNumber ?? '').toLowerCase().includes(q) ||
+        normalizeSearchQuery(entry.concept).includes(q) ||
+        normalizeSearchQuery(entry.documentNumber).includes(q) ||
+        normalizeSearchQuery(entry.entryNumber) === qNum ||
+        `#${entry.entryNumber}`.includes(q) ||
+        normalizeSearchQuery(formatDateES(entry.date)).includes(q) ||
+        normalizeSearchQuery(entry.date).includes(q) ||
         safeLines.some(
           (l) =>
-            String(l.accountCode ?? '').toLowerCase().includes(q) ||
-            String(l.accountName ?? '').toLowerCase().includes(q)
+            normalizeSearchQuery(l.accountCode).includes(q) ||
+            normalizeSearchQuery(l.accountName).includes(q) ||
+            matchesSearchAmount(l.debe, q) ||
+            matchesSearchAmount(l.haber, q)
         )
       );
     });
@@ -761,11 +797,12 @@ export function AccountingPage({
 
   return (
     <div className="space-y-6">
-      {/* Header + Filters + Subview Selector */}
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+      {/* Sticky Header + Filters + Subview Selector */}
+      <div className="sticky top-14 lg:top-0 z-20 bg-[#F5F5F7]/95 backdrop-blur-md -mx-4 px-4 sm:-mx-8 sm:px-8 lg:-mx-10 lg:px-10 pt-2 pb-3.5 border-b border-black/[0.06]">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <p className="text-[13px] font-medium text-[#6E6E73]">
-            Plan General Contable · {activityFilter}
+            {t('acc_subtitle')} · {activityFilter}
           </p>
           <h1 className="mt-1 text-[28px] font-semibold tracking-[-0.03em] text-[#1D1D1F] leading-tight">
             {t('acc_title')}
@@ -795,7 +832,15 @@ export function AccountingPage({
 
           {/* Period selector */}
           <SegmentedControl
-            options={PERIOD_OPTIONS}
+            options={PERIOD_OPTIONS.map((opt) => ({
+              ...opt,
+              label:
+                opt.value === 'ALL'
+                  ? t('acc_period_all')
+                  : lang === 'en'
+                  ? opt.label.replace('T', 'Q')
+                  : opt.label,
+            }))}
             value={selectedPeriod}
             onChange={setSelectedPeriod}
             ariaLabel="Periodo contable"
@@ -857,6 +902,7 @@ export function AccountingPage({
               </button>
             )}
           </div>
+        </div>
         </div>
       </div>
 
@@ -1398,6 +1444,10 @@ export function AccountingPage({
                   value={currentAccountCode}
                   selectedLabel={currentLedgerAccount?.accountName}
                   onChange={(code) => {
+                    const cleanLen = code.replace(/[\s.]/g, '').trim().length;
+                    if (cleanLen > 3 && groupByParent3) {
+                      setGroupByParent3(false);
+                    }
                     setSelectedAccountCodeState(code);
                     setLedgerAccountFilter(code);
                   }}
@@ -1446,7 +1496,7 @@ export function AccountingPage({
                   className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2.5 text-[13px] font-medium text-[#0071E3] shadow-sm border border-[#0071E3]/25 hover:bg-[#EEF6FF] transition-colors"
                 >
                   <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Nueva subcuenta</span>
+                  <span>{t('acc_new_subaccount')}</span>
                 </button>
               )}
               <label className="inline-flex items-center gap-2 rounded-xl bg-white px-3 py-2.5 text-[12.5px] font-medium text-[#1D1D1F] shadow-sm border border-black/[0.08] cursor-pointer select-none hover:bg-[#F5F5F7] transition-colors">
@@ -1456,7 +1506,7 @@ export function AccountingPage({
                   onChange={(e) => setGroupByParent3(e.target.checked)}
                   className="h-3.5 w-3.5 rounded accent-[#0071E3] cursor-pointer"
                 />
-                <span>Agrupar por cuenta PGC (3 dígitos)</span>
+                <span>{t('acc_group_3digits')}</span>
               </label>
 
               <button
@@ -1472,7 +1522,7 @@ export function AccountingPage({
                 className="inline-flex items-center gap-2 rounded-xl bg-white px-3.5 py-2.5 text-[13px] font-medium text-[#1D1D1F] shadow-sm border border-black/[0.08] hover:bg-[#F5F5F7] transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]/40"
               >
                 <Download className="h-4 w-4 text-[#6E6E73]" aria-hidden="true" />
-                <span>Exportar Cuenta (CSV)</span>
+                <span>{t('acc_export_account_csv')}</span>
               </button>
 
               <button
@@ -1488,7 +1538,7 @@ export function AccountingPage({
                 className="inline-flex items-center gap-2 rounded-xl bg-[#0071E3] px-4 py-2.5 text-[13px] font-medium text-white shadow-sm hover:bg-[#0077ED] transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]/40"
               >
                 <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Exportar Todo el Mayor</span>
+                <span>{t('acc_export_all_ledger')}</span>
               </button>
             </div>
           </div>
@@ -1583,7 +1633,7 @@ export function AccountingPage({
                           className="inline-flex items-center gap-1 rounded-lg bg-[#F5F5F7] px-2.5 py-1 text-[11.5px] font-medium text-[#1D1D1F] hover:bg-black/[0.08] transition-colors"
                         >
                           <Pencil className="h-3 w-3 text-[#0071E3]" aria-hidden="true" />
-                          <span>Editar cuenta</span>
+                          <span>{t('acc_edit_account')}</span>
                         </button>
                       )}
                       {onSaveCustomAccountName && (
@@ -1824,7 +1874,7 @@ export function AccountingPage({
 
             <div className="flex flex-wrap items-center gap-3">
               <p className="text-[13px] text-[#6E6E73] tabular-nums hidden sm:inline">
-                {filteredJournalEntries.length} asientos generados
+                {filteredJournalEntries.length} {t('acc_entries_generated')}
               </p>
               <button
                 type="button"
@@ -1836,7 +1886,7 @@ export function AccountingPage({
               >
                 <ArrowUpDown className="h-3.5 w-3.5 text-[#0071E3]" aria-hidden="true" />
                 <span>
-                  {journalDateSort === 'asc' ? 'Fecha ↑ (Antiguos)' : 'Fecha ↓ (Recientes)'}
+                  {journalDateSort === 'asc' ? t('acc_sort_date_asc') : t('acc_sort_date_desc')}
                 </span>
               </button>
               <button
@@ -1851,7 +1901,7 @@ export function AccountingPage({
                 className="inline-flex items-center gap-2 rounded-xl bg-[#0071E3] px-4 py-2.5 text-[13px] font-medium text-white shadow-sm hover:bg-[#0077ED] transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]/40"
               >
                 <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Exportar Libro Diario (CSV)</span>
+                <span>{t('acc_export_journal_csv')}</span>
               </button>
             </div>
           </div>

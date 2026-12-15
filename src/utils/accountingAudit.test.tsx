@@ -9,13 +9,15 @@ import App from '../App';
 import { DashboardPage } from '../pages/DashboardPage';
 import { LanguageProvider, normalizeAppLanguage } from '../context/LanguageContext';
 import { TenantProvider } from '../context/TenantContext';
-import { TRANSLATIONS } from '../i18n/translations';
+import { TRANSLATIONS, translateStatus } from '../i18n/translations';
 import {
   AccountingPage,
+  normalizeSearchQuery,
   resolveManualEntryForEdit,
   resolveSourceDocumentForEntry,
   type AccountingSubView,
 } from '../pages/AccountingPage';
+import { sortContactsList } from '../pages/ContactsPage';
 import {
   ManualJournalModal,
   normalizeManualEntryDate,
@@ -1104,6 +1106,109 @@ test('InvoiceEditorModal: searching a client in ContactSearchCombobox and select
   }
 });
 
+test('TRANSLATIONS.es and TRANSLATIONS.en have 100% key parity with non-empty strings and translateStatus maps statuses cleanly', () => {
+  const esKeys = Object.keys(TRANSLATIONS.es).sort();
+  const enKeys = Object.keys(TRANSLATIONS.en).sort();
+  assert.deepEqual(esKeys, enKeys, 'ES and EN translation dictionaries must have identical keys');
+
+  for (const key of esKeys) {
+    assert.ok(
+      String((TRANSLATIONS.es as Record<string, string>)[key]).trim().length > 0,
+      `ES key ${key} must be non-empty`
+    );
+    assert.ok(
+      String((TRANSLATIONS.en as Record<string, string>)[key]).trim().length > 0,
+      `EN key ${key} must be non-empty`
+    );
+  }
+
+  assert.equal(translateStatus('Pendiente', 'en'), 'Pending');
+  assert.equal(translateStatus('Cobrada', 'en'), 'Paid');
+  assert.equal(translateStatus('Contabilizada', 'en'), 'Posted');
+  assert.equal(translateStatus('Borrador', 'en'), 'Draft');
+  assert.equal(translateStatus('Activo', 'en'), 'Active');
+  assert.equal(translateStatus('Pendiente', 'es'), 'Pendiente');
+});
+
+test('normalizeSearchQuery strips accents and sortContactsList sorts naturally by numeric name, accountCode, volume, and pending balance', () => {
+  assert.equal(normalizeSearchQuery('  José María · 64,03  '), 'jose maria · 64,03');
+
+  const contacts: Contact[] = [
+    {
+      id: 'c106',
+      kind: 'cliente',
+      name: '106 B Sara García',
+      nif: '11111111A',
+      accountCode: '4300106',
+      email: '',
+      address: '',
+      activity: 'Comunidades',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Activo',
+      historicalVolume: 0,
+    },
+    {
+      id: 'c2',
+      kind: 'cliente',
+      name: '2 A Carlos Pérez',
+      nif: '22222222B',
+      accountCode: '4300002',
+      email: '',
+      address: '',
+      activity: 'Comunidades',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Inactivo',
+      historicalVolume: 0,
+    },
+    {
+      id: 'c46',
+      kind: 'cliente',
+      name: '46 C Juan Mateo',
+      nif: '33333333C',
+      accountCode: '4300046',
+      email: '',
+      address: '',
+      activity: 'Comunidades',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Activo',
+      historicalVolume: 0,
+    },
+  ];
+
+  const summaryMap = new Map<string, any>([
+    ['c106', { totalBilledOrPurchased: 500, pendingBalance: 100 }],
+    ['c2', { totalBilledOrPurchased: 1500, pendingBalance: 0 }],
+    ['c46', { totalBilledOrPurchased: 900, pendingBalance: 900 }],
+  ]);
+
+  const byNameAsc = sortContactsList(contacts, summaryMap, 'name', 'asc', 'es');
+  assert.deepEqual(
+    byNameAsc.map((c) => c.id),
+    ['c2', 'c46', 'c106']
+  );
+
+  const byAccountDesc = sortContactsList(contacts, summaryMap, 'accountCode', 'desc', 'es');
+  assert.deepEqual(
+    byAccountDesc.map((c) => c.accountCode),
+    ['4300106', '4300046', '4300002']
+  );
+
+  const byVolumeDesc = sortContactsList(contacts, summaryMap, 'volume', 'desc', 'es');
+  assert.deepEqual(
+    byVolumeDesc.map((c) => c.id),
+    ['c2', 'c46', 'c106']
+  );
+
+  const byPendingDesc = sortContactsList(contacts, summaryMap, 'pending', 'desc', 'es');
+  assert.deepEqual(
+    byPendingDesc.map((c) => c.id),
+    ['c46', 'c106', 'c2']
+  );
+});
+
 test('App and DashboardPage boot and render cleanly via renderToString across month, quarter, and year views (empty & populated)', () => {
   // 1. i18n structural parity & sanitization
   assert.deepEqual(
@@ -1487,5 +1592,108 @@ test('Multi-render state transitions (loading true->false, Dashboard month->quar
       }
     }
   }
+});
+
+test('TRANSLATIONS.es and TRANSLATIONS.en have 100% key parity with non-empty strings and translateStatus maps statuses cleanly', () => {
+  const esKeys = Object.keys(TRANSLATIONS.es).sort();
+  const enKeys = Object.keys(TRANSLATIONS.en).sort();
+  assert.deepEqual(esKeys, enKeys, 'ES and EN translation dictionaries must have identical keys');
+
+  for (const key of esKeys) {
+    assert.ok(
+      String((TRANSLATIONS.es as Record<string, string>)[key]).trim().length > 0,
+      `ES key ${key} must be non-empty`
+    );
+    assert.ok(
+      String((TRANSLATIONS.en as Record<string, string>)[key]).trim().length > 0,
+      `EN key ${key} must be non-empty`
+    );
+  }
+
+  assert.equal(translateStatus('Pendiente', 'en'), 'Pending');
+  assert.equal(translateStatus('Cobrada', 'en'), 'Paid');
+  assert.equal(translateStatus('Contabilizada', 'en'), 'Posted');
+  assert.equal(translateStatus('Borrador', 'en'), 'Draft');
+  assert.equal(translateStatus('Activo', 'en'), 'Active');
+  assert.equal(translateStatus('Pendiente', 'es'), 'Pendiente');
+});
+
+test('normalizeSearchQuery strips accents and sortContactsList sorts naturally by numeric name, accountCode, volume, and pending balance', () => {
+  assert.equal(normalizeSearchQuery('  José María · 64,03  '), 'jose maria · 64,03');
+
+  const contacts: Contact[] = [
+    {
+      id: 'c106',
+      kind: 'cliente',
+      name: '106 B Sara García',
+      nif: '11111111A',
+      accountCode: '4300106',
+      email: '',
+      address: '',
+      activity: 'Comunidades',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Activo',
+      historicalVolume: 0,
+    },
+    {
+      id: 'c2',
+      kind: 'cliente',
+      name: '2 A Carlos Pérez',
+      nif: '22222222B',
+      accountCode: '4300002',
+      email: '',
+      address: '',
+      activity: 'Comunidades',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Inactivo',
+      historicalVolume: 0,
+    },
+    {
+      id: 'c46',
+      kind: 'cliente',
+      name: '46 C Juan Mateo',
+      nif: '33333333C',
+      accountCode: '4300046',
+      email: '',
+      address: '',
+      activity: 'Comunidades',
+      defaultIva: 21,
+      defaultIrpf: 0,
+      status: 'Activo',
+      historicalVolume: 0,
+    },
+  ];
+
+  const summaryMap = new Map<string, any>([
+    ['c106', { totalBilledOrPurchased: 500, pendingBalance: 100 }],
+    ['c2', { totalBilledOrPurchased: 1500, pendingBalance: 0 }],
+    ['c46', { totalBilledOrPurchased: 900, pendingBalance: 900 }],
+  ]);
+
+  const byNameAsc = sortContactsList(contacts, summaryMap, 'name', 'asc', 'es');
+  assert.deepEqual(
+    byNameAsc.map((c) => c.id),
+    ['c2', 'c46', 'c106']
+  );
+
+  const byAccountDesc = sortContactsList(contacts, summaryMap, 'accountCode', 'desc', 'es');
+  assert.deepEqual(
+    byAccountDesc.map((c) => c.accountCode),
+    ['4300106', '4300046', '4300002']
+  );
+
+  const byVolumeDesc = sortContactsList(contacts, summaryMap, 'volume', 'desc', 'es');
+  assert.deepEqual(
+    byVolumeDesc.map((c) => c.id),
+    ['c2', 'c46', 'c106']
+  );
+
+  const byPendingDesc = sortContactsList(contacts, summaryMap, 'pending', 'desc', 'es');
+  assert.deepEqual(
+    byPendingDesc.map((c) => c.id),
+    ['c46', 'c106', 'c2']
+  );
 });
 
