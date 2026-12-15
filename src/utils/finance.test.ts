@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  calculateAnnual12MonthSeries,
   calculateBalanceSheet,
   calculateDashboardKPIs,
   calculateFinancialRatios,
   calculateInvoiceTotals,
+  calculateMonthSplitDashboard,
   calculateMonthlySeries,
+  calculateQuarterDashboard,
   calculateTaxSummary,
   computeNextInvoiceSequence,
   extractTrailingInvoiceNumber,
@@ -679,6 +682,142 @@ test('Dashboard KPIs, monthly series, and reference date sync in real time with 
   assert.ok(marchPoint);
   assert.equal(marchPoint.ingresos, 3000);
   assert.equal(marchPoint.gastos, 800);
+});
+
+test('calculateAnnual12MonthSeries returns 12 months (Ene..Dic), Month split separates pending vs occurred, and Quarter computes payment ratios & 3-month bars', () => {
+  const issued = [
+    {
+      id: 'inv-q1-1',
+      number: 'F-01',
+      series: 'F',
+      documentType: 'normal' as const,
+      clientId: 'c1',
+      clientName: 'Cliente A',
+      clientNif: 'B11111111',
+      activity: 'Contabilidad Comunidades',
+      issueDate: '2026-02-05',
+      dueDate: '2026-02-25',
+      lines: [{ id: 'l1', description: 'Servicio', quantity: 1, unitPrice: 1000 }],
+      ivaRate: 21 as const,
+      irpfRate: 0 as const,
+      taxBase: 1000,
+      vatTotal: 210,
+      irpfTotal: 0,
+      totalAmount: 1210,
+      status: 'Cobrada' as const,
+      veriFactuLocked: false,
+    },
+    {
+      id: 'inv-q1-2',
+      number: 'F-02',
+      series: 'F',
+      documentType: 'normal' as const,
+      clientId: 'c1',
+      clientName: 'Cliente A',
+      clientNif: 'B11111111',
+      activity: 'Contabilidad Comunidades',
+      issueDate: '2026-02-12',
+      dueDate: '2026-02-28',
+      lines: [{ id: 'l2', description: 'Servicio 2', quantity: 1, unitPrice: 500 }],
+      ivaRate: 21 as const,
+      irpfRate: 0 as const,
+      taxBase: 500,
+      vatTotal: 105,
+      irpfTotal: 0,
+      totalAmount: 605,
+      status: 'Pendiente' as const,
+      veriFactuLocked: false,
+    },
+  ];
+
+  const received = [
+    {
+      id: 'exp-q1-1',
+      number: 'G-01',
+      supplierId: 's1',
+      supplierName: 'Proveedor B',
+      supplierNif: 'B22222222',
+      activity: 'Contabilidad Comunidades',
+      issueDate: '2026-02-10',
+      dueDate: '2026-02-26',
+      concept: 'Suministros',
+      pgcAccountCode: '628',
+      pgcAccountName: 'Suministros',
+      baseAmount: 200,
+      ivaRate: 21 as const,
+      status: 'Pendiente' as const,
+      deductible: true,
+      paymentStatus: 'pending' as const,
+      totalAmount: 242,
+    },
+    {
+      id: 'exp-q1-2',
+      number: 'G-02',
+      supplierId: 's1',
+      supplierName: 'Proveedor B',
+      supplierNif: 'B22222222',
+      activity: 'Contabilidad Comunidades',
+      issueDate: '2026-03-04',
+      dueDate: '2026-03-10',
+      concept: 'Asesoría',
+      pgcAccountCode: '623',
+      pgcAccountName: 'Servicios profesionales',
+      baseAmount: 300,
+      ivaRate: 21 as const,
+      status: 'Contabilizada' as const,
+      deductible: true,
+      paymentStatus: 'paid' as const,
+      paidAt: '2026-03-05',
+      totalAmount: 363,
+    },
+  ];
+
+  // 1. Annual 12-Month Series (Ene..Dic)
+  const annual12 = calculateAnnual12MonthSeries(issued, received, 2026, [], 'Todas las actividades');
+  assert.equal(annual12.length, 12);
+  assert.equal(annual12[0].label, 'Ene');
+  assert.equal(annual12[11].label, 'Dic');
+  assert.equal(annual12[1].ingresos, 1500);
+  assert.equal(annual12[1].gastos, 200);
+  assert.equal(annual12[2].gastos, 300);
+
+  // 2. Month Split Dashboard for 2026-02
+  const monthSplit = calculateMonthSplitDashboard({
+    issuedInvoices: issued,
+    receivedInvoices: received,
+    activityFilter: 'Todas las actividades',
+    monthKey: '2026-02',
+  });
+  assert.equal(monthSplit.pendingReceivableTotal, 605);
+  assert.equal(monthSplit.pendingPayableTotal, 242);
+  assert.equal(monthSplit.netDueForecast, 363);
+  assert.equal(monthSplit.occurredIncome, 1500);
+  assert.equal(monthSplit.occurredExpenses, 200);
+  assert.equal(monthSplit.occurredNetResult, 1300);
+  assert.equal(monthSplit.weeklyEvolution.length, 4);
+
+  // 3. Quarter Dashboard for 1T 2026 (Ene, Feb, Mar)
+  const q1 = calculateQuarterDashboard({
+    issuedInvoices: issued,
+    receivedInvoices: received,
+    activityFilter: 'Todas las actividades',
+    year: 2026,
+    quarter: '1T',
+  });
+  assert.equal(q1.monthlyBars.length, 3);
+  assert.deepEqual(
+    q1.monthlyBars.map((b) => b.label),
+    ['Ene', 'Feb', 'Mar']
+  );
+  assert.equal(q1.billedTotal, 1815);
+  assert.equal(q1.collectedTotal, 1210);
+  assert.equal(q1.pendingCollection, 605);
+  assert.equal(q1.expensesTotal, 605);
+  assert.equal(q1.paidTotal, 363);
+  assert.equal(q1.pendingPayment, 242);
+  assert.equal(q1.netCashflow, 847); // 1210 - 363
+  assert.equal(q1.collectionRatePct, 66.67);
+  assert.equal(q1.paymentRatePct, 60);
 });
 
 

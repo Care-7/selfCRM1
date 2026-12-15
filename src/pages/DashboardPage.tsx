@@ -8,7 +8,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from 'recharts';
-import { ArrowUpRight, CalendarClock, ChevronRight, ArrowUpDown } from 'lucide-react';
+import { ArrowUpRight, CalendarClock, ChevronLeft, ChevronRight, ArrowUpDown } from 'lucide-react';
 import type {
   ActivityFilter,
   IssuedInvoice,
@@ -20,8 +20,11 @@ import type {
 } from '../types';
 import {
   SPANISH_FULL_MONTHS,
+  SPANISH_SHORT_MONTHS,
+  calculateAnnual12MonthSeries,
   calculateDashboardKPIs,
-  calculateMonthlySeries,
+  calculateMonthSplitDashboard,
+  calculateQuarterDashboard,
   calculateTaxSummary,
   formatCompactCurrency,
   formatCurrency,
@@ -31,7 +34,9 @@ import {
   getQuarterOptionFromIsoDate,
   matchesActivity,
   resolveDashboardReferenceDate,
+  type FiscalQuarterCode,
 } from '../utils/finance';
+import { useLanguage } from '../context/LanguageContext';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { StatusBadge, VeriFactuBadge } from '../components/StatusBadge';
 import { CashflowTaxForecastCard } from '../components/CashflowTaxForecastCard';
@@ -104,8 +109,20 @@ export function DashboardPage({
   onSelectInvoice,
   onNewInvoice,
 }: DashboardPageProps) {
+  const { t } = useLanguage();
   const [sortField, setSortField] = useState<DashboardInvoiceSortField>('issueDate');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [selectedMonthOffset, setSelectedMonthOffset] = useState<number | null>(null);
+  const [selectedQuarterOverride, setSelectedQuarterOverride] = useState<FiscalQuarterCode | null>(null);
+
+  const periodOptions = useMemo(
+    () => [
+      { value: 'month' as PeriodFilter, label: t('period_month') },
+      { value: 'quarter' as PeriodFilter, label: t('period_quarter') },
+      { value: 'year' as PeriodFilter, label: t('period_year') },
+    ],
+    [t]
+  );
 
   const handleSort = (field: DashboardInvoiceSortField) => {
     if (sortField === field) {
@@ -144,7 +161,7 @@ export function DashboardPage({
     }
   }, [availableYears, selectedYear, hasManualYearSelection]);
 
-  const referenceDate = useMemo(() => {
+  const baseReferenceDate = useMemo(() => {
     const yearPrefix = `${selectedYear}-`;
     const yearIssued = (issuedInvoices || []).filter((i) => i?.issueDate?.startsWith(yearPrefix));
     const yearReceived = (receivedInvoices || []).filter((r) => r?.issueDate?.startsWith(yearPrefix));
@@ -155,6 +172,78 @@ export function DashboardPage({
     const todayForYear = todayIso.startsWith(yearPrefix) ? todayIso : `${selectedYear}-12-31`;
     return resolveDashboardReferenceDate(yearIssued, yearReceived, todayForYear, yearManual);
   }, [issuedInvoices, receivedInvoices, manualEntries, selectedYear]);
+
+  const activeMonthNumber = useMemo(() => {
+    if (selectedMonthOffset !== null) return selectedMonthOffset;
+    const m = parseInt((baseReferenceDate || '').slice(5, 7), 10);
+    return Number.isFinite(m) && m >= 1 && m <= 12 ? m : 12;
+  }, [selectedMonthOffset, baseReferenceDate]);
+
+  const activeQuarterCode = useMemo<FiscalQuarterCode>(() => {
+    if (selectedQuarterOverride) return selectedQuarterOverride;
+    const m = activeMonthNumber;
+    if (m <= 3) return '1T';
+    if (m <= 6) return '2T';
+    if (m <= 9) return '3T';
+    return '4T';
+  }, [selectedQuarterOverride, activeMonthNumber]);
+
+  const referenceDate = useMemo(() => {
+    if (period === 'month') {
+      return `${selectedYear}-${String(activeMonthNumber).padStart(2, '0')}-28`;
+    }
+    if (period === 'quarter') {
+      const endMonth =
+        activeQuarterCode === '1T'
+          ? 3
+          : activeQuarterCode === '2T'
+          ? 6
+          : activeQuarterCode === '3T'
+          ? 9
+          : 12;
+      return `${selectedYear}-${String(endMonth).padStart(2, '0')}-28`;
+    }
+    return baseReferenceDate;
+  }, [period, selectedYear, activeMonthNumber, activeQuarterCode, baseReferenceDate]);
+
+  const activeMonthKey = `${selectedYear}-${String(activeMonthNumber).padStart(2, '0')}`;
+
+  const monthSplitData = useMemo(
+    () =>
+      calculateMonthSplitDashboard({
+        issuedInvoices,
+        receivedInvoices,
+        manualEntries,
+        activityFilter,
+        monthKey: activeMonthKey,
+      }),
+    [issuedInvoices, receivedInvoices, manualEntries, activityFilter, activeMonthKey]
+  );
+
+  const quarterData = useMemo(
+    () =>
+      calculateQuarterDashboard({
+        issuedInvoices,
+        receivedInvoices,
+        manualEntries,
+        activityFilter,
+        year: selectedYear,
+        quarter: activeQuarterCode,
+      }),
+    [issuedInvoices, receivedInvoices, manualEntries, activityFilter, selectedYear, activeQuarterCode]
+  );
+
+  const annual12MonthSeries = useMemo(
+    () =>
+      calculateAnnual12MonthSeries(
+        issuedInvoices,
+        receivedInvoices,
+        selectedYear,
+        manualEntries,
+        activityFilter
+      ),
+    [issuedInvoices, receivedInvoices, selectedYear, manualEntries, activityFilter]
+  );
 
   const periodSubtitle = useMemo(() => {
     const [yStr, mStr] = referenceDate.split('-');
@@ -182,18 +271,6 @@ export function DashboardPage({
         manualEntries
       ),
     [issuedInvoices, receivedInvoices, activityFilter, period, referenceDate, manualEntries]
-  );
-
-  const monthlySeries = useMemo(
-    () =>
-      calculateMonthlySeries(
-        issuedInvoices,
-        receivedInvoices,
-        activityFilter,
-        referenceDate,
-        manualEntries
-      ),
-    [issuedInvoices, receivedInvoices, activityFilter, referenceDate, manualEntries]
   );
 
   const taxSummary = useMemo(
@@ -277,11 +354,65 @@ export function DashboardPage({
             {periodSubtitle} · {activityFilter}
           </p>
           <h1 className="mt-1 text-[28px] font-semibold tracking-[-0.03em] text-[#1D1D1F] leading-tight">
-            Resumen financiero
+            {t('dash_title')}
           </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {/* Month / Quarter Contextual Navigators */}
+          {period === 'month' && (
+            <div className="inline-flex items-center gap-1 rounded-xl bg-black/[0.045] p-1 text-[13px]">
+              <button
+                type="button"
+                aria-label="Mes anterior"
+                onClick={() =>
+                  setSelectedMonthOffset((prev) => {
+                    const cur = prev ?? activeMonthNumber;
+                    return cur > 1 ? cur - 1 : 12;
+                  })
+                }
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-[#6E6E73] hover:bg-white hover:text-[#1D1D1F] transition-colors"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="px-2 font-medium text-[#1D1D1F] min-w-[44px] text-center tabular-nums">
+                {SPANISH_SHORT_MONTHS[activeMonthNumber - 1]}
+              </span>
+              <button
+                type="button"
+                aria-label="Mes siguiente"
+                onClick={() =>
+                  setSelectedMonthOffset((prev) => {
+                    const cur = prev ?? activeMonthNumber;
+                    return cur < 12 ? cur + 1 : 1;
+                  })
+                }
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-[#6E6E73] hover:bg-white hover:text-[#1D1D1F] transition-colors"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          {period === 'quarter' && (
+            <div className="inline-flex rounded-xl bg-black/[0.045] p-1 text-[12px]">
+              {(['1T', '2T', '3T', '4T'] as FiscalQuarterCode[]).map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => setSelectedQuarterOverride(q)}
+                  className={`rounded-lg px-2.5 py-1 font-medium transition-colors ${
+                    activeQuarterCode === q
+                      ? 'bg-white text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                      : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+                  }`}
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Discreet Fiscal Year Selector */}
           <div className="flex items-center gap-1.5 bg-black/[0.045] rounded-xl p-1 text-[13px]">
             <label htmlFor="dashboard-year" className="sr-only">
@@ -305,7 +436,7 @@ export function DashboardPage({
             </select>
           </div>
           <SegmentedControl
-            options={PERIOD_OPTIONS}
+            options={periodOptions}
             value={period}
             onChange={onChangePeriod}
             ariaLabel="Selector de periodo"
@@ -315,7 +446,7 @@ export function DashboardPage({
             onClick={onNewInvoice}
             className="whitespace-nowrap shrink-0 rounded-xl bg-[#0071E3] px-4 py-2 text-[13px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.22)] transition-colors hover:bg-[#0077ED] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]/40"
           >
-            + Nueva factura
+            {t('action_new_invoice')}
           </button>
         </div>
       </div>
@@ -323,7 +454,7 @@ export function DashboardPage({
       {/* 4 KPI Cards */}
       <section aria-label="Indicadores clave" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-2xl bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
-          <p className="text-[13px] font-medium text-[#6E6E73]">Facturación neta</p>
+          <p className="text-[13px] font-medium text-[#6E6E73]">{t('dash_kpi_revenue')}</p>
           <p
             data-testid="kpi-net-revenue"
             className="mt-2.5 text-[28px] font-semibold tracking-[-0.03em] tabular-nums text-[#1D1D1F] leading-none"
@@ -331,12 +462,12 @@ export function DashboardPage({
             {formatCurrency(kpis.netRevenue)}
           </p>
           <p className="mt-3 text-[12px] text-[#1D7A3F] font-medium tabular-nums">
-            +{formatDecimalES(kpis.revenueTrendPct, 1)}% frente al periodo anterior
+            +{formatDecimalES(kpis.revenueTrendPct, 1)}% {t('dash_kpi_trend_prev')}
           </p>
         </div>
 
         <div className="rounded-2xl bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
-          <p className="text-[13px] font-medium text-[#6E6E73]">Gastos deducibles</p>
+          <p className="text-[13px] font-medium text-[#6E6E73]">{t('dash_kpi_expenses')}</p>
           <p
             data-testid="kpi-expenses"
             className="mt-2.5 text-[28px] font-semibold tracking-[-0.03em] tabular-nums text-[#1D1D1F] leading-none"
@@ -344,12 +475,12 @@ export function DashboardPage({
             {formatCurrency(kpis.deductibleExpenses)}
           </p>
           <p className="mt-3 text-[12px] text-[#6E6E73]">
-            Base imponible 100% deducible
+            {t('dash_kpi_expenses_sub')}
           </p>
         </div>
 
         <div className="rounded-2xl bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
-          <p className="text-[13px] font-medium text-[#6E6E73]">Beneficio neto</p>
+          <p className="text-[13px] font-medium text-[#6E6E73]">{t('dash_kpi_profit')}</p>
           <p
             data-testid="kpi-net-profit"
             className="mt-2.5 text-[28px] font-semibold tracking-[-0.03em] tabular-nums text-[#1D1D1F] leading-none"
@@ -357,10 +488,10 @@ export function DashboardPage({
             {formatCurrency(kpis.netProfit)}
           </p>
           <p className="mt-3 text-[12px] text-[#6E6E73] tabular-nums">
-            Margen operativo del <span className="font-medium text-[#1D1D1F]">{formatDecimalES(kpis.profitMarginPct, 1)}%</span>
+            {t('dash_kpi_margin')} <span className="font-medium text-[#1D1D1F]">{formatDecimalES(kpis.profitMarginPct, 1)}%</span>
             {typeof kpis.availableTreasury === 'number' && kpis.availableTreasury !== 0 && (
               <span className="block mt-1 text-[11.5px] text-[#6E6E73]">
-                Tesorería (570+572):{' '}
+                {t('dash_kpi_treasury')}{' '}
                 <strong className="font-semibold text-[#1D1D1F]">
                   {formatCurrency(kpis.availableTreasury)}
                 </strong>
@@ -370,7 +501,7 @@ export function DashboardPage({
         </div>
 
         <div className="rounded-2xl bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
-          <p className="text-[13px] font-medium text-[#6E6E73]">Previsión impuestos</p>
+          <p className="text-[13px] font-medium text-[#6E6E73]">{t('dash_kpi_taxes')}</p>
           <p
             data-testid="kpi-tax-forecast"
             className="mt-2.5 text-[28px] font-semibold tracking-[-0.03em] tabular-nums text-[#1D1D1F] leading-none"
@@ -384,76 +515,324 @@ export function DashboardPage({
         </div>
       </section>
 
-      {/* Monthly Evolution Chart (Ingresos vs Gastos) */}
-      <section className="rounded-2xl bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-6">
-          <div>
-            <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
-              Evolución mensual
-            </h2>
-            <p className="text-[13px] text-[#6E6E73] mt-0.5">
-              Ingresos facturados frente a gastos deducibles (últimos 6 meses)
-            </p>
-          </div>
-          <div className="flex items-center gap-5 text-[12px] font-medium text-[#6E6E73]">
-            <span className="inline-flex items-center gap-2">
-              <span className="h-2.5 w-2.5 rounded-[3px] bg-[#0071E3]" aria-hidden="true" />
-              Ingresos
-            </span>
-            <span className="inline-flex items-center gap-2">
-              <span className="h-2.5 w-2.5 rounded-[3px] bg-[#D2D2D7]" aria-hidden="true" />
-              Gastos
-            </span>
-          </div>
-        </div>
+      {/* Period-specific Dashboard Visualizations */}
+      {period === 'month' && (
+        <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Left Half: Vencimientos del Mes (Pendiente de cobro y pago) */}
+          <div className="rounded-2xl bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03] flex flex-col justify-between space-y-5">
+            <div>
+              <h2 className="text-[16px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
+                {t('dash_month_due_title')}
+              </h2>
+              <p className="text-[12.5px] text-[#6E6E73] mt-0.5">
+                {t('dash_month_due_subtitle')} ({SPANISH_FULL_MONTHS[activeMonthNumber - 1]} {selectedYear})
+              </p>
 
-        <div className="h-[268px] w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart
-              data={monthlySeries}
-              margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
-              barGap={8}
-            >
-              <CartesianGrid
-                vertical={false}
-                stroke="rgba(29,29,31,0.06)"
-                strokeDasharray="0"
-              />
-              <XAxis
-                dataKey="label"
-                axisLine={false}
-                tickLine={false}
-                tick={{ fill: '#6E6E73', fontSize: 12 }}
-                dy={8}
-              />
-              <YAxis
-                axisLine={false}
-                tickLine={false}
-                tick={{ fill: '#86868B', fontSize: 12 }}
-                tickFormatter={(v) => `${v === 0 ? '0' : `${(v / 1000).toFixed(1)}k`}€`}
-              />
-              <Tooltip
-                cursor={{ fill: 'rgba(0, 113, 227, 0.04)', radius: 8 }}
-                content={<RevenueChartTooltip />}
-              />
-              <Bar
-                dataKey="ingresos"
-                name="Ingresos"
-                fill="#0071E3"
-                radius={[6, 6, 0, 0]}
-                maxBarSize={28}
-              />
-              <Bar
-                dataKey="gastos"
-                name="Gastos"
-                fill="#D2D2D7"
-                radius={[6, 6, 0, 0]}
-                maxBarSize={28}
-              />
-            </BarChart>
-          </ResponsiveContainer>
+              <div className="mt-4 grid grid-cols-3 gap-3 rounded-xl bg-[#F5F5F7]/80 p-3.5 border border-black/[0.03] tabular-nums">
+                <div>
+                  <span className="block text-[11px] text-[#6E6E73]">{t('dash_month_due_income')}</span>
+                  <span className="text-[15px] font-semibold text-[#1D7A3F]">
+                    {formatCurrency(monthSplitData.pendingReceivableTotal)}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[11px] text-[#6E6E73]">{t('dash_month_due_expense')}</span>
+                  <span className="text-[15px] font-semibold text-[#D32F2F]">
+                    {formatCurrency(monthSplitData.pendingPayableTotal)}
+                  </span>
+                </div>
+                <div className="text-right">
+                  <span className="block text-[11px] text-[#6E6E73]">{t('dash_month_due_net')}</span>
+                  <span
+                    className={`text-[15px] font-semibold ${
+                      monthSplitData.netDueForecast >= 0 ? 'text-[#1D1D1F]' : 'text-[#D32F2F]'
+                    }`}
+                  >
+                    {formatCurrency(monthSplitData.netDueForecast)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-4 h-[170px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={[
+                      {
+                        label: t('dash_month_due_income'),
+                        ingresos: monthSplitData.pendingReceivableTotal,
+                        gastos: 0,
+                      },
+                      {
+                        label: t('dash_month_due_expense'),
+                        ingresos: 0,
+                        gastos: monthSplitData.pendingPayableTotal,
+                      },
+                    ]}
+                    margin={{ top: 6, right: 8, left: -12, bottom: 0 }}
+                  >
+                    <CartesianGrid vertical={false} stroke="rgba(29,29,31,0.06)" />
+                    <XAxis dataKey="label" axisLine={false} tickLine={false} tick={{ fill: '#6E6E73', fontSize: 11.5 }} />
+                    <YAxis
+                      axisLine={false}
+                      tickLine={false}
+                      tick={{ fill: '#86868B', fontSize: 11.5 }}
+                      tickFormatter={(v) => `${v === 0 ? '0' : `${(v / 1000).toFixed(1)}k`}€`}
+                    />
+                    <Tooltip cursor={{ fill: 'rgba(0, 113, 227, 0.04)' }} />
+                    <Bar dataKey="ingresos" name={t('dash_month_due_income')} fill="#1D7A3F" radius={[6, 6, 0, 0]} maxBarSize={44} />
+                    <Bar dataKey="gastos" name={t('dash_month_due_expense')} fill="#D32F2F" radius={[6, 6, 0, 0]} maxBarSize={44} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="border-t border-black/[0.05] pt-3">
+              {monthSplitData.upcomingDueItems.length === 0 ? (
+                <p className="text-[12.5px] text-[#86868B] italic">{t('dash_month_due_empty')}</p>
+              ) : (
+                <ul className="divide-y divide-black/[0.04] max-h-[140px] overflow-y-auto">
+                  {monthSplitData.upcomingDueItems.slice(0, 5).map((item) => (
+                    <li key={item.id} className="flex items-center justify-between gap-2 py-2 text-[12.5px]">
+                      <div className="min-w-0">
+                        <span className="font-mono font-medium text-[#1D1D1F] mr-2">{item.number}</span>
+                        <span className="text-[#6E6E73] truncate">{item.contactName}</span>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0 tabular-nums">
+                        <span className="text-[11.5px] text-[#86868B]">{formatDateES(item.dueDate)}</span>
+                        <span
+                          className={`font-semibold ${
+                            item.kind === 'income' ? 'text-[#1D7A3F]' : 'text-[#D32F2F]'
+                          }`}
+                        >
+                          {item.kind === 'income' ? '+' : '-'}
+                          {formatCurrency(item.amount)}
+                        </span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          {/* Right Half: Evolución del Mes (Ingresos y gastos ocurridos) */}
+          <div className="rounded-2xl bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03] flex flex-col justify-between space-y-5">
+            <div>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-[16px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
+                    {t('dash_month_evo_title')}
+                  </h2>
+                  <p className="text-[12.5px] text-[#6E6E73] mt-0.5">
+                    {t('dash_month_evo_subtitle')}
+                  </p>
+                </div>
+                <div className="flex items-center gap-4 text-[11.5px] font-medium text-[#6E6E73]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-[3px] bg-[#0071E3]" />
+                    {t('dash_income')}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-[3px] bg-[#D2D2D7]" />
+                    {t('dash_expenses')}
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-4 h-[230px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={monthSplitData.weeklyEvolution}
+                    margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
+                    barGap={6}
+                  >
+                    <CartesianGrid vertical={false} stroke="rgba(29,29,31,0.06)" />
+                    <XAxis dataKey="label" axisLine={false} tickLine={false} tick={{ fill: '#6E6E73', fontSize: 12 }} dy={6} />
+                    <YAxis
+                      axisLine={false}
+                      tickLine={false}
+                      tick={{ fill: '#86868B', fontSize: 12 }}
+                      tickFormatter={(v) => `${v === 0 ? '0' : `${(v / 1000).toFixed(1)}k`}€`}
+                    />
+                    <Tooltip cursor={{ fill: 'rgba(0, 113, 227, 0.04)' }} content={<RevenueChartTooltip />} />
+                    <Bar dataKey="ingresos" name={t('dash_income')} fill="#0071E3" radius={[6, 6, 0, 0]} maxBarSize={26} />
+                    <Bar dataKey="gastos" name={t('dash_expenses')} fill="#D2D2D7" radius={[6, 6, 0, 0]} maxBarSize={26} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F5F5F7]/80 px-4 py-3 border border-black/[0.03] text-[13px] tabular-nums">
+              <span className="text-[#6E6E73]">{t('dash_month_evo_result')}</span>
+              <div className="flex items-center gap-4">
+                <span className="text-[#1D1D1F]">
+                  {t('dash_income')}: <strong>{formatCurrency(monthSplitData.occurredIncome)}</strong>
+                </span>
+                <span className="text-[#6E6E73]">
+                  {t('dash_expenses')}: <strong>{formatCurrency(monthSplitData.occurredExpenses)}</strong>
+                </span>
+                <span
+                  className={`font-semibold ${
+                    monthSplitData.occurredNetResult >= 0 ? 'text-[#1D7A3F]' : 'text-[#D32F2F]'
+                  }`}
+                >
+                  {formatCurrency(monthSplitData.occurredNetResult)}
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {period === 'quarter' && (
+        <div className="space-y-6">
+          {/* Quarter Payment & Collection Ratios */}
+          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
+              <p className="text-[12px] font-medium text-[#6E6E73]">{t('dash_q_collection_rate')}</p>
+              <p className="mt-2 text-[24px] font-semibold tabular-nums text-[#1D7A3F]">
+                {formatDecimalES(quarterData.collectionRatePct, 1)}%
+              </p>
+              <p className="mt-1.5 text-[11.5px] text-[#6E6E73] tabular-nums">
+                {t('dash_q_pending_collection')} {formatCurrency(quarterData.pendingCollection)}
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
+              <p className="text-[12px] font-medium text-[#6E6E73]">{t('dash_q_payment_rate')}</p>
+              <p className="mt-2 text-[24px] font-semibold tabular-nums text-[#0071E3]">
+                {formatDecimalES(quarterData.paymentRatePct, 1)}%
+              </p>
+              <p className="mt-1.5 text-[11.5px] text-[#6E6E73] tabular-nums">
+                {t('dash_q_pending_payment')} {formatCurrency(quarterData.pendingPayment)}
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
+              <p className="text-[12px] font-medium text-[#6E6E73]">{t('dash_q_pmp_pmc')}</p>
+              <p className="mt-2 text-[24px] font-semibold tabular-nums text-[#1D1D1F]">
+                {quarterData.pmpDays}d / {quarterData.pmcDays}d
+              </p>
+              <p className="mt-1.5 text-[11.5px] text-[#6E6E73]">
+                PMP proveedores · PMC clientes
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
+              <p className="text-[12px] font-medium text-[#6E6E73]">{t('dash_q_net_cashflow')}</p>
+              <p
+                className={`mt-2 text-[24px] font-semibold tabular-nums ${
+                  quarterData.netCashflow >= 0 ? 'text-[#1D7A3F]' : 'text-[#D32F2F]'
+                }`}
+              >
+                {formatCurrency(quarterData.netCashflow)}
+              </p>
+              <p className="mt-1.5 text-[11.5px] text-[#6E6E73] tabular-nums">
+                {formatCurrency(quarterData.collectedTotal)} − {formatCurrency(quarterData.paidTotal)}
+              </p>
+            </div>
+          </section>
+
+          {/* Quarter 3-Month BarChart */}
+          <section className="rounded-2xl bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-6">
+              <div>
+                <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
+                  {t('dash_q_chart_title')} · {activeQuarterCode} {selectedYear}
+                </h2>
+                <p className="text-[13px] text-[#6E6E73] mt-0.5">
+                  {t('dash_q_chart_subtitle')}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-4 text-[12px] font-medium text-[#6E6E73]">
+                <span className="inline-flex items-center gap-2">
+                  <span className="h-2.5 w-2.5 rounded-[3px] bg-[#0071E3]" />
+                  {t('dash_income')}
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  <span className="h-2.5 w-2.5 rounded-[3px] bg-[#D2D2D7]" />
+                  {t('dash_expenses')}
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  <span className="h-2.5 w-2.5 rounded-[3px] bg-[#1D7A3F]" />
+                  {t('dash_q_payments_series')}
+                </span>
+              </div>
+            </div>
+
+            <div className="h-[268px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={quarterData.monthlyBars}
+                  margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
+                  barGap={6}
+                >
+                  <CartesianGrid vertical={false} stroke="rgba(29,29,31,0.06)" strokeDasharray="0" />
+                  <XAxis dataKey="label" axisLine={false} tickLine={false} tick={{ fill: '#6E6E73', fontSize: 12 }} dy={8} />
+                  <YAxis
+                    axisLine={false}
+                    tickLine={false}
+                    tick={{ fill: '#86868B', fontSize: 12 }}
+                    tickFormatter={(v) => `${v === 0 ? '0' : `${(v / 1000).toFixed(1)}k`}€`}
+                  />
+                  <Tooltip cursor={{ fill: 'rgba(0, 113, 227, 0.04)', radius: 8 }} content={<RevenueChartTooltip />} />
+                  <Bar dataKey="ingresos" name={t('dash_income')} fill="#0071E3" radius={[6, 6, 0, 0]} maxBarSize={26} />
+                  <Bar dataKey="gastos" name={t('dash_expenses')} fill="#D2D2D7" radius={[6, 6, 0, 0]} maxBarSize={26} />
+                  <Bar dataKey="pagos" name={t('dash_q_payments_series')} fill="#1D7A3F" radius={[6, 6, 0, 0]} maxBarSize={26} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </section>
         </div>
-      </section>
+      )}
+
+      {period === 'year' && (
+        /* Annual 12-Month Chart (Ene a Dic) */
+        <section className="rounded-2xl bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-6">
+            <div>
+              <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
+                {t('dash_y_chart_title')} · {selectedYear}
+              </h2>
+              <p className="text-[13px] text-[#6E6E73] mt-0.5">
+                {t('dash_y_chart_subtitle')}
+              </p>
+            </div>
+            <div className="flex items-center gap-5 text-[12px] font-medium text-[#6E6E73]">
+              <span className="inline-flex items-center gap-2">
+                <span className="h-2.5 w-2.5 rounded-[3px] bg-[#0071E3]" aria-hidden="true" />
+                {t('dash_income')}
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <span className="h-2.5 w-2.5 rounded-[3px] bg-[#D2D2D7]" aria-hidden="true" />
+                {t('dash_expenses')}
+              </span>
+            </div>
+          </div>
+
+          <div className="h-[268px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={annual12MonthSeries}
+                margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
+                barGap={4}
+              >
+                <CartesianGrid vertical={false} stroke="rgba(29,29,31,0.06)" strokeDasharray="0" />
+                <XAxis dataKey="label" axisLine={false} tickLine={false} tick={{ fill: '#6E6E73', fontSize: 12 }} dy={8} />
+                <YAxis
+                  axisLine={false}
+                  tickLine={false}
+                  tick={{ fill: '#86868B', fontSize: 12 }}
+                  tickFormatter={(v) => `${v === 0 ? '0' : `${(v / 1000).toFixed(1)}k`}€`}
+                />
+                <Tooltip cursor={{ fill: 'rgba(0, 113, 227, 0.04)', radius: 8 }} content={<RevenueChartTooltip />} />
+                <Bar dataKey="ingresos" name={t('dash_income')} fill="#0071E3" radius={[5, 5, 0, 0]} maxBarSize={18} />
+                <Bar dataKey="gastos" name={t('dash_expenses')} fill="#D2D2D7" radius={[5, 5, 0, 0]} maxBarSize={18} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </section>
+      )}
 
       {/* Cashflow & Tax Reserve Forecast Card */}
       <CashflowTaxForecastCard

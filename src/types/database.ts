@@ -27,6 +27,7 @@ export interface Organization {
   city?: string | null;
   phone?: string | null;
   iban?: string | null;
+  custom_rules?: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
 }

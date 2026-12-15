@@ -30,6 +30,10 @@ import {
   type Contact360Summary,
   type MissingAccountingContact,
 } from '../utils/clientReports';
+import {
+  resolvePilotoClient430Code,
+  type OrganizationCustomRules,
+} from '../utils/tenantCustomizations';
 import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { StatusBadge } from '../components/StatusBadge';
 import { ClientsReportPdfModal } from '../components/ReportExportModals';
@@ -44,12 +48,14 @@ interface ContactsPageProps {
   activityOptions?: ActivityFilter[];
   isLoading?: boolean;
   organizationInfo?: ReportOrganizationInfo;
+  customRules?: OrganizationCustomRules;
   onOpenContact: (contact: Contact) => void;
   onCreateContact: () => void;
   onOpenLedger?: (contact: Contact) => void;
   onOpenClientDashboard?: (contact: Contact) => void;
   onOpenImportCsv?: () => void;
   onSyncMissingContacts?: (missing: MissingAccountingContact[]) => Promise<void> | void;
+  onAutoAssignPiloto430Codes?: (updates: Array<{ contact: Contact; accountCode: string }>) => Promise<void> | void;
 }
 
 export function ContactsPage({
@@ -62,17 +68,20 @@ export function ContactsPage({
   activityOptions,
   isLoading = false,
   organizationInfo,
+  customRules,
   onOpenContact,
   onCreateContact,
   onOpenLedger,
   onOpenClientDashboard,
   onOpenImportCsv,
   onSyncMissingContacts,
+  onAutoAssignPiloto430Codes,
 }: ContactsPageProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [localActivity, setLocalActivity] = useState<ActivityFilter>('Todas las actividades');
   const [isClientsPdfModalOpen, setIsClientsPdfModalOpen] = useState(false);
   const [isSyncingContacts, setIsSyncingContacts] = useState(false);
+  const [isAssigning430, setIsAssigning430] = useState(false);
 
   const isClient = kind === 'cliente';
   const title = isClient ? 'Clientes' : 'Proveedores';
@@ -120,11 +129,35 @@ export function ContactsPage({
           receivedInvoices,
           manualEntries,
           journalEntries: allJournalEntries,
+          customRules,
         })
       );
     }
     return map;
-  }, [filteredContacts, issuedInvoices, receivedInvoices, manualEntries, allJournalEntries]);
+  }, [filteredContacts, issuedInvoices, receivedInvoices, manualEntries, allJournalEntries, customRules]);
+
+  const pendingPiloto430Assignments = useMemo(() => {
+    if (!isClient || !customRules?.client430LeadingNumberMapping) return [];
+    const results: Array<{ contact: Contact; accountCode: string }> = [];
+    for (const c of contacts) {
+      if (c.accountCode && c.accountCode.trim()) continue;
+      const resolved = resolvePilotoClient430Code(c.name);
+      if (resolved) {
+        results.push({ contact: c, accountCode: resolved });
+      }
+    }
+    return results;
+  }, [isClient, customRules?.client430LeadingNumberMapping, contacts]);
+
+  const handleAutoAssign430 = async () => {
+    if (!onAutoAssignPiloto430Codes || pendingPiloto430Assignments.length === 0) return;
+    try {
+      setIsAssigning430(true);
+      await onAutoAssignPiloto430Codes(pendingPiloto430Assignments);
+    } finally {
+      setIsAssigning430(false);
+    }
+  };
 
   const missingAccountingContacts = useMemo(() => {
     const detected = detectMissingContactsFromAccounting({
@@ -190,6 +223,27 @@ export function ContactsPage({
               <span>Importar CSV</span>
             </button>
           )}
+
+          {isClient &&
+            customRules?.client430LeadingNumberMapping &&
+            pendingPiloto430Assignments.length > 0 &&
+            onAutoAssignPiloto430Codes && (
+              <button
+                type="button"
+                disabled={isAssigning430}
+                onClick={handleAutoAssign430}
+                className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-[#EEF6FF] border border-[#0071E3]/25 px-3.5 py-2.5 text-[13px] font-medium text-[#0071E3] shadow-[0_1px_2px_rgba(0,113,227,0.06)] transition-colors hover:bg-[#E1EFFE] disabled:opacity-50"
+              >
+                {isAssigning430 ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>
+                  Asignar subcuentas 4300XXX automáticamente ({pendingPiloto430Assignments.length})
+                </span>
+              </button>
+            )}
 
           <button
             type="button"

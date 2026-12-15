@@ -7,6 +7,7 @@ import type {
   ReceivedInvoice,
 } from '../types';
 import type { MissingAccountingContact } from '../utils/clientReports';
+import type { OrganizationCustomRules } from '../utils/tenantCustomizations';
 
 export interface ClientsPageProps {
   clients: Contact[];
@@ -16,9 +17,11 @@ export interface ClientsPageProps {
   globalActivityFilter: ActivityFilter;
   activityOptions?: ActivityFilter[];
   isLoading?: boolean;
+  customRules?: OrganizationCustomRules;
   onOpenClient: (client: Contact) => void;
   onCreateClient: () => void;
   onSyncMissingContacts?: (missing: MissingAccountingContact[]) => Promise<void> | void;
+  onAutoAssignPiloto430Codes?: (updates: Array<{ contact: Contact; accountCode: string }>) => Promise<void> | void;
 }
 
 export function ClientsPage({
@@ -29,9 +32,11 @@ export function ClientsPage({
   globalActivityFilter,
   activityOptions,
   isLoading,
+  customRules,
   onOpenClient,
   onCreateClient,
   onSyncMissingContacts,
+  onAutoAssignPiloto430Codes,
 }: ClientsPageProps) {
   return (
     <ContactsPage
@@ -43,9 +48,11 @@ export function ClientsPage({
       globalActivityFilter={globalActivityFilter}
       activityOptions={activityOptions}
       isLoading={isLoading}
+      customRules={customRules}
       onOpenContact={onOpenClient}
       onCreateContact={onCreateClient}
       onSyncMissingContacts={onSyncMissingContacts}
+      onAutoAssignPiloto430Codes={onAutoAssignPiloto430Codes}
     />
   );
 }

@@ -17,6 +17,11 @@ import {
   type PgcTrialBalance,
   type PgcTrialBalanceRow,
 } from './pgcAccounting';
+import {
+  matchesClient430TrailingDigits,
+  resolvePilotoClient430Code,
+  type OrganizationCustomRules,
+} from './tenantCustomizations';
 
 function normalizeText(value?: string | null): string {
   return (value || '')
@@ -113,7 +118,8 @@ export function matchClientForAccount(
   accountCode: string,
   accountName: string,
   clients: Contact[],
-  concept?: string
+  concept?: string,
+  customRules?: OrganizationCustomRules
 ): Contact | undefined {
   if (!clients || clients.length === 0) return undefined;
   const normCode = normalizePgcAccountCode(accountCode);
@@ -125,7 +131,13 @@ export function matchClientForAccount(
   );
   if (byCode) return byCode;
 
-  // 2. Match by client name or NIF inside accountName / concept for 430* accounts
+  // 2. Opt-in tenant customization: match 430* ending in the 3-digit client leading number (e.g. "46 C ..." -> 4300046)
+  if (customRules?.client430LeadingNumberMapping && normCode.startsWith('430')) {
+    const byLeadingNumber = clients.find((c) => matchesClient430TrailingDigits(normCode, c.name));
+    if (byLeadingNumber) return byLeadingNumber;
+  }
+
+  // 3. Match by client name or NIF inside accountName / concept for 430* accounts
   if (normCode.startsWith('430')) {
     return matchContactByNameOrNif([accountName, concept || ''], clients);
   }
@@ -274,6 +286,7 @@ export function buildContact360Summary(params: {
   manualEntries: ManualJournalEntry[];
   journalEntries?: PgcJournalEntry[];
   year?: number;
+  customRules?: OrganizationCustomRules;
 }): Contact360Summary {
   const {
     contact,
@@ -282,6 +295,7 @@ export function buildContact360Summary(params: {
     manualEntries = [],
     journalEntries,
     year,
+    customRules,
   } = params;
 
   const isClient = contact.kind === 'cliente';
@@ -382,6 +396,15 @@ export function buildContact360Summary(params: {
 
     // 1. Exact normalized subaccount match
     if (contactNormCode && lineCodeNorm === contactNormCode) {
+      return true;
+    }
+
+    // 1b. Opt-in tenant customization: 430* ending in 3-digit leading client number (even if contact.accountCode is empty)
+    if (
+      isClient &&
+      customRules?.client430LeadingNumberMapping &&
+      matchesClient430TrailingDigits(lineCodeNorm, contact.name)
+    ) {
       return true;
     }
 
@@ -583,6 +606,9 @@ export function buildContact360Summary(params: {
   const resolvedAccountCode =
     contact.accountCode?.trim() ||
     rawMatched[0]?.accountCode ||
+    (isClient && customRules?.client430LeadingNumberMapping
+      ? resolvePilotoClient430Code(contact.name) || undefined
+      : undefined) ||
     (isClient ? '430' : '410');
   const resolvedAccountName = `${resolvedAccountCode} - ${contact.name}`;
 

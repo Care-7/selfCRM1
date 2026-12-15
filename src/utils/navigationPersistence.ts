@@ -50,6 +50,7 @@ export function normalizeAccountingSubView(raw: unknown): AccountingSubView | nu
     normalized === 'pyg' ||
     normalized === 'mayor' ||
     normalized === 'diario' ||
+    normalized === 'avisos' ||
     normalized === 'ratios'
   ) {
     return normalized;

@@ -30,6 +30,7 @@ import {
   buildContact360Summary,
   computeClientDashboardMetrics,
 } from '../utils/clientReports';
+import type { OrganizationCustomRules } from '../utils/tenantCustomizations';
 import { downloadInvoicePdf } from '../services/invoicePdfService';
 import {
   downloadClientDossierPdf,
@@ -49,6 +50,7 @@ interface ClientDashboardViewProps {
   manualEntries: ManualJournalEntry[];
   veriFactuEnabled?: boolean;
   organizationInfo?: ReportOrganizationInfo;
+  customRules?: OrganizationCustomRules;
   onBack: () => void;
   onEditClient: (client: Contact) => void;
   onCreateInvoiceForClient: (client: Contact) => void;
@@ -66,6 +68,7 @@ export function ClientDashboardView({
   manualEntries,
   veriFactuEnabled = false,
   organizationInfo,
+  customRules,
   onBack,
   onEditClient,
   onCreateInvoiceForClient,
@@ -97,8 +100,9 @@ export function ClientDashboardView({
         issuedInvoices,
         receivedInvoices,
         manualEntries,
+        customRules,
       }),
-    [client, issuedInvoices, receivedInvoices, manualEntries]
+    [client, issuedInvoices, receivedInvoices, manualEntries, customRules]
   );
 
   const tabOptions: { value: ClientDashboardTab; label: string }[] = [

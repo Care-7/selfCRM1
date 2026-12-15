@@ -15,14 +15,19 @@ import {
 import type { TaxRegime, UserProfile } from '../types';
 import type { BusinessActivity } from '../types/database';
 import { useTenant } from '../context/TenantContext';
+import { useLanguage } from '../context/LanguageContext';
 import { createActivity, toggleActivityActive, updateActivity } from '../services/activitiesService';
+import {
+  isClient430LeadingNumberEnabled,
+  type OrganizationCustomRules,
+} from '../utils/tenantCustomizations';
 
 interface SettingsModalProps {
   isOpen: boolean;
   profile: UserProfile;
   activities?: BusinessActivity[];
   onClose: () => void;
-  onSaveProfile: (next: UserProfile) => void;
+  onSaveProfile: (next: UserProfile, customRules?: OrganizationCustomRules) => void;
   onOpenMigration?: () => void;
 }
 
@@ -35,6 +40,7 @@ export function SettingsModal({
   onOpenMigration,
 }: SettingsModalProps) {
   const { organization, activities: tenantActivities, refreshTenant, isConfigured } = useTenant();
+  const { lang, setLang, t } = useLanguage();
   const activities = activitiesProp && activitiesProp.length > 0 ? activitiesProp : tenantActivities;
 
   const [activeTab, setActiveTab] = useState<'perfil' | 'actividades'>('perfil');
@@ -46,6 +52,9 @@ export function SettingsModal({
   const [address, setAddress] = useState(profile.address);
   const [regime, setRegime] = useState<TaxRegime>(profile.regime);
   const [veriFactuEnabled, setVeriFactuEnabled] = useState(profile.veriFactuEnabled);
+  const [client430Mapping, setClient430Mapping] = useState<boolean>(() =>
+    isClient430LeadingNumberEnabled(organization)
+  );
 
   // Form states for new activity
   const [isAddingActivity, setIsAddingActivity] = useState(false);
@@ -78,6 +87,7 @@ export function SettingsModal({
     setAddress(profile.address);
     setRegime(profile.regime);
     setVeriFactuEnabled(profile.veriFactuEnabled);
+    setClient430Mapping(isClient430LeadingNumberEnabled(organization));
     setIsAddingActivity(false);
     setEditingActivityId(null);
     setNewActNextNumber(1);
@@ -89,16 +99,19 @@ export function SettingsModal({
 
   const handleSubmitProfile = (e: React.FormEvent) => {
     e.preventDefault();
-    onSaveProfile({
-      ...profile,
-      fullName: fullName.trim() || profile.fullName,
-      nif: nif.trim().toUpperCase() || profile.nif,
-      email: email.trim() || profile.email,
-      address: address.trim(),
-      regime,
-      roleLabel: regime === 'autonomo' ? 'Autónoma' : 'Sociedad Limitada',
-      veriFactuEnabled,
-    });
+    onSaveProfile(
+      {
+        ...profile,
+        fullName: fullName.trim() || profile.fullName,
+        nif: nif.trim().toUpperCase() || profile.nif,
+        email: email.trim() || profile.email,
+        address: address.trim(),
+        regime,
+        roleLabel: regime === 'autonomo' ? 'Autónoma' : 'Sociedad Limitada',
+        veriFactuEnabled,
+      },
+      { client430LeadingNumberMapping: client430Mapping }
+    );
     onClose();
   };
 
@@ -234,10 +247,10 @@ export function SettingsModal({
               id="settings-modal-title"
               className="text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]"
             >
-              Ajustes y Configuración
+              {t('settings_title')}
             </h2>
             <p className="text-[13px] text-[#6E6E73] mt-0.5">
-              Identidad fiscal, series de facturación y actividades IAE.
+              {t('settings_subtitle')}
             </p>
           </div>
           <button
@@ -262,7 +275,7 @@ export function SettingsModal({
                   : 'text-[#6E6E73] hover:text-[#1D1D1F]'
               }`}
             >
-              Perfil y Fiscalidad
+              {t('settings_tab_profile')}
             </button>
             <button
               type="button"
@@ -273,7 +286,7 @@ export function SettingsModal({
                   : 'text-[#6E6E73] hover:text-[#1D1D1F]'
               }`}
             >
-              <span>Actividades IAE</span>
+              <span>{t('settings_tab_activities')}</span>
               {activities.length > 0 && (
                 <span className="inline-flex h-5 items-center justify-center rounded-full bg-[#0071E3]/10 px-1.5 text-[11px] font-semibold text-[#0071E3] tabular-nums">
                   {activities.length}
@@ -405,6 +418,63 @@ export function SettingsModal({
                 </div>
               </div>
 
+              {/* Language Selector */}
+              <div className="rounded-2xl bg-[#F5F5F7] p-4 border border-black/[0.04] flex items-center justify-between gap-4">
+                <div>
+                  <label htmlFor="set-language" className="block text-[14px] font-semibold text-[#1D1D1F]">
+                    {t('settings_language_label')}
+                  </label>
+                  <p className="text-[12px] text-[#6E6E73] mt-0.5">
+                    Español (ES) / English (EN)
+                  </p>
+                </div>
+                <select
+                  id="set-language"
+                  value={lang}
+                  onChange={(e) => setLang(e.target.value as 'es' | 'en')}
+                  className="rounded-xl bg-white px-3 py-2 text-[13px] font-medium text-[#1D1D1F] border border-black/[0.08] focus:border-[#0071E3] focus:outline-none"
+                >
+                  <option value="es">Español (ES)</option>
+                  <option value="en">English (EN)</option>
+                </select>
+              </div>
+
+              {/* Personalizaciones avanzadas de empresa (aisladas por tenant) */}
+              <div className="rounded-2xl bg-[#F5F5F7] p-4 border border-black/[0.04]">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[#6E6E73]">
+                      Personalizaciones avanzadas de empresa
+                    </p>
+                    <p className="text-[14px] font-semibold text-[#1D1D1F] mt-1">
+                      Asociación automática 4300XXX por número de cliente
+                    </p>
+                    <p className="text-[12px] text-[#6E6E73] mt-1 leading-relaxed">
+                      Si tus clientes comienzan por un número (ej. «46 C Juan Mateo» →{' '}
+                      <span className="font-mono font-medium text-[#1D1D1F]">4300046</span>), vincula
+                      automáticamente sus asientos contables aunque no tengan subcuenta asignada.
+                    </p>
+                  </div>
+                  <button
+                    id="set-custom-430-mapping"
+                    type="button"
+                    role="switch"
+                    aria-checked={client430Mapping}
+                    aria-label="Asociación automática 4300XXX por número de cliente"
+                    onClick={() => setClient430Mapping((prev) => !prev)}
+                    className={`relative mt-1 inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]/40 ${
+                      client430Mapping ? 'bg-[#0071E3]' : 'bg-black/15'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out mt-0.5 ${
+                        client430Mapping ? 'translate-x-5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
               {onOpenMigration && (
                 <div className="rounded-2xl border border-black/[0.06] bg-[#F5F5F7]/70 p-4 flex items-center justify-between gap-4">
                   <div className="flex items-start gap-3 min-w-0">
@@ -440,13 +510,13 @@ export function SettingsModal({
                 onClick={onClose}
                 className="rounded-xl px-4 py-2.5 text-[14px] font-medium text-[#6E6E73] hover:bg-black/[0.05] hover:text-[#1D1D1F]"
               >
-                Cancelar
+                {t('action_cancel')}
               </button>
               <button
                 type="submit"
                 className="rounded-xl bg-[#0071E3] px-5 py-2.5 text-[14px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.25)] hover:bg-[#0077ED]"
               >
-                Guardar ajustes
+                {t('action_save_settings')}
               </button>
             </div>
           </form>

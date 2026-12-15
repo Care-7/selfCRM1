@@ -1,0 +1,99 @@
+/**
+ * Isolated per-tenant customization rules.
+ * Base SaaS behavior remains untouched unless an organization explicitly enables a rule
+ * in `organizations.custom_rules` (or matches a designated pilot tenant).
+ */
+
+export interface OrganizationCustomRules {
+  client430LeadingNumberMapping?: boolean;
+}
+
+export interface OrganizationRuleSource {
+  name?: string | null;
+  custom_rules?: Record<string, unknown> | null;
+}
+
+function normalizeOrgName(name?: string | null): string {
+  return String(name ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Checks whether the `4300XXX` leading client-number association rule is enabled for this tenant.
+ * Strictly opt-in via `custom_rules.client430LeadingNumberMapping === true` or pilot tenant match.
+ */
+export function isClient430LeadingNumberEnabled(org?: OrganizationRuleSource | null): boolean {
+  if (!org) return false;
+  if (org.custom_rules && org.custom_rules.client430LeadingNumberMapping === true) {
+    return true;
+  }
+  if (org.custom_rules && org.custom_rules.client430LeadingNumberMapping === false) {
+    return false;
+  }
+  const normName = normalizeOrgName(org.name);
+  return normName.includes('playa paraiso');
+}
+
+export function getOrganizationCustomRules(
+  org?: OrganizationRuleSource | null
+): OrganizationCustomRules {
+  return {
+    client430LeadingNumberMapping: isClient430LeadingNumberEnabled(org),
+  };
+}
+
+/**
+ * Extracts a 1-to-3 digit leading number from a client name:
+ * - "46 C Juan Mateo Ordoñez" -> 46
+ * - "106 B Sara García" -> 106
+ * - "5 C Peter Forten" -> 5
+ * Returns null if the name does not start with a 1-3 digit number.
+ */
+export function extractLeadingClientNumber(clientName?: string | null): number | null {
+  const raw = String(clientName ?? '');
+  const match = raw.match(/^\s*(\d{1,3})(?:\b|[^0-9])/);
+  if (!match) return null;
+  const num = parseInt(match[1], 10);
+  if (!Number.isInteger(num) || num < 0 || num > 999) return null;
+  return num;
+}
+
+/**
+ * Builds the 7-digit PGC client subaccount code (`430` + 4-digit zero-padded client number):
+ * - 46 -> "4300046"
+ * - 106 -> "4300106"
+ * - 5 -> "4300005"
+ */
+export function buildPiloto430AccountCode(clientNumber: number): string {
+  const safeNum = Math.max(0, Math.min(999, Math.trunc(Number(clientNumber) || 0)));
+  return `430${String(safeNum).padStart(4, '0')}`;
+}
+
+/**
+ * Resolves the `4300XXX` subaccount code directly from a client name if it begins with a 1-3 digit number.
+ */
+export function resolvePilotoClient430Code(clientName?: string | null): string | null {
+  const num = extractLeadingClientNumber(clientName);
+  if (num === null) return null;
+  return buildPiloto430AccountCode(num);
+}
+
+/**
+ * Checks whether a normalized accounting code (`430...`) matches the 3-digit trailing client number
+ * derived from `clientName` (e.g. `4300046` or `430.0.0.46` -> ends with `046` for "46 C Juan...").
+ */
+export function matchesClient430TrailingDigits(
+  accountCode: string,
+  clientName?: string | null
+): boolean {
+  const cleanCode = String(accountCode ?? '').replace(/[\s.]/g, '').trim();
+  if (!cleanCode.startsWith('430') || cleanCode.length < 6) return false;
+  const num = extractLeadingClientNumber(clientName);
+  if (num === null) return false;
+  const suffix3 = String(num).padStart(3, '0');
+  return cleanCode.endsWith(suffix3);
+}

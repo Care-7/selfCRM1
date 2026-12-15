@@ -36,6 +36,8 @@ import {
   detectDuplicateFlags,
   findDuplicateJournalEntries,
 } from '../utils/duplicateDetector';
+import { buildAccountingAlerts, type AccountingAlert } from '../utils/accountingAlerts';
+import type { OrganizationCustomRules } from '../utils/tenantCustomizations';
 import type { ReportOrganizationInfo } from '../services/reportsPdfService';
 import { REFERENCE_DATE } from '../data/mockData';
 import { SegmentedControl } from '../components/SegmentedControl';
@@ -53,8 +55,9 @@ import {
 import { AccountSearchCombobox } from '../components/AccountSearchCombobox';
 import { AccountingReportPdfModal } from '../components/ReportExportModals';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { useLanguage } from '../context/LanguageContext';
 
-export type AccountingSubView = 'balance' | 'pyg' | 'trial' | 'mayor' | 'diario' | 'ratios';
+export type AccountingSubView = 'balance' | 'pyg' | 'trial' | 'mayor' | 'diario' | 'avisos' | 'ratios';
 
 /**
  * Pure resolver ensuring that clicking "Editar" on any manual/imported journal entry
@@ -150,11 +153,13 @@ interface AccountingPageProps {
   activities?: Array<{ id: string; name: string }>;
   manualEntries?: ManualJournalEntry[];
   organizationInfo?: ReportOrganizationInfo;
+  customRules?: OrganizationCustomRules;
   initialSubView?: AccountingSubView;
   initialAccountFilter?: string;
   initialSearchFilter?: string;
   initialGroupByParent3?: boolean;
   onSubViewChange?: (subView: AccountingSubView) => void;
+  onNavigateToContacts?: (kind: 'cliente' | 'proveedor') => void;
   onCreateManualEntry?: (entry: {
     date: string;
     documentNumber?: string;
@@ -193,6 +198,7 @@ const SUBVIEW_OPTIONS: { value: AccountingSubView; label: string }[] = [
   { value: 'trial', label: 'Sumas y Saldos' },
   { value: 'mayor', label: 'Libro Mayor' },
   { value: 'diario', label: 'Libro Diario' },
+  { value: 'avisos', label: 'Avisos' },
   { value: 'ratios', label: 'Ratios' },
 ];
 
@@ -213,11 +219,13 @@ export function AccountingPage({
   activities = [],
   manualEntries = [],
   organizationInfo,
+  customRules,
   initialSubView,
   initialAccountFilter,
   initialSearchFilter,
   initialGroupByParent3,
   onSubViewChange,
+  onNavigateToContacts,
   onCreateManualEntry,
   onUpdateManualEntry,
   onDeleteManualEntry,
@@ -231,6 +239,7 @@ export function AccountingPage({
   autoOpenHistoricalImportTab,
   onConsumeAutoOpenHistoricalImport,
 }: AccountingPageProps) {
+  const { t } = useLanguage();
   // Query param check if props not provided
   const queryTab =
     typeof window !== 'undefined'
@@ -443,6 +452,42 @@ export function AccountingPage({
     [issuedInvoices, receivedInvoices, manualEntries]
   );
 
+  // Accounting Alerts Engine (duplicates, unbalanced entries, unlinked 430/410/400, treasury anomalies)
+  const alerts = useMemo(
+    () =>
+      buildAccountingAlerts({
+        snapshot,
+        duplicateFlags,
+        clients,
+        suppliers,
+        customRules,
+      }),
+    [snapshot, duplicateFlags, clients, suppliers, customRules]
+  );
+
+  const subViewOptions = useMemo(() => {
+    const hasCritical = alerts.some((a) => a.severity === 'critical');
+    const labelMap: Record<AccountingSubView, string> = {
+      balance: t('acc_tab_balance'),
+      pyg: t('acc_tab_pyg'),
+      trial: t('acc_tab_trial'),
+      mayor: t('acc_tab_mayor'),
+      diario: t('acc_tab_diario'),
+      avisos: t('acc_tab_avisos'),
+      ratios: t('acc_tab_ratios'),
+    };
+    return SUBVIEW_OPTIONS.map((opt) => ({
+      ...opt,
+      label: labelMap[opt.value] || opt.label,
+      ...(opt.value === 'avisos'
+        ? {
+            badge: alerts.length,
+            badgeTone: (hasCritical ? 'critical' : 'warning') as 'critical' | 'warning',
+          }
+        : {}),
+    }));
+  }, [alerts, t]);
+
   const handleOpenDuplicateCompare = (entry: PgcJournalEntry, fallbackReason: string) => {
     const cleanId = entry.id.startsWith('man-') ? entry.id.slice(4) : entry.id;
     const detail =
@@ -624,7 +669,7 @@ export function AccountingPage({
             Plan General Contable · {activityFilter}
           </p>
           <h1 className="mt-1 text-[28px] font-semibold tracking-[-0.03em] text-[#1D1D1F] leading-tight">
-            Contabilidad
+            {t('acc_title')}
           </h1>
         </div>
 
@@ -661,7 +706,7 @@ export function AccountingPage({
           {/* Subview Segmented Control */}
           <div className="overflow-x-auto pb-1 sm:pb-0">
             <SegmentedControl
-              options={SUBVIEW_OPTIONS}
+              options={subViewOptions}
               value={subView}
               onChange={handleSubViewChange}
               ariaLabel="Subvistas de contabilidad"
@@ -680,7 +725,7 @@ export function AccountingPage({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#0071E3] px-3.5 py-2 text-[13px] font-medium text-white shadow-sm hover:bg-[#0077ED] transition-colors"
               >
                 <Plus className="h-4 w-4" />
-                <span>Nuevo Asiento</span>
+                <span>{t('action_new_entry')}</span>
               </button>
             )}
             {onOpenNewExpense && (
@@ -690,7 +735,7 @@ export function AccountingPage({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-black/[0.08] px-3.5 py-2 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:bg-black/[0.03] transition-colors"
               >
                 <Receipt className="h-4 w-4 text-[#0071E3]" />
-                <span>+ Gasto</span>
+                <span>{t('action_new_expense')}</span>
               </button>
             )}
             <button
@@ -699,7 +744,7 @@ export function AccountingPage({
               className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-black/[0.08] px-3.5 py-2 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:bg-black/[0.03] transition-colors"
             >
               <FileText className="h-4 w-4 text-[#0071E3]" />
-              <span>Informe PDF</span>
+              <span>{t('action_pdf_report')}</span>
             </button>
             {(onHistoricalImportIssued || onHistoricalImportReceived || onHistoricalImportManualEntries) && (
               <button
@@ -708,7 +753,7 @@ export function AccountingPage({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-black/[0.08] px-3.5 py-2 text-[13px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:bg-black/[0.03] transition-colors"
               >
                 <Upload className="h-4 w-4 text-[#0071E3]" />
-                <span className="hidden sm:inline">Importar Histórico (CSV)</span>
+                <span className="hidden sm:inline">{t('action_import_csv')}</span>
                 <span className="sm:hidden">Importar</span>
               </button>
             )}
@@ -1955,7 +2000,9 @@ export function AccountingPage({
                             const matchedClient = matchClientForAccount(
                               line.accountCode,
                               line.accountName,
-                              clients || []
+                              clients || [],
+                              entry.concept,
+                              customRules
                             );
                             return (
                               <tr key={`${entry.id}-${idx}`}>
@@ -2010,7 +2057,150 @@ export function AccountingPage({
         </div>
       )}
 
-      {/* Subview 6: Ratios Financieros */}
+      {/* Subview 6: Avisos Contables */}
+      {subView === 'avisos' && (() => {
+        const criticalCount = alerts.filter((a) => a.severity === 'critical').length;
+        const warningCount = alerts.filter((a) => a.severity === 'warning').length;
+        const infoCount = alerts.filter((a) => a.severity === 'info').length;
+
+        const handleResolveAlertAction = (alert: AccountingAlert) => {
+          if (alert.category === 'duplicate' && alert.entryId) {
+            const targetEntry = snapshot.journalEntries.find((e) => e.id === alert.entryId);
+            if (targetEntry) {
+              handleSubViewChange('diario');
+              handleOpenDuplicateCompare(targetEntry, alert.description);
+            }
+            return;
+          }
+          if (alert.category === 'unbalanced' && alert.entryId) {
+            handleOpenEditManualEntry(alert.entryId);
+            return;
+          }
+          if (alert.category === 'unlinked_contact' && alert.contactKind) {
+            onNavigateToContacts?.(alert.contactKind);
+            return;
+          }
+          if (alert.category === 'treasury_anomaly' && alert.accountCode) {
+            setGroupByParent3(false);
+            setLedgerAccountFilter(alert.accountCode);
+            setSelectedAccountCodeState(alert.accountCode);
+            handleSubViewChange('mayor');
+          }
+        };
+
+        return (
+          <div className="space-y-5">
+            {/* Summary Banner */}
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-white px-6 py-4 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
+              <div className="flex items-center gap-3">
+                {alerts.length === 0 ? (
+                  <CheckCircle2 className="h-5 w-5 text-[#1D7A3F] shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertCircle
+                    className={`h-5 w-5 shrink-0 ${
+                      criticalCount > 0 ? 'text-[#D32F2F]' : 'text-[#D97706]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
+                <div>
+                  <h2 className="text-[16px] font-semibold text-[#1D1D1F]">
+                    {alerts.length === 0
+                      ? `Contabilidad limpia en ${selectedYear}`
+                      : `${alerts.length} ${alerts.length === 1 ? 'aviso contable detectado' : 'avisos contables detectados'} (${selectedYear})`}
+                  </h2>
+                  <p className="text-[12.5px] text-[#6E6E73]">
+                    {alerts.length === 0
+                      ? 'Sin duplicados, sin descuadres, todas las subcuentas vinculadas y tesorería coherente.'
+                      : `${criticalCount} críticos · ${warningCount} advertencias · ${infoCount} informativos`}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {alerts.length === 0 ? (
+              <div className="rounded-2xl bg-white p-12 text-center shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.03]">
+                <CheckCircle2 className="mx-auto h-9 w-9 text-[#1D7A3F] mb-3" aria-hidden="true" />
+                <p className="text-[15px] font-semibold text-[#1D1D1F]">
+                  No hay incidencias pendientes de revisar
+                </p>
+                <p className="mt-1 text-[13px] text-[#6E6E73]">
+                  Todos los asientos del ejercicio {selectedYear} están cuadrados y correctamente asociados.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {alerts.map((alert) => {
+                  const isCritical = alert.severity === 'critical';
+                  const isWarning = alert.severity === 'warning';
+                  const borderClass = isCritical
+                    ? 'border-[#FFB8B8] bg-[#FFF8F8]'
+                    : isWarning
+                    ? 'border-[#FCD34D]/70 bg-[#FFFDF5]'
+                    : 'border-[#BFDBFE] bg-[#F5FAFF]';
+                  const badgeTone = isCritical ? 'error' : isWarning ? 'warning' : 'accent';
+                  const severityLabel = isCritical
+                    ? 'Crítico'
+                    : isWarning
+                    ? 'Advertencia'
+                    : 'Informativo';
+
+                  const actionLabel =
+                    alert.category === 'duplicate'
+                      ? 'Ver ambos en paralelo'
+                      : alert.category === 'unbalanced'
+                      ? 'Editar asiento'
+                      : alert.category === 'unlinked_contact'
+                      ? alert.contactKind === 'proveedor'
+                        ? 'Ir a Proveedores'
+                        : 'Ir a Clientes'
+                      : 'Ver en Libro Mayor';
+
+                  return (
+                    <article
+                      key={alert.id}
+                      className={`rounded-2xl border p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03)] flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${borderClass}`}
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <StatusBadge label={severityLabel} tone={badgeTone} />
+                          <h3 className="text-[14.5px] font-semibold text-[#1D1D1F]">
+                            {alert.title}
+                          </h3>
+                        </div>
+                        <p className="text-[13px] text-[#1D1D1F]/85 leading-relaxed">
+                          {alert.description}
+                        </p>
+                        {alert.detail && (
+                          <p className="text-[12px] text-[#6E6E73] truncate">{alert.detail}</p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0">
+                        {typeof alert.amount === 'number' && (
+                          <span className="text-[14px] font-semibold tabular-nums text-[#1D1D1F]">
+                            {formatCurrency(alert.amount)}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleResolveAlertAction(alert)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-black/[0.08] px-3.5 py-2 text-[12.5px] font-medium text-[#1D1D1F] shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:bg-[#F5F5F7] transition-colors whitespace-nowrap"
+                        >
+                          <span>{actionLabel}</span>
+                          <ChevronRight className="h-3.5 w-3.5 text-[#6E6E73]" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Subview 7: Ratios Financieros */}
       {subView === 'ratios' && (
         <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
           {ratiosCards.map((ratio) => (

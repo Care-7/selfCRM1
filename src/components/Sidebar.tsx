@@ -14,6 +14,8 @@ import {
   LogOut,
 } from 'lucide-react';
 import type { ActivityFilter, NavSection, UserProfile } from '../types';
+import { useLanguage } from '../context/LanguageContext';
+import type { TranslationKey } from '../i18n/translations';
 
 interface SidebarProps {
   activeSection: NavSection;
@@ -29,13 +31,13 @@ interface SidebarProps {
   onCloseMobile: () => void;
 }
 
-const NAV_ITEMS: { id: NavSection; label: string; icon: typeof LayoutGrid }[] = [
-  { id: 'inicio', label: 'Inicio', icon: LayoutGrid },
-  { id: 'clientes', label: 'Clientes', icon: Users },
-  { id: 'proveedores', label: 'Proveedores', icon: Building2 },
-  { id: 'facturas', label: 'Facturas', icon: FileText },
-  { id: 'contabilidad', label: 'Contabilidad', icon: BookOpen },
-  { id: 'impuestos', label: 'Impuestos', icon: Landmark },
+const NAV_ITEMS: { id: NavSection; labelKey: TranslationKey; icon: typeof LayoutGrid }[] = [
+  { id: 'inicio', labelKey: 'nav_inicio', icon: LayoutGrid },
+  { id: 'clientes', labelKey: 'nav_clientes', icon: Users },
+  { id: 'proveedores', labelKey: 'nav_proveedores', icon: Building2 },
+  { id: 'facturas', labelKey: 'nav_facturas', icon: FileText },
+  { id: 'contabilidad', labelKey: 'nav_contabilidad', icon: BookOpen },
+  { id: 'impuestos', labelKey: 'nav_impuestos', icon: Landmark },
 ];
 
 const ACTIVITY_OPTIONS: ActivityFilter[] = [
@@ -58,6 +60,7 @@ export function Sidebar({
   onCloseMobile,
 }: SidebarProps) {
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const { lang, setLang, t } = useLanguage();
 
   const optionsToRender = activityOptions && activityOptions.length > 0
     ? activityOptions
@@ -112,7 +115,7 @@ export function Sidebar({
           htmlFor="global-activity-filter"
           className="block px-2 mb-1.5 text-[11px] font-medium text-[#6E6E73]"
         >
-          Actividad activa
+          {t('nav_actividad_activa')}
         </label>
         <div className="relative">
           <Layers
@@ -128,7 +131,7 @@ export function Sidebar({
           >
             {optionsToRender.map((option) => (
               <option key={option} value={option}>
-                {option}
+                {option === 'Todas las actividades' ? t('nav_todas_actividades') : option}
               </option>
             ))}
           </select>
@@ -166,7 +169,7 @@ export function Sidebar({
                 strokeWidth={active ? 2.1 : 1.8}
                 aria-hidden="true"
               />
-              <span className="truncate">{item.label}</span>
+              <span className="truncate">{t(item.labelKey)}</span>
             </button>
           );
         })}
@@ -174,6 +177,31 @@ export function Sidebar({
 
       {/* Footer Profile & Settings */}
       <div className="mt-6 pt-4 border-t border-black/[0.05]">
+        {/* Language Switcher ES | EN */}
+        <div className="mb-3 flex items-center justify-between rounded-xl bg-black/[0.035] px-3 py-1.5">
+          <span className="text-[11.5px] font-medium text-[#6E6E73]">{t('nav_idioma')}</span>
+          <div className="inline-flex rounded-lg bg-white p-0.5 shadow-[0_1px_2px_rgba(0,0,0,0.05)] border border-black/[0.04]">
+            <button
+              type="button"
+              onClick={() => setLang('es')}
+              className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                lang === 'es' ? 'bg-[#0071E3] text-white' : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+              }`}
+            >
+              ES
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang('en')}
+              className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                lang === 'en' ? 'bg-[#0071E3] text-white' : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+              }`}
+            >
+              EN
+            </button>
+          </div>
+        </div>
+
         {onOpenMigration && (
           <button
             type="button"
@@ -184,7 +212,7 @@ export function Sidebar({
             className="mb-3 flex w-full items-center justify-center gap-2 rounded-xl bg-white px-3 py-2 text-[13px] font-medium text-[#1D1D1F] border border-black/[0.05] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all hover:bg-[#F5F5F7] hover:border-black/[0.08] active:scale-[0.98]"
           >
             <UploadCloud className="h-4 w-4 text-[#0071E3]" />
-            <span>Importar datos</span>
+            <span>{t('nav_importar')}</span>
           </button>
         )}
         <div className="flex items-center justify-between gap-2 rounded-2xl bg-white p-2.5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] border border-black/[0.04]">
@@ -215,8 +243,8 @@ export function Sidebar({
             <button
               type="button"
               onClick={onOpenSettings}
-              aria-label="Abrir ajustes fiscales y de perfil"
-              title="Ajustes"
+              aria-label={t('nav_ajustes')}
+              title={t('nav_ajustes')}
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[#6E6E73] transition-colors hover:bg-[#F5F5F7] hover:text-[#1D1D1F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]/40"
             >
               <Settings className="h-4 w-4" />
@@ -225,8 +253,8 @@ export function Sidebar({
               <button
                 type="button"
                 onClick={onSignOut}
-                aria-label="Cerrar sesión"
-                title="Cerrar sesión"
+                aria-label={t('nav_cerrar_sesion')}
+                title={t('nav_cerrar_sesion')}
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[#86868B] transition-colors hover:bg-[#FF3B30]/10 hover:text-[#D70015] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF3B30]/40"
               >
                 <LogOut className="h-4 w-4" />

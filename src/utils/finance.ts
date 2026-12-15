@@ -801,6 +801,408 @@ export function calculateMonthlySeries(
   });
 }
 
+export interface MonthDueItem {
+  id: string;
+  kind: 'income' | 'expense';
+  number: string;
+  contactName: string;
+  dueDate: string;
+  amount: number;
+}
+
+export interface MonthSplitDashboardData {
+  monthKey: string;
+  pendingReceivableTotal: number;
+  pendingPayableTotal: number;
+  netDueForecast: number;
+  upcomingDueItems: MonthDueItem[];
+  weeklyEvolution: Array<{
+    weekKey: string;
+    label: string;
+    ingresos: number;
+    gastos: number;
+  }>;
+  occurredIncome: number;
+  occurredExpenses: number;
+  occurredNetResult: number;
+}
+
+export function calculateMonthSplitDashboard(params: {
+  issuedInvoices: IssuedInvoice[];
+  receivedInvoices: ReceivedInvoice[];
+  manualEntries?: ManualJournalEntry[];
+  activityFilter: ActivityFilter;
+  monthKey: string; // YYYY-MM
+}): MonthSplitDashboardData {
+  const {
+    issuedInvoices = [],
+    receivedInvoices = [],
+    manualEntries = [],
+    activityFilter,
+    monthKey,
+  } = params;
+
+  const upcomingDueItems: MonthDueItem[] = [];
+  let pendingReceivableTotal = 0;
+  let pendingPayableTotal = 0;
+
+  for (const inv of issuedInvoices) {
+    if (!inv || inv.status !== 'Pendiente') continue;
+    if (inv.documentType && inv.documentType !== 'normal' && inv.documentType !== 'rectificativa') {
+      continue;
+    }
+    if (!matchesActivity(inv.activity, activityFilter)) continue;
+    const due = (inv.dueDate || inv.issueDate || '').slice(0, 10);
+    if (!due.startsWith(monthKey)) continue;
+    const amt = round2(getIssuedInvoiceTotals(inv).total);
+    pendingReceivableTotal = round2(pendingReceivableTotal + amt);
+    upcomingDueItems.push({
+      id: `due-inv-${inv.id}`,
+      kind: 'income',
+      number: inv.number,
+      contactName: inv.clientName || 'Cliente',
+      dueDate: due,
+      amount: amt,
+    });
+  }
+
+  for (const rec of receivedInvoices) {
+    if (!rec || rec.paymentStatus === 'paid') continue;
+    if (!matchesActivity(rec.activity, activityFilter)) continue;
+    const due = (rec.dueDate || rec.issueDate || '').slice(0, 10);
+    if (!due.startsWith(monthKey)) continue;
+    const amt = round2(getReceivedInvoiceTotals(rec).total);
+    pendingPayableTotal = round2(pendingPayableTotal + amt);
+    upcomingDueItems.push({
+      id: `due-exp-${rec.id}`,
+      kind: 'expense',
+      number: rec.number,
+      contactName: rec.supplierName || 'Proveedor',
+      dueDate: due,
+      amount: amt,
+    });
+  }
+
+  upcomingDueItems.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+  // Right half: Weekly evolution of occurred income & expenses in monthKey
+  const buckets = [
+    { weekKey: 'W1', label: 'Sem 1', ingresos: 0, gastos: 0 },
+    { weekKey: 'W2', label: 'Sem 2', ingresos: 0, gastos: 0 },
+    { weekKey: 'W3', label: 'Sem 3', ingresos: 0, gastos: 0 },
+    { weekKey: 'W4', label: 'Sem 4', ingresos: 0, gastos: 0 },
+  ];
+
+  const getWeekIdx = (isoDate: string): number => {
+    const day = parseInt((isoDate || '').slice(8, 10), 10);
+    if (!Number.isFinite(day) || day <= 7) return 0;
+    if (day <= 14) return 1;
+    if (day <= 21) return 2;
+    return 3;
+  };
+
+  for (const inv of issuedInvoices) {
+    if (!inv || inv.status === 'Borrador') continue;
+    if (inv.documentType && inv.documentType !== 'normal' && inv.documentType !== 'rectificativa') {
+      continue;
+    }
+    if (!matchesActivity(inv.activity, activityFilter)) continue;
+    const d = (inv.issueDate || '').slice(0, 10);
+    if (!d.startsWith(monthKey)) continue;
+    const base = getIssuedInvoiceTotals(inv).baseImponible;
+    buckets[getWeekIdx(d)].ingresos = round2(buckets[getWeekIdx(d)].ingresos + base);
+  }
+
+  for (const rec of receivedInvoices) {
+    if (!rec || !matchesActivity(rec.activity, activityFilter)) continue;
+    const d = (rec.issueDate || '').slice(0, 10);
+    if (!d.startsWith(monthKey)) continue;
+    const amt =
+      rec.deductibleExpenseAmount != null ? Number(rec.deductibleExpenseAmount) : rec.baseAmount;
+    buckets[getWeekIdx(d)].gastos = round2(buckets[getWeekIdx(d)].gastos + amt);
+  }
+
+  const safeManual = Array.isArray(manualEntries) ? manualEntries : [];
+  const nativeKeys =
+    safeManual.length > 0 ? buildNativeDocAmountKeySet(issuedInvoices, receivedInvoices) : new Set<string>();
+
+  for (const me of safeManual) {
+    if (!me || !matchesManualEntryActivity(me, activityFilter)) continue;
+    const d = String(me.date || me.entryDate || '').slice(0, 10);
+    if (!d.startsWith(monthKey)) continue;
+    if (isOpeningOrClosingEntryConcept(me.concept)) continue;
+    if (isManualEntryDuplicatingNativeDoc(me, nativeKeys)) continue;
+
+    const wIdx = getWeekIdx(d);
+    for (const l of Array.isArray(me.lines) ? me.lines : []) {
+      const code = cleanAccountDigits(l?.accountCode ?? l?.account_code);
+      if (!code) continue;
+      const debe = Number(l?.debe ?? l?.debit) || 0;
+      const haber = Number(l?.haber ?? l?.credit) || 0;
+      if (code.startsWith('7')) {
+        buckets[wIdx].ingresos = round2(buckets[wIdx].ingresos + (haber - debe));
+      } else if (code.startsWith('6')) {
+        buckets[wIdx].gastos = round2(buckets[wIdx].gastos + (debe - haber));
+      }
+    }
+  }
+
+  const occurredIncome = round2(buckets.reduce((s, b) => s + b.ingresos, 0));
+  const occurredExpenses = round2(buckets.reduce((s, b) => s + b.gastos, 0));
+
+  return {
+    monthKey,
+    pendingReceivableTotal: round2(pendingReceivableTotal),
+    pendingPayableTotal: round2(pendingPayableTotal),
+    netDueForecast: round2(pendingReceivableTotal - pendingPayableTotal),
+    upcomingDueItems,
+    weeklyEvolution: buckets,
+    occurredIncome,
+    occurredExpenses,
+    occurredNetResult: round2(occurredIncome - occurredExpenses),
+  };
+}
+
+export type FiscalQuarterCode = '1T' | '2T' | '3T' | '4T';
+
+export interface QuarterDashboardData {
+  year: number;
+  quarter: FiscalQuarterCode;
+  collectionRatePct: number;
+  paymentRatePct: number;
+  billedTotal: number;
+  collectedTotal: number;
+  pendingCollection: number;
+  expensesTotal: number;
+  paidTotal: number;
+  pendingPayment: number;
+  pmcDays: number;
+  pmpDays: number;
+  netCashflow: number;
+  monthlyBars: Array<{
+    monthKey: string;
+    label: string;
+    ingresos: number;
+    gastos: number;
+    pagos: number;
+  }>;
+}
+
+export function calculateQuarterDashboard(params: {
+  issuedInvoices: IssuedInvoice[];
+  receivedInvoices: ReceivedInvoice[];
+  manualEntries?: ManualJournalEntry[];
+  activityFilter: ActivityFilter;
+  year: number;
+  quarter: FiscalQuarterCode;
+}): QuarterDashboardData {
+  const {
+    issuedInvoices = [],
+    receivedInvoices = [],
+    manualEntries = [],
+    activityFilter,
+    year,
+    quarter,
+  } = params;
+
+  const quarterStartMonthIdx =
+    quarter === '1T' ? 0 : quarter === '2T' ? 3 : quarter === '3T' ? 6 : 9;
+
+  const monthKeys = [0, 1, 2].map((offset) => {
+    const mIdx = quarterStartMonthIdx + offset;
+    return {
+      monthKey: `${year}-${String(mIdx + 1).padStart(2, '0')}`,
+      label: SPANISH_SHORT_MONTHS[mIdx],
+    };
+  });
+  const monthKeySet = new Set(monthKeys.map((m) => m.monthKey));
+
+  let billedTotal = 0;
+  let collectedTotal = 0;
+  let expensesTotal = 0;
+  let paidTotal = 0;
+
+  const barMap = new Map<string, { ingresos: number; gastos: number; pagos: number }>();
+  for (const mk of monthKeys) {
+    barMap.set(mk.monthKey, { ingresos: 0, gastos: 0, pagos: 0 });
+  }
+
+  for (const inv of issuedInvoices) {
+    if (!inv || inv.status === 'Borrador') continue;
+    if (inv.documentType && inv.documentType !== 'normal' && inv.documentType !== 'rectificativa') {
+      continue;
+    }
+    if (!matchesActivity(inv.activity, activityFilter)) continue;
+    const mk = (inv.issueDate || '').slice(0, 7);
+    if (!monthKeySet.has(mk)) continue;
+    const totals = getIssuedInvoiceTotals(inv);
+    billedTotal = round2(billedTotal + totals.total);
+    if (inv.status === 'Cobrada') {
+      collectedTotal = round2(collectedTotal + totals.total);
+    }
+    const bar = barMap.get(mk)!;
+    bar.ingresos = round2(bar.ingresos + totals.baseImponible);
+  }
+
+  for (const rec of receivedInvoices) {
+    if (!rec || !matchesActivity(rec.activity, activityFilter)) continue;
+    const mk = (rec.issueDate || '').slice(0, 7);
+    const totals = getReceivedInvoiceTotals(rec);
+    if (monthKeySet.has(mk)) {
+      expensesTotal = round2(expensesTotal + totals.total);
+      const bar = barMap.get(mk)!;
+      const baseExp =
+        rec.deductibleExpenseAmount != null ? Number(rec.deductibleExpenseAmount) : rec.baseAmount;
+      bar.gastos = round2(bar.gastos + baseExp);
+    }
+    if (rec.paymentStatus === 'paid') {
+      const payMk = (rec.paidAt || rec.issueDate || '').slice(0, 7);
+      if (monthKeySet.has(payMk)) {
+        paidTotal = round2(paidTotal + totals.total);
+        const payBar = barMap.get(payMk)!;
+        payBar.pagos = round2(payBar.pagos + totals.total);
+      }
+    }
+  }
+
+  const safeManual = Array.isArray(manualEntries) ? manualEntries : [];
+  const nativeKeys =
+    safeManual.length > 0 ? buildNativeDocAmountKeySet(issuedInvoices, receivedInvoices) : new Set<string>();
+
+  for (const me of safeManual) {
+    if (!me || !matchesManualEntryActivity(me, activityFilter)) continue;
+    const mk = String(me.date || me.entryDate || '').slice(0, 7);
+    if (!monthKeySet.has(mk)) continue;
+    if (isOpeningOrClosingEntryConcept(me.concept)) continue;
+    if (isManualEntryDuplicatingNativeDoc(me, nativeKeys)) continue;
+
+    const bar = barMap.get(mk)!;
+    for (const l of Array.isArray(me.lines) ? me.lines : []) {
+      const code = cleanAccountDigits(l?.accountCode ?? l?.account_code);
+      if (!code) continue;
+      const debe = Number(l?.debe ?? l?.debit) || 0;
+      const haber = Number(l?.haber ?? l?.credit) || 0;
+      if (code.startsWith('7')) {
+        const rev = haber - debe;
+        bar.ingresos = round2(bar.ingresos + rev);
+        billedTotal = round2(billedTotal + rev);
+      } else if (code.startsWith('6')) {
+        const exp = debe - haber;
+        bar.gastos = round2(bar.gastos + exp);
+        expensesTotal = round2(expensesTotal + exp);
+      } else if (code.startsWith('430') && haber > 0) {
+        collectedTotal = round2(collectedTotal + haber);
+      } else if ((code.startsWith('400') || code.startsWith('410')) && debe > 0) {
+        paidTotal = round2(paidTotal + debe);
+        bar.pagos = round2(bar.pagos + debe);
+      }
+    }
+  }
+
+  const pendingCollection = round2(Math.max(0, billedTotal - collectedTotal));
+  const pendingPayment = round2(Math.max(0, expensesTotal - paidTotal));
+
+  const collectionRatePct =
+    billedTotal > 0 ? round2(Math.min(100, Math.max(0, (collectedTotal / billedTotal) * 100))) : 0;
+  const paymentRatePct =
+    expensesTotal > 0 ? round2(Math.min(100, Math.max(0, (paidTotal / expensesTotal) * 100))) : 0;
+  const pmcDays = billedTotal > 0 ? Math.round((pendingCollection / billedTotal) * 90) : 0;
+  const pmpDays = expensesTotal > 0 ? Math.round((pendingPayment / expensesTotal) * 90) : 0;
+  const netCashflow = round2(collectedTotal - paidTotal);
+
+  return {
+    year,
+    quarter,
+    collectionRatePct,
+    paymentRatePct,
+    billedTotal,
+    collectedTotal,
+    pendingCollection,
+    expensesTotal,
+    paidTotal,
+    pendingPayment,
+    pmcDays,
+    pmpDays,
+    netCashflow,
+    monthlyBars: monthKeys.map((mk) => ({
+      monthKey: mk.monthKey,
+      label: mk.label,
+      ...barMap.get(mk.monthKey)!,
+    })),
+  };
+}
+
+/**
+ * Generates all 12 full months (Ene..Dic) for the given fiscal year,
+ * combining issued/received invoices and manual/imported accounting entries.
+ */
+export function calculateAnnual12MonthSeries(
+  issuedInvoices: IssuedInvoice[],
+  receivedInvoices: ReceivedInvoice[],
+  year: number,
+  manualEntries: ManualJournalEntry[] = [],
+  activityFilter: ActivityFilter = 'Todas las actividades'
+): MonthlyMetric[] {
+  const safeManual = Array.isArray(manualEntries) ? manualEntries : [];
+  const nativeKeys =
+    safeManual.length > 0 ? buildNativeDocAmountKeySet(issuedInvoices, receivedInvoices) : new Set<string>();
+
+  return SPANISH_SHORT_MONTHS.map((label, idx) => {
+    const monthKey = `${year}-${String(idx + 1).padStart(2, '0')}`;
+
+    let ingresos = issuedInvoices
+      .filter(
+        (inv) =>
+          (inv.documentType === undefined ||
+            inv.documentType === 'normal' ||
+            inv.documentType === 'rectificativa') &&
+          inv.status !== 'Borrador' &&
+          matchesActivity(inv.activity, activityFilter) &&
+          inv.issueDate.startsWith(monthKey)
+      )
+      .reduce((sum, inv) => sum + getIssuedInvoiceTotals(inv).baseImponible, 0);
+
+    let gastos = receivedInvoices
+      .filter(
+        (rec) =>
+          matchesActivity(rec.activity, activityFilter) &&
+          rec.issueDate.startsWith(monthKey)
+      )
+      .reduce(
+        (sum, rec) =>
+          sum + (rec.deductibleExpenseAmount != null ? Number(rec.deductibleExpenseAmount) : rec.baseAmount),
+        0
+      );
+
+    for (const me of safeManual) {
+      if (!me || !matchesManualEntryActivity(me, activityFilter)) continue;
+      const entryDate = String(me.date || me.entryDate || '').slice(0, 10);
+      if (!entryDate.startsWith(monthKey)) continue;
+      if (isOpeningOrClosingEntryConcept(me.concept)) continue;
+      if (isManualEntryDuplicatingNativeDoc(me, nativeKeys)) continue;
+
+      for (const l of Array.isArray(me.lines) ? me.lines : []) {
+        const code = cleanAccountDigits(l?.accountCode ?? l?.account_code);
+        if (!code) continue;
+        const debe = Number(l?.debe ?? l?.debit) || 0;
+        const haber = Number(l?.haber ?? l?.credit) || 0;
+        if (code.startsWith('7')) {
+          ingresos += haber - debe;
+        } else if (code.startsWith('6')) {
+          gastos += debe - haber;
+        }
+      }
+    }
+
+    return {
+      monthKey,
+      label,
+      ingresos: round2(ingresos),
+      gastos: round2(gastos),
+    };
+  });
+}
+
 export function generateJournalEntries(
   issuedInvoices: IssuedInvoice[],
   receivedInvoices: ReceivedInvoice[],

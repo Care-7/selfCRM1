@@ -1,6 +1,8 @@
 interface SegmentedOption<T extends string> {
   value: T;
   label: string;
+  badge?: number;
+  badgeTone?: 'critical' | 'warning';
 }
 
 interface SegmentedControlProps<T extends string> {
@@ -42,6 +44,15 @@ export function SegmentedControl<T extends string>({
             }`}
           >
             {option.label}
+            {typeof option.badge === 'number' && option.badge > 0 && (
+              <span
+                className={`ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10.5px] font-semibold tabular-nums text-white ${
+                  option.badgeTone === 'critical' ? 'bg-[#D32F2F]' : 'bg-[#D97706]'
+                }`}
+              >
+                {option.badge}
+              </span>
+            )}
           </button>
         );
       })}

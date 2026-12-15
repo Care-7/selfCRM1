@@ -29,6 +29,7 @@ import {
   generateNextSupplierAccountCode,
 } from '../utils/pgcAccounting';
 import { buildContact360Summary } from '../utils/clientReports';
+import type { OrganizationCustomRules } from '../utils/tenantCustomizations';
 import {
   downloadContact360Pdf,
   type ReportOrganizationInfo,
@@ -47,6 +48,7 @@ interface ContactSlideOverProps {
   receivedInvoices: ReceivedInvoice[];
   manualEntries?: ManualJournalEntry[];
   organizationInfo?: ReportOrganizationInfo;
+  customRules?: OrganizationCustomRules;
   onClose: () => void;
   onSave: (contact: Contact, isNew: boolean) => Promise<boolean | void> | void;
   onDelete?: (id: string, kind: ContactKind) => Promise<void> | void;
@@ -66,6 +68,7 @@ export function ContactSlideOver({
   receivedInvoices,
   manualEntries = [],
   organizationInfo,
+  customRules,
   onClose,
   onSave,
   onDelete,
@@ -147,8 +150,9 @@ export function ContactSlideOver({
       issuedInvoices,
       receivedInvoices,
       manualEntries,
+      customRules,
     });
-  }, [isOpen, contact, issuedInvoices, receivedInvoices, manualEntries]);
+  }, [isOpen, contact, issuedInvoices, receivedInvoices, manualEntries, customRules]);
 
   if (!isOpen) return null;
 

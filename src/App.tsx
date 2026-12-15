@@ -32,6 +32,12 @@ import {
   extractTrailingInvoiceNumber,
 } from './utils/finance';
 import { generateNextSupplierAccountCode } from './utils/pgcAccounting';
+import { useLanguage } from './context/LanguageContext';
+import {
+  getOrganizationCustomRules,
+  resolvePilotoClient430Code,
+  type OrganizationCustomRules,
+} from './utils/tenantCustomizations';
 import { Sidebar } from './components/Sidebar';
 import { ContactSlideOver } from './components/ContactSlideOver';
 import { InvoiceEditorModal } from './components/InvoiceEditorModal';
@@ -123,6 +129,7 @@ import {
 } from './utils/navigationPersistence';
 
 function MainApp() {
+  const { lang, setLang } = useLanguage();
   const {
     isConfigured,
     session,
@@ -342,36 +349,47 @@ function MainApp() {
       : activityFilter;
 
   const handleSaveContact = async (saved: Contact, isNew: boolean) => {
+    const customRules = getOrganizationCustomRules(organization);
+    const autoAccountCode =
+      saved.kind === 'cliente' &&
+      !saved.accountCode?.trim() &&
+      customRules.client430LeadingNumberMapping
+        ? resolvePilotoClient430Code(saved.name) || undefined
+        : undefined;
+    const savedWithCode: Contact = autoAccountCode
+      ? { ...saved, accountCode: autoAccountCode }
+      : saved;
+
     if (isConfigured) {
       if (!session || !organization?.id) {
         throw new Error('No hay una organización activa o sesión válida en Supabase. Espera o recarga la página.');
       }
 
       const matchedActivity = activities.find(
-        (a) => a.id === saved.activityId || a.name === saved.activity
+        (a) => a.id === savedWithCode.activityId || a.name === savedWithCode.activity
       );
       const targetActivityId =
         matchedActivity && isValidUuid(matchedActivity.id)
           ? matchedActivity.id
-          : isValidUuid(saved.activityId)
-          ? saved.activityId!
+          : isValidUuid(savedWithCode.activityId)
+          ? savedWithCode.activityId!
           : null;
 
-      if (saved.kind === 'cliente') {
+      if (savedWithCode.kind === 'cliente') {
         if (isNew) {
           const row = await createClient({
             organization_id: organization.id,
             activity_id: targetActivityId,
-            name: saved.name,
-            tax_id: saved.nif,
-            account_code: saved.accountCode || null,
-            email: saved.email || null,
-            phone: saved.phone || null,
-            address: saved.address || null,
-            default_vat_rate: saved.defaultIva,
-            default_irpf_rate: saved.defaultIrpf,
-            notes: saved.notes || null,
-            is_active: saved.status === 'Activo',
+            name: savedWithCode.name,
+            tax_id: savedWithCode.nif,
+            account_code: savedWithCode.accountCode || null,
+            email: savedWithCode.email || null,
+            phone: savedWithCode.phone || null,
+            address: savedWithCode.address || null,
+            default_vat_rate: savedWithCode.defaultIva,
+            default_irpf_rate: savedWithCode.defaultIrpf,
+            notes: savedWithCode.notes || null,
+            is_active: savedWithCode.status === 'Activo',
           });
           // ONLY mutate local state on confirmed database persistence
           const mapped = clientRowToContact(row, activities);
@@ -379,22 +397,22 @@ function MainApp() {
           showToast(`Cliente «${mapped.name}» guardado en Supabase.`);
           return mapped;
         } else {
-          const row = await updateClient(saved.id, organization.id, {
+          const row = await updateClient(savedWithCode.id, organization.id, {
             activity_id: targetActivityId,
-            name: saved.name,
-            tax_id: saved.nif,
-            account_code: saved.accountCode || null,
-            email: saved.email || null,
-            phone: saved.phone || null,
-            address: saved.address || null,
-            default_vat_rate: saved.defaultIva,
-            default_irpf_rate: saved.defaultIrpf,
-            notes: saved.notes || null,
-            is_active: saved.status === 'Activo',
+            name: savedWithCode.name,
+            tax_id: savedWithCode.nif,
+            account_code: savedWithCode.accountCode || null,
+            email: savedWithCode.email || null,
+            phone: savedWithCode.phone || null,
+            address: savedWithCode.address || null,
+            default_vat_rate: savedWithCode.defaultIva,
+            default_irpf_rate: savedWithCode.defaultIrpf,
+            notes: savedWithCode.notes || null,
+            is_active: savedWithCode.status === 'Activo',
           });
           // ONLY mutate local state on confirmed database persistence
           const mapped = clientRowToContact(row, activities);
-          setClients((prev) => prev.map((c) => (c.id === saved.id ? mapped : c)));
+          setClients((prev) => prev.map((c) => (c.id === savedWithCode.id ? mapped : c)));
           showToast(`Ficha de «${mapped.name}» actualizada en Supabase.`);
           return mapped;
         }
@@ -403,16 +421,16 @@ function MainApp() {
           const row = await createSupplier({
             organization_id: organization.id,
             activity_id: targetActivityId,
-            name: saved.name,
-            tax_id: saved.nif,
-            account_code: saved.accountCode || null,
-            email: saved.email || null,
-            phone: saved.phone || null,
-            address: saved.address || null,
-            default_vat_rate: saved.defaultIva,
-            default_irpf_rate: saved.defaultIrpf,
-            notes: saved.notes || null,
-            is_active: saved.status === 'Activo',
+            name: savedWithCode.name,
+            tax_id: savedWithCode.nif,
+            account_code: savedWithCode.accountCode || null,
+            email: savedWithCode.email || null,
+            phone: savedWithCode.phone || null,
+            address: savedWithCode.address || null,
+            default_vat_rate: savedWithCode.defaultIva,
+            default_irpf_rate: savedWithCode.defaultIrpf,
+            notes: savedWithCode.notes || null,
+            is_active: savedWithCode.status === 'Activo',
           });
           // ONLY mutate local state on confirmed database persistence
           const mapped = supplierRowToContact(row, activities);
@@ -420,40 +438,40 @@ function MainApp() {
           showToast(`Proveedor «${mapped.name}» guardado en Supabase.`);
           return mapped;
         } else {
-          const row = await updateSupplier(saved.id, organization.id, {
+          const row = await updateSupplier(savedWithCode.id, organization.id, {
             activity_id: targetActivityId,
-            name: saved.name,
-            tax_id: saved.nif,
-            account_code: saved.accountCode || null,
-            email: saved.email || null,
-            phone: saved.phone || null,
-            address: saved.address || null,
-            default_vat_rate: saved.defaultIva,
-            default_irpf_rate: saved.defaultIrpf,
-            notes: saved.notes || null,
-            is_active: saved.status === 'Activo',
+            name: savedWithCode.name,
+            tax_id: savedWithCode.nif,
+            account_code: savedWithCode.accountCode || null,
+            email: savedWithCode.email || null,
+            phone: savedWithCode.phone || null,
+            address: savedWithCode.address || null,
+            default_vat_rate: savedWithCode.defaultIva,
+            default_irpf_rate: savedWithCode.defaultIrpf,
+            notes: savedWithCode.notes || null,
+            is_active: savedWithCode.status === 'Activo',
           });
           // ONLY mutate local state on confirmed database persistence
           const mapped = supplierRowToContact(row, activities);
-          setSuppliers((prev) => prev.map((s) => (s.id === saved.id ? mapped : s)));
+          setSuppliers((prev) => prev.map((s) => (s.id === savedWithCode.id ? mapped : s)));
           showToast(`Ficha de «${mapped.name}» actualizada en Supabase.`);
           return mapped;
         }
       }
     } else {
       // In-memory demo mode fallback (strictly when isSupabaseConfigured === false)
-      if (saved.kind === 'cliente') {
+      if (savedWithCode.kind === 'cliente') {
         setClients((prev) =>
-          isNew ? [saved, ...prev] : prev.map((c) => (c.id === saved.id ? saved : c))
+          isNew ? [savedWithCode, ...prev] : prev.map((c) => (c.id === savedWithCode.id ? savedWithCode : c))
         );
-        showToast(isNew ? `Cliente «${saved.name}» añadido.` : `Ficha de «${saved.name}» actualizada.`);
+        showToast(isNew ? `Cliente «${savedWithCode.name}» añadido.` : `Ficha de «${savedWithCode.name}» actualizada.`);
       } else {
         setSuppliers((prev) =>
-          isNew ? [saved, ...prev] : prev.map((s) => (s.id === saved.id ? saved : s))
+          isNew ? [savedWithCode, ...prev] : prev.map((s) => (s.id === savedWithCode.id ? savedWithCode : s))
         );
-        showToast(isNew ? `Proveedor «${saved.name}» añadido.` : `Ficha de «${saved.name}» actualizada.`);
+        showToast(isNew ? `Proveedor «${savedWithCode.name}» añadido.` : `Ficha de «${savedWithCode.name}» actualizada.`);
       }
-      return saved;
+      return savedWithCode;
     }
   };
 
@@ -868,11 +886,15 @@ function MainApp() {
 
       for (const item of missingClients) {
         try {
+          const autoCode =
+            !item.accountCode?.trim() && getOrganizationCustomRules(organization).client430LeadingNumberMapping
+              ? resolvePilotoClient430Code(item.suggestedName) || item.accountCode
+              : item.accountCode;
           await createClient({
             organization_id: organization.id,
             name: item.suggestedName,
             tax_id: null,
-            account_code: item.accountCode,
+            account_code: autoCode,
             default_vat_rate: 21,
             default_irpf_rate: 0,
             notes: 'Sincronizado automáticamente desde Contabilidad',
@@ -1362,11 +1384,15 @@ function MainApp() {
         }
 
         try {
+          const autoClient430 =
+            !row.account_code?.trim() && getOrganizationCustomRules(organization).client430LeadingNumberMapping
+              ? resolvePilotoClient430Code(row.name) || null
+              : row.account_code || null;
           await createClient({
             organization_id: organization.id,
             name: row.name,
             tax_id: row.tax_id || null,
-            account_code: row.account_code || null,
+            account_code: autoClient430,
             email: row.email || null,
             phone: row.phone || null,
             address: row.address || null,
@@ -1427,26 +1453,32 @@ function MainApp() {
         else existingNamesWithoutNif.add(rowNormName);
       }
 
-      const mappedContacts: Contact[] = toAdd.map((row, idx) => ({
-        id: `cli-mig-${Date.now()}-${idx}`,
-        kind: 'cliente',
-        name: row.name,
-        nif: row.tax_id || '',
-        email: row.email || '',
-        phone: row.phone || undefined,
-        address: row.address || '',
-        city: row.city || undefined,
-        postalCode: row.postal_code || undefined,
-        activity: defaultActivity,
-        defaultIva: (row.default_vat_rate != null ? Number(row.default_vat_rate) : 21) as IvaRate,
-        defaultIrpf: (row.default_irpf_rate != null ? Number(row.default_irpf_rate) : 0) as IrpfRate,
-        iban: row.iban || undefined,
-        paymentTerms: row.payment_terms || undefined,
-        accountCode: row.account_code || undefined,
-        notes: row.notes || 'Importado vía Asistente de Migración',
-        historicalVolume: 0,
-        status: 'Activo',
-      }));
+      const mappedContacts: Contact[] = toAdd.map((row, idx) => {
+        const autoClient430 =
+          !row.account_code?.trim() && getOrganizationCustomRules(organization).client430LeadingNumberMapping
+            ? resolvePilotoClient430Code(row.name) || undefined
+            : row.account_code || undefined;
+        return {
+          id: `cli-mig-${Date.now()}-${idx}`,
+          kind: 'cliente',
+          name: row.name,
+          nif: row.tax_id || '',
+          email: row.email || '',
+          phone: row.phone || undefined,
+          address: row.address || '',
+          city: row.city || undefined,
+          postalCode: row.postal_code || undefined,
+          activity: defaultActivity,
+          defaultIva: (row.default_vat_rate != null ? Number(row.default_vat_rate) : 21) as IvaRate,
+          defaultIrpf: (row.default_irpf_rate != null ? Number(row.default_irpf_rate) : 0) as IrpfRate,
+          iban: row.iban || undefined,
+          paymentTerms: row.payment_terms || undefined,
+          accountCode: autoClient430,
+          notes: row.notes || 'Importado vía Asistente de Migración',
+          historicalVolume: 0,
+          status: 'Activo',
+        };
+      });
       setClients((prev) => [...mappedContacts, ...prev]);
       showToast(
         `Se han importado ${mappedContacts.length} clientes en modo demo${
@@ -1903,11 +1935,49 @@ function MainApp() {
     }
   };
 
-  const handleSaveProfile = async (next: UserProfile) => {
+  const handleAutoAssignPiloto430Codes = async (
+    updates: Array<{ contact: Contact; accountCode: string }>
+  ) => {
+    if (!Array.isArray(updates) || updates.length === 0) return;
+    if (isConfigured && organization) {
+      let updatedCount = 0;
+      for (const { contact, accountCode } of updates) {
+        try {
+          await updateClient(contact.id, organization.id, {
+            account_code: accountCode,
+          });
+          updatedCount += 1;
+        } catch (err) {
+          console.warn(`No se pudo asignar subcuenta ${accountCode} a ${contact.name}:`, err);
+        }
+      }
+      const freshRows = await listClients(organization.id);
+      setClients(freshRows.map((r) => clientRowToContact(r, activities)));
+      showToast(`Subcuentas 4300XXX asignadas automáticamente a ${updatedCount} clientes.`);
+    } else {
+      const codeById = new Map(updates.map((u) => [u.contact.id, u.accountCode]));
+      setClients((prev) =>
+        prev.map((c) => {
+          const code = codeById.get(c.id);
+          return code ? { ...c, accountCode: code } : c;
+        })
+      );
+      showToast(`Subcuentas 4300XXX asignadas automáticamente a ${updates.length} clientes.`);
+    }
+  };
+
+  const handleSaveProfile = async (
+    next: UserProfile,
+    nextCustomRules?: OrganizationCustomRules
+  ) => {
     setUserProfile(next);
     setTaxRegime(next.regime);
     if (isConfigured && organization) {
       try {
+        const mergedCustomRules = {
+          ...(organization.custom_rules || {}),
+          ...(nextCustomRules || {}),
+        };
         const { error } = await (supabase.from('organizations') as any)
           .update({
             name: next.fullName.trim() || organization.name,
@@ -1915,6 +1985,7 @@ function MainApp() {
             address: next.address.trim() || null,
             legal_form: next.regime === 'empresa' ? 'sl' : 'autonomo',
             verifactu_enabled: Boolean(next.veriFactuEnabled),
+            ...(nextCustomRules ? { custom_rules: mergedCustomRules } : {}),
           })
           .eq('id', organization.id);
         if (error) {
@@ -1987,6 +2058,11 @@ function MainApp() {
     email: effectiveUserProfile.email,
   };
 
+  const customRules = useMemo(
+    () => getOrganizationCustomRules(organization),
+    [organization]
+  );
+
   const activeClientDashboard = selectedClientDashboardId
     ? clients.find((c) => c.id === selectedClientDashboardId) || null
     : null;
@@ -2013,13 +2089,35 @@ function MainApp() {
         <span className="text-[16px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
           SelfSME
         </span>
-        <button
-          type="button"
-          onClick={() => setInvoiceModal({ open: true, invoice: null })}
-          className="rounded-xl bg-[#0071E3] px-3 py-1.5 text-[12px] font-medium text-white"
-        >
-          + Factura
-        </button>
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-lg bg-black/[0.05] p-0.5">
+            <button
+              type="button"
+              onClick={() => setLang('es')}
+              className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${
+                lang === 'es' ? 'bg-white text-[#0071E3] shadow-sm' : 'text-[#6E6E73]'
+              }`}
+            >
+              ES
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang('en')}
+              className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${
+                lang === 'en' ? 'bg-white text-[#0071E3] shadow-sm' : 'text-[#6E6E73]'
+              }`}
+            >
+              EN
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setInvoiceModal({ open: true, invoice: null })}
+            className="rounded-xl bg-[#0071E3] px-3 py-1.5 text-[12px] font-medium text-white"
+          >
+            + Factura
+          </button>
+        </div>
       </header>
 
       {/* Fixed Sidebar */}
@@ -2066,6 +2164,7 @@ function MainApp() {
                 manualEntries={manualEntries}
                 veriFactuEnabled={effectiveVeriFactuEnabled}
                 organizationInfo={organizationInfo}
+                customRules={customRules}
                 onBack={handleBackFromClientDashboard}
                 onEditClient={(client) =>
                   setContactModal({ open: true, kind: 'cliente', contact: client })
@@ -2088,6 +2187,7 @@ function MainApp() {
                 activityOptions={activityOptions}
                 isLoading={isContactsLoading}
                 organizationInfo={organizationInfo}
+                customRules={customRules}
                 onOpenContact={(contact) =>
                   setContactModal({ open: true, kind: 'cliente', contact })
                 }
@@ -2098,6 +2198,7 @@ function MainApp() {
                 onOpenClientDashboard={handleOpenClientDashboard}
                 onOpenImportCsv={() => setMigrationModalOpen(true)}
                 onSyncMissingContacts={handleSyncMissingContactsFromAccounting}
+                onAutoAssignPiloto430Codes={handleAutoAssignPiloto430Codes}
               />
             )
           )}
@@ -2162,6 +2263,7 @@ function MainApp() {
                 activities={activities.map((a) => ({ id: a.id, name: a.name }))}
                 manualEntries={manualEntries}
                 organizationInfo={organizationInfo}
+                customRules={customRules}
                 initialSubView={accountingNav.subView}
                 initialAccountFilter={accountingNav.accountFilter}
                 initialSearchFilter={accountingNav.searchFilter}
@@ -2169,6 +2271,9 @@ function MainApp() {
                   setAccountingNav((prev) =>
                     prev.subView === nextSubView ? prev : { ...prev, subView: nextSubView }
                   )
+                }
+                onNavigateToContacts={(kind) =>
+                  handleSelectSection(kind === 'proveedor' ? 'proveedores' : 'clientes')
                 }
                 onCreateManualEntry={handleCreateManualEntry}
                 onUpdateManualEntry={handleUpdateManualEntry}
@@ -2211,6 +2316,7 @@ function MainApp() {
         receivedInvoices={receivedInvoices}
         manualEntries={manualEntries}
         organizationInfo={organizationInfo}
+        customRules={customRules}
         onClose={() => setContactModal((prev) => ({ ...prev, open: false }))}
         onSave={async (contact, isNewContact) => {
           await handleSaveContact(contact, isNewContact);
