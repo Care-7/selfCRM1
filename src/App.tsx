@@ -121,7 +121,6 @@ import {
   deleteManualJournalEntry,
   bulkImportManualJournalEntries,
   replaceImportedJournalEntriesForYear,
-  deleteImportedJournalEntriesForYear,
 } from './services/manualJournalService';
 import {
   filterNewContaSolEntries,
@@ -2014,24 +2013,6 @@ function MainApp() {
     }
   };
 
-  const handleDeleteImportedYearEntries = async (year: number) => {
-    if (isConfigured && organization) {
-      await deleteImportedJournalEntriesForYear(organization.id, year);
-      const fresh = await fetchManualJournalEntries(organization.id);
-      setManualEntries(fresh);
-    } else {
-      const yearPrefix = `${year}-`;
-      setManualEntries((prev) =>
-        prev.filter((m) => {
-          const isImported = m.source === 'imported' || m.sourceType === 'imported';
-          const dateStr = String(m.entryDate || m.date || '');
-          return !(isImported && dateStr.startsWith(yearPrefix));
-        })
-      );
-    }
-    showToast(`Asientos importados de ${year} eliminados correctamente.`);
-  };
-
   const handleAutoAssignPiloto430Codes = async (
     updates: Array<{ contact: Contact; accountCode: string }>
   ) => {
@@ -2634,7 +2615,6 @@ function MainApp() {
                 onHistoricalImportIssued={handleHistoricalImportIssued}
                 onHistoricalImportReceived={handleHistoricalImportReceived}
                 onHistoricalImportManualEntries={handleHistoricalImportManualEntries}
-                onDeleteImportedYearEntries={handleDeleteImportedYearEntries}
                 autoOpenHistoricalImportTab={pendingHistoricalImportTab}
                 onConsumeAutoOpenHistoricalImport={() => setPendingHistoricalImportTab(null)}
               />
